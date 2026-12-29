@@ -416,17 +416,50 @@ const usage = (i: number, o: number) => ({
   outputTokens: { total: o, text: o, reasoning: 0 },
 });
 
+/**
+ * What one model call returns. The helpers below declare it as their return type: without it,
+ * `type: "text"` widens to `string`, which `bun test` accepts but `tsc --noEmit` rejects.
+ */
+type MockReply = Awaited<ReturnType<MockLanguageModelV4["doGenerate"]>>;
+type TokenCounts = [input: number, output: number];
+
+/** A reply that answers with `text`, which ends the turn. */
+function textReply(text: string, tokens: TokenCounts = [1, 1]): MockReply {
+  return {
+    content: [{ type: "text", text }],
+    finishReason: finish("stop"),
+    usage: usage(...tokens),
+    warnings: [],
+  };
+}
+
+/** A reply that calls one tool, with `input` encoded as the JSON string that the SDK expects. */
+function toolReply(
+  toolCallId: string,
+  toolName: string,
+  input: Record<string, unknown>,
+  reason: Parameters<typeof finish>[0] = "tool-calls",
+  tokens: TokenCounts = [1, 1]
+): MockReply {
+  return {
+    content: [{ type: "tool-call", toolCallId, toolName, input: JSON.stringify(input) }],
+    finishReason: finish(reason),
+    usage: usage(...tokens),
+    warnings: [],
+  };
+}
+
 const textModel = (text: string, i = 11, o = 7) =>
-  new MockLanguageModelV4({
-    doGenerate: async () => ({
-      content: [{ type: "text" as const, text }],
-      // `as const` on both: without it these widen to `string` and the mock no longer satisfies
-      // LanguageModelV4GenerateResult, which `bun test` accepts but `tsc --noEmit` rejects.
-      finishReason: finish("stop"),
-      usage: usage(i, o),
-      warnings: [],
-    }),
+  new MockLanguageModelV4({ doGenerate: async () => textReply(text, [i, o]) });
+
+/** A model whose every call throws `thrown`. */
+function failingModel(thrown: unknown) {
+  return new MockLanguageModelV4({
+    doGenerate: async () => {
+      throw thrown;
+    },
   });
+}
 
 /**
  * The prompt one model call received, reduced to what these tests compare: the system text, each
@@ -463,25 +496,17 @@ function toolOutputsOf(messages: any[] | undefined): any[] {
     .flatMap(m => m.content.map((p: any) => [p.toolName, p.output]));
 }
 
-/** A model that answers each call in turn from the given list: a tool call, or a final text. */
-function scriptedModel(replies: Array<{ call: string; input: Record<string, unknown> } | string>) {
+/**
+ * A model that answers each call in turn from the given list: a tool call, or a final text.
+ * `reason` is the finish reason of a tool call, "tool-calls" unless given.
+ */
+function scriptedModel(replies: Array<{ call: string; input: Record<string, unknown>; reason?: "length" } | string>) {
   let n = 0;
   return new MockLanguageModelV4({
     doGenerate: async () => {
       const reply = replies[Math.min(n++, replies.length - 1)];
-      if (typeof reply === "string")
-        return {
-          content: [{ type: "text", text: reply }],
-          finishReason: finish("stop"),
-          usage: usage(1, 1),
-          warnings: [],
-        } as any;
-      return {
-        content: [{ type: "tool-call", toolCallId: "c" + n, toolName: reply.call, input: JSON.stringify(reply.input) }],
-        finishReason: finish("tool-calls"),
-        usage: usage(1, 1),
-        warnings: [],
-      } as any;
+      if (typeof reply === "string") return textReply(reply);
+      return toolReply("c" + n, reply.call, reply.input, reply.reason);
     },
   });
 }
@@ -587,8 +612,7 @@ describe("initialize", () => {
  * `ai/test` supplies a model that never reaches the network, so the ReAct loop, its usage
  * accounting, its branch bookkeeping and its failure paths can all be driven directly.
  *
- * One shape to know when adding tests here: a tool call's `input` must be a JSON *string*, e.g.
- * `{ type: "tool-call", toolCallId: "c1", toolName: "modifyOperator", input: JSON.stringify(...) }`.
+ * Build the model's replies with `scriptedModel`, `textReply` or `toolReply`.
  */
 describe("sendMessage", () => {
   test("records the turn as a linear two-step branch", async () => {
@@ -737,27 +761,8 @@ describe("sendMessage", () => {
     let n = 0;
     const model = new MockLanguageModelV4({
       doGenerate: async () => {
-        n++;
-        if (n === 1)
-          return {
-            content: [
-              {
-                type: "tool-call",
-                toolCallId: "c1",
-                toolName: "deleteOperator",
-                input: JSON.stringify({ operatorId: "ghost" }),
-              },
-            ],
-            finishReason: finish("tool-calls"),
-            usage: usage(100, 10),
-            warnings: [],
-          } as any;
-        return {
-          content: [{ type: "text", text: "done" }],
-          finishReason: finish("stop"),
-          usage: usage(200, 20),
-          warnings: [],
-        } as any;
+        if (n++ === 0) return toolReply("c1", "deleteOperator", { operatorId: "ghost" }, "tool-calls", [100, 10]);
+        return textReply("done", [200, 20]);
       },
     });
     const agent = makeAgentWith(model);
@@ -787,32 +792,7 @@ describe("sendMessage", () => {
   });
 
   test("rolling before/after snapshots across a mutating step", async () => {
-    let n = 0;
-    const model = new MockLanguageModelV4({
-      doGenerate: async () => {
-        n++;
-        if (n === 1)
-          return {
-            content: [
-              {
-                type: "tool-call",
-                toolCallId: "c1",
-                toolName: "deleteOperator",
-                input: JSON.stringify({ operatorId: "op1" }),
-              },
-            ],
-            finishReason: finish("tool-calls"),
-            usage: usage(1, 1),
-            warnings: [],
-          } as any;
-        return {
-          content: [{ type: "text", text: "x" }],
-          finishReason: finish("stop"),
-          usage: usage(1, 1),
-          warnings: [],
-        } as any;
-      },
-    });
+    const model = scriptedModel([{ call: "deleteOperator", input: { operatorId: "op1" } }, "x"]);
     const agent = makeAgentWith(model);
     agent.getWorkflowState().addOperator(srcOp("op1") as any);
     fetchSpy.mockImplementation((async (u: any) => {
@@ -843,28 +823,7 @@ describe("sendMessage", () => {
     ["tool failed", "tool failed"],
     [null, "unknown error"],
   ])("preserves a thrown tool error in stored JSON and subsequent context: %p", async (thrown, readByModel) => {
-    let n = 0;
-    const model = new MockLanguageModelV4({
-      doGenerate: async () => {
-        n++;
-        return {
-          content:
-            n === 1
-              ? [
-                  {
-                    type: "tool-call",
-                    toolCallId: "c1",
-                    toolName: "deleteOperator",
-                    input: JSON.stringify({ operatorId: "ghost" }),
-                  },
-                ]
-              : [{ type: "text", text: "done" }],
-          finishReason: finish(n === 1 ? "tool-calls" : "stop"),
-          usage: usage(1, 1),
-          warnings: [],
-        } as any;
-      },
-    });
+    const model = scriptedModel([{ call: "deleteOperator", input: { operatorId: "ghost" } }, "done"]);
     const agent = makeAgentWith(model);
     const throwingTool = spyOn((agent as any).tools.deleteOperator, "execute").mockImplementation(async () => {
       throw thrown;
@@ -884,28 +843,7 @@ describe("sendMessage", () => {
   });
 
   test("a length-limited tool call is not executed and appears as failed on the next turn", async () => {
-    let n = 0;
-    const model = new MockLanguageModelV4({
-      doGenerate: async () => {
-        n++;
-        return {
-          content:
-            n === 1
-              ? [
-                  {
-                    type: "tool-call",
-                    toolCallId: "c1",
-                    toolName: "deleteOperator",
-                    input: JSON.stringify({ operatorId: "ghost" }),
-                  },
-                ]
-              : [{ type: "text", text: "done" }],
-          finishReason: finish(n === 1 ? "length" : "stop"),
-          usage: usage(1, 1),
-          warnings: [],
-        } as any;
-      },
-    });
+    const model = scriptedModel([{ call: "deleteOperator", input: { operatorId: "ghost" }, reason: "length" }, "done"]);
     const agent = makeAgentWith(model);
     const execute = spyOn((agent as any).tools.deleteOperator, "execute");
     try {
@@ -966,32 +904,7 @@ describe("sendMessage", () => {
   });
 
   test("a disabled tool does not run when the model calls it anyway", async () => {
-    let n = 0;
-    const model = new MockLanguageModelV4({
-      doGenerate: async () => {
-        n++;
-        if (n === 1)
-          return {
-            content: [
-              {
-                type: "tool-call",
-                toolCallId: "c1",
-                toolName: "deleteOperator",
-                input: JSON.stringify({ operatorId: "op1" }),
-              },
-            ],
-            finishReason: finish("tool-calls"),
-            usage: usage(1, 1),
-            warnings: [],
-          } as any;
-        return {
-          content: [{ type: "text", text: "x" }],
-          finishReason: finish("stop"),
-          usage: usage(1, 1),
-          warnings: [],
-        } as any;
-      },
-    });
+    const model = scriptedModel([{ call: "deleteOperator", input: { operatorId: "op1" } }, "x"]);
     const agent = makeAgentWith(model);
     agent.updateSettings({ disabledTools: new Set(["deleteOperator"]) });
     agent.getWorkflowState().addOperator(srcOp("op1") as any);
@@ -1027,22 +940,9 @@ describe("sendMessage", () => {
           n++;
           if (n > 50) throw new Error("runaway");
           options.onCall?.(n);
-          const callsTool = n <= toolCalls;
-          return {
-            content: callsTool
-              ? [
-                  {
-                    type: "tool-call",
-                    toolCallId: "c" + n,
-                    toolName: "deleteOperator",
-                    input: JSON.stringify({ operatorId: "ghost" }),
-                  },
-                ]
-              : [{ type: "text", text: "done" }],
-            finishReason: finish(callsTool ? (options.reason ?? "tool-calls") : "stop"),
-            usage: usage(1, 1),
-            warnings: [],
-          } as any;
+          return n <= toolCalls
+            ? toolReply("c" + n, "deleteOperator", { operatorId: "ghost" }, options.reason)
+            : textReply("done");
         },
       });
     };
@@ -1427,19 +1327,7 @@ describe("sendMessage", () => {
       doGenerate: async () => {
         n++;
         if (n > 20) throw new Error("runaway");
-        return {
-          content: [
-            {
-              type: "tool-call",
-              toolCallId: "c" + n,
-              toolName: "deleteOperator",
-              input: JSON.stringify({ operatorId: "ghost" }),
-            },
-          ],
-          finishReason: finish("tool-calls"),
-          usage: usage(1, 1),
-          warnings: [],
-        } as any;
+        return toolReply("c" + n, "deleteOperator", { operatorId: "ghost" });
       },
     });
     const agent = makeAgentWith(model);
@@ -1495,26 +1383,9 @@ describe("sendMessage", () => {
         n++;
         if (n === 1) {
           agent.stop();
-          return {
-            content: [
-              {
-                type: "tool-call",
-                toolCallId: "c1",
-                toolName: "deleteOperator",
-                input: JSON.stringify({ operatorId: "ghost" }),
-              },
-            ],
-            finishReason: finish("tool-calls"),
-            usage: usage(1, 1),
-            warnings: [],
-          } as any;
+          return toolReply("c1", "deleteOperator", { operatorId: "ghost" });
         }
-        return {
-          content: [{ type: "text", text: "ok" }],
-          finishReason: finish("stop"),
-          usage: usage(1, 1),
-          warnings: [],
-        } as any;
+        return textReply("ok");
       },
     });
     agent = makeAgentWith(model);
@@ -1537,12 +1408,7 @@ describe("sendMessage", () => {
     const model = new MockLanguageModelV4({
       doGenerate: async () => {
         if (n++ === 0) throw new Error("nope");
-        return {
-          content: [{ type: "text", text: "ok" }],
-          finishReason: finish("stop"),
-          usage: usage(1, 1),
-          warnings: [],
-        } as any;
+        return textReply("ok");
       },
     });
     const agent = makeAgentWith(model);
@@ -1616,11 +1482,7 @@ describe("sendMessage", () => {
   });
 
   test("reports a model failure as an error step", async () => {
-    const model = new MockLanguageModelV4({
-      doGenerate: async () => {
-        throw new Error("model exploded");
-      },
-    });
+    const model = failingModel(new Error("model exploded"));
     const agent = makeAgentWith(model);
     const res = await agent.sendMessage("hi");
     const steps = agent.getAllSteps();
@@ -1642,11 +1504,7 @@ describe("sendMessage", () => {
   });
 
   test("a non-Error throw is stringified", async () => {
-    const model = new MockLanguageModelV4({
-      doGenerate: async () => {
-        throw "just-a-string";
-      },
-    });
+    const model = failingModel("just-a-string");
     const agent = makeAgentWith(model);
     const res = await agent.sendMessage("hi");
     expect(res.error).toBe("just-a-string");
@@ -1654,11 +1512,7 @@ describe("sendMessage", () => {
   });
 
   test.each([null, undefined, false, 0, ""])("a falsy throw resolves as an error step: %p", async thrown => {
-    const model = new MockLanguageModelV4({
-      doGenerate: async () => {
-        throw thrown;
-      },
-    });
+    const model = failingModel(thrown);
     const agent = makeAgentWith(model);
     const res = await agent.sendMessage("hi");
     const expected = String(thrown);
@@ -1673,11 +1527,7 @@ describe("sendMessage", () => {
   });
 
   test("a failed turn stays on the branch", async () => {
-    const model = new MockLanguageModelV4({
-      doGenerate: async () => {
-        throw new Error("nope");
-      },
-    });
+    const model = failingModel(new Error("nope"));
     const agent = makeAgentWith(model);
     await agent.sendMessage("one");
     const headAfter1 = agent.getHead();
@@ -1715,11 +1565,7 @@ describe("sendMessage", () => {
 
   test("an AbortError-named provider error reads as a user stop", async () => {
     // Providers signal cancellation by name rather than by type, so the name is what has to be read.
-    const model = new MockLanguageModelV4({
-      doGenerate: async () => {
-        throw Object.assign(new Error("boom"), { name: "AbortError" });
-      },
-    });
+    const model = failingModel(Object.assign(new Error("boom"), { name: "AbortError" }));
     const agent = makeAgentWith(model);
     const res = await agent.sendMessage("hi");
     expect(res.stopped).toBe(true);
@@ -1736,19 +1582,7 @@ describe("sendMessage", () => {
       doGenerate: async () => {
         n++;
         agent.stop();
-        return {
-          content: [
-            {
-              type: "tool-call",
-              toolCallId: "c" + n,
-              toolName: "deleteOperator",
-              input: JSON.stringify({ operatorId: "ghost" }),
-            },
-          ],
-          finishReason: finish("tool-calls"),
-          usage: usage(5, 5),
-          warnings: [],
-        } as any;
+        return toolReply("c" + n, "deleteOperator", { operatorId: "ghost" }, "tool-calls", [5, 5]);
       },
     });
     agent = makeAgentWith(model);
@@ -1775,14 +1609,7 @@ describe("sendMessage", () => {
       doGenerate: async ({ abortSignal }) => {
         signal = abortSignal;
         agent.destroy();
-        return {
-          content: [
-            { type: "tool-call", toolCallId: "c1", toolName: "deleteOperator", input: '{"operatorId":"ghost"}' },
-          ],
-          finishReason: finish("tool-calls"),
-          usage: usage(5, 5),
-          warnings: [],
-        } as any;
+        return toolReply("c1", "deleteOperator", { operatorId: "ghost" }, "tool-calls", [5, 5]);
       },
     });
     agent = makeAgentWith(model);
@@ -1808,12 +1635,7 @@ describe("sendMessage", () => {
     const model = new MockLanguageModelV4({
       doGenerate: async () => {
         await gate;
-        return {
-          content: [{ type: "text", text: "x" }],
-          finishReason: finish("stop"),
-          usage: usage(1, 1),
-          warnings: [],
-        } as any;
+        return textReply("x");
       },
     });
     const agent = makeAgentWith(model);
@@ -1832,12 +1654,7 @@ describe("sendMessage", () => {
     const model = new MockLanguageModelV4({
       doGenerate: async () => {
         await gate;
-        return {
-          content: [{ type: "text", text: "x" }],
-          finishReason: finish("stop"),
-          usage: usage(1, 1),
-          warnings: [],
-        } as any;
+        return textReply("x");
       },
     });
     const agent = makeAgentWith(model);
@@ -1852,15 +1669,7 @@ describe("sendMessage", () => {
   });
 
   test("a stop while idle does not wedge the next sendMessage", async () => {
-    const model = new MockLanguageModelV4({
-      doGenerate: async () =>
-        ({
-          content: [{ type: "text", text: "x" }],
-          finishReason: finish("stop"),
-          usage: usage(1, 1),
-          warnings: [],
-        }) as any,
-    });
+    const model = textModel("x", 1, 1);
     const agent = makeAgentWith(model);
 
     agent.stop();
@@ -2151,32 +1960,7 @@ describe("delegate mode", () => {
       isValid: true,
     } as any);
     try {
-      let n = 0;
-      const model = new MockLanguageModelV4({
-        doGenerate: async () => {
-          n++;
-          if (n === 1)
-            return {
-              content: [
-                {
-                  type: "tool-call",
-                  toolCallId: "c1",
-                  toolName: "executeOperator",
-                  input: JSON.stringify({ operatorId: "op-1" }),
-                },
-              ],
-              finishReason: finish("tool-calls"),
-              usage: usage(1, 1),
-              warnings: [],
-            } as any;
-          return {
-            content: [{ type: "text", text: "d" }],
-            finishReason: finish("stop"),
-            usage: usage(1, 1),
-            warnings: [],
-          } as any;
-        },
-      });
+      const model = scriptedModel([{ call: "executeOperator", input: { operatorId: "op-1" } }, "d"]);
       const agent = makeAgentWith(model);
       agent.setDelegateConfig({ userToken: "tok", workflowId: 7, workflowName: "w" });
       await agent.sendMessage("run it");
@@ -2190,25 +1974,7 @@ describe("delegate mode", () => {
 
   test("an SDK-rejected modifyOperator is recorded as failed and does not run", async () => {
     dispatch(okExec);
-    let n = 0;
-    const model = new MockLanguageModelV4({
-      doGenerate: async () => {
-        n++;
-        if (n === 1)
-          return {
-            content: [{ type: "tool-call", toolCallId: "c1", toolName: "modifyOperator", input: JSON.stringify({}) }],
-            finishReason: finish("tool-calls"),
-            usage: usage(1, 1),
-            warnings: [],
-          } as any;
-        return {
-          content: [{ type: "text", text: "d" }],
-          finishReason: finish("stop"),
-          usage: usage(1, 1),
-          warnings: [],
-        } as any;
-      },
-    });
+    const model = scriptedModel([{ call: "modifyOperator", input: {} }, "d"]);
     const agent = makeAgentWith(model);
     agent.setDelegateConfig({ userToken: "tok", workflowId: 7 });
     await agent.sendMessage("bad call");
@@ -2240,32 +2006,10 @@ describe("delegate mode", () => {
           },
         ],
       } as any);
-      let n = 0;
-      const model = new MockLanguageModelV4({
-        doGenerate: async () => {
-          n++;
-          if (n === 1)
-            return {
-              content: [
-                {
-                  type: "tool-call",
-                  toolCallId: "c1",
-                  toolName: "modifyOperator",
-                  input: JSON.stringify({ operatorId: "op-1", properties: { fileName: 123 }, summary: "s" }),
-                },
-              ],
-              finishReason: finish("tool-calls"),
-              usage: usage(1, 1),
-              warnings: [],
-            } as any;
-          return {
-            content: [{ type: "text", text: "d" }],
-            finishReason: finish("stop"),
-            usage: usage(1, 1),
-            warnings: [],
-          } as any;
-        },
-      });
+      const model = scriptedModel([
+        { call: "modifyOperator", input: { operatorId: "op-1", properties: { fileName: 123 }, summary: "s" } },
+        "d",
+      ]);
       const agent = makeAgentWith(model);
       agent.setDelegateConfig({ userToken: "tok", workflowId: 7 });
       await agent.sendMessage("bad props");
