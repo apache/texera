@@ -266,22 +266,7 @@ class CostBasedScheduleGeneratorSpec extends AnyFlatSpec {
   }
 
   "CostBasedRegionPlanGenerator" should "create separate region for each operator in MATERIALIZED mode for csv->keyword workflow" in {
-    val csvOpDesc = TestOperators.smallCsvScanOpDesc()
-    val keywordOpDesc = TestOperators.keywordSearchOpDesc("Region", "Asia")
-    val workflow = buildWorkflow(
-      List(csvOpDesc, keywordOpDesc),
-      List(
-        LogicalLink(
-          csvOpDesc.operatorIdentifier,
-          PortIdentity(),
-          keywordOpDesc.operatorIdentifier,
-          PortIdentity()
-        )
-      ),
-      materializedContext()
-    )
-
-    assertFullyMaterialized(workflow)
+    assertFullyMaterialized(csvKeywordWorkflow(materializedContext()))
   }
 
   "CostBasedRegionPlanGenerator" should "create separate region for each operator in MATERIALIZED mode for csv->keyword->count workflow" in {
