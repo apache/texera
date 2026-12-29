@@ -703,7 +703,7 @@ describe("WorkflowExecutionHistoryComponent", () => {
       component.showRuntimeStatistics(2, 5);
 
       expect(notificationService.error).toHaveBeenCalledWith(
-        "Cannot load runtime statistics: the computing unit may be stopped"
+        "Cannot load runtime statistics: the computing unit may be stopped or terminated"
       );
       expect(createSpy).not.toHaveBeenCalled();
     });

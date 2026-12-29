@@ -762,7 +762,9 @@ export class WorkflowExecutionHistoryComponent implements OnInit, AfterViewInit 
           });
         },
         error: () =>
-          this.notificationService.error("Cannot load runtime statistics: the computing unit may be stopped"),
+          this.notificationService.error(
+            "Cannot load runtime statistics: the computing unit may be stopped or terminated"
+          ),
       });
   }
 
