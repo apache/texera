@@ -5645,12 +5645,10 @@ class TestMainLoop:
         main_loop.context.executor_manager.executor = PortColumnsTableOperator()
         frame = pyarrow.table({"test-1": ["a", "b"], "test-2": [0, 1]}).slice(0, rows)
         payload = DataFrame(frame=frame)
-        tuple_sizes = [
-            tuple_.in_mem_size()
-            for tuple_ in main_loop.context.input_manager.process_data_payload(
-                channel, payload
-            )
-        ]
+        # Each row's own size, as the per-row path records it. A fixed value,
+        # because what pympler reports for a lazy tuple shifts with the objects
+        # around it.
+        monkeypatch.setattr(Tuple, "in_mem_size", lambda self: 4592)
         sized = []
         monkeypatch.setattr(
             main_loop.context.statistics_manager,
@@ -5670,8 +5668,48 @@ class TestMainLoop:
 
         main_loop._process_data_element(DataElement(tag=channel, payload=payload))
 
-        assert len(tuple_sizes) == rows
-        assert sized == [(port_0, size) for size in tuple_sizes]
+        assert sized == [(port_0, 4592)] * rows
         # A batch of no rows has nothing to hand over.
         assert handed == ([frame] if rows else [])
         assert not main_loop.context.exception_manager.has_exception()
+
+    @pytest.mark.timeout(5)
+    def test_a_failing_batch_for_a_table_operator_is_reported_and_not_handed_over(
+        self, main_loop, monkeypatch, console_msgs, pauses, mock_raw_schema
+    ):
+        port_0 = PortIdentity(0, internal=False)
+        channel = self._register_input_port(
+            main_loop, Schema(raw_schema=mock_raw_schema), port_0, "sender"
+        )
+        main_loop.context.current_input_channel_id = channel
+        main_loop.context.executor_manager.executor = PortColumnsTableOperator()
+
+        def _boom(port_id, size):
+            raise RuntimeError("statistics backend unavailable")
+
+        monkeypatch.setattr(
+            main_loop.context.statistics_manager, "increase_input_statistics", _boom
+        )
+        handed = []
+        monkeypatch.setattr(
+            main_loop,
+            "_switch_context",
+            lambda: handed.append(
+                main_loop.context.tuple_processing_manager.get_input_frame()
+            ),
+        )
+
+        main_loop._process_data_element(
+            DataElement(
+                tag=channel,
+                payload=DataFrame(
+                    frame=pyarrow.table({"test-1": ["a"], "test-2": [0]})
+                ),
+            )
+        )
+
+        assert handed == []
+        assert main_loop.context.exception_manager.has_exception()
+        assert pauses == [PauseType.EXCEPTION_PAUSE]
+        error = self._only_error(console_msgs)
+        assert "statistics backend unavailable" in error.title
