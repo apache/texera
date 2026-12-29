@@ -379,9 +379,10 @@ export class ValidationWorkflowService {
     if (satisfyInput) {
       return { isValid: true };
     } else {
-      const messages: Record<string, string> = {};
-      messages[ValidationWorkflowService.VALIDATION_OPERATOR_INPUT_MESSAGE] = inputPortsViolationMessage;
-      return { isValid: false, messages: messages };
+      return {
+        isValid: false,
+        messages: { [ValidationWorkflowService.VALIDATION_OPERATOR_INPUT_MESSAGE]: inputPortsViolationMessage },
+      };
     }
   }
 
