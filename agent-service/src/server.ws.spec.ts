@@ -26,6 +26,11 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { buildApp, _resetAgentStoreForTests, _getAgentForTests } from "./server";
 import { env } from "./config/env";
+<<<<<<< HEAD
+=======
+import { AgentState } from "./types/agent";
+import { MockLanguageModelV4 } from "ai/test";
+>>>>>>> a0b42233b (fix(agent-service): abort the in-flight run when an agent is deleted (#9864))
 
 const API = env.API_PREFIX;
 
@@ -299,6 +304,107 @@ describe(`WS ${API}/agents/:id/react`, () => {
     expect(resting.state).toBe("AVAILABLE");
   });
 
+<<<<<<< HEAD
+=======
+  test("a prompt sent while a run is in flight is rejected, not interleaved (#8711)", async () => {
+    const id = await createAgent();
+    const agent = _getAgentForTests(id)! as any;
+
+    // Pin an initial warehouse so we can assert the busy-rejected prompt below
+    // never reaches setDelegateWarehouse and re-points it mid-run (#8711).
+    agent.setDelegateConfig({ userToken: "t", workflowId: 1, warehouseId: 7 });
+
+    let release!: () => void;
+    const gate = new Promise<void>(r => (release = r));
+    let callCount = 0;
+    agent.sendMessage = async function (this: any) {
+      callCount++;
+      this.state = "GENERATING";
+      await gate;
+      this.state = "AVAILABLE";
+      return {
+        response: "done",
+        messages: [],
+        usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+        stopped: false,
+      };
+    };
+    agent.getReActSteps = () => [];
+
+    const { ws, messages } = connect(id);
+    await waitOpen(ws);
+    await messages.waitFor(m => m.type === "WsServerSnapshotEvent");
+
+    ws.send(JSON.stringify({ type: "WsClientPromptCommand", content: "first", warehouseId: 7 }));
+    await messages.waitFor(m => m.type === "WsServerStatusEvent" && m.state === "GENERATING");
+    expect(agent.getDelegateConfig()?.warehouseId).toBe(7);
+
+    // Second prompt, mid-run, picks a *different* warehouse. It must be
+    // rejected before setDelegateWarehouse runs, so the in-flight run keeps
+    // writing to warehouse 7, not 99.
+    ws.send(JSON.stringify({ type: "WsClientPromptCommand", content: "second", warehouseId: 99 }));
+    const err = await messages.waitFor(m => m.type === "WsServerErrorEvent");
+    expect(err.error).toBe("Agent is busy processing another message");
+    expect(callCount).toBe(1);
+    expect(agent.getDelegateConfig()?.warehouseId).toBe(7);
+
+    release();
+    await messages.waitFor(m => m.type === "WsServerStatusEvent" && m.state === "AVAILABLE");
+    expect(agent.getDelegateConfig()?.warehouseId).toBe(7);
+  });
+
+  test("deleting an agent mid-run aborts the run and sends nothing more to its open sockets", async () => {
+    const id = await createAgent();
+    const agent = _getAgentForTests(id)! as any;
+
+    // A real run whose model call hangs until the run's signal aborts.
+    let modelCalled!: () => void;
+    const modelCalledP = new Promise<void>(r => (modelCalled = r));
+    let aborted!: () => void;
+    const abortedP = new Promise<void>(r => (aborted = r));
+    agent.model = new MockLanguageModelV4({
+      doGenerate: ({ abortSignal }) => {
+        modelCalled();
+        return new Promise((_, reject) =>
+          abortSignal?.addEventListener("abort", () => {
+            aborted();
+            reject(Object.assign(new Error("The operation was aborted."), { name: "AbortError" }));
+          })
+        );
+      },
+    });
+
+    const { ws, messages } = connect(id);
+    await waitOpen(ws);
+    await messages.waitFor(m => m.type === "WsServerSnapshotEvent");
+
+    ws.send(JSON.stringify({ type: "WsClientPromptCommand", content: "hello" }));
+    await messages.waitFor(m => m.type === "WsServerStatusEvent" && m.state === "GENERATING");
+    await messages.waitFor(m => m.type === "WsServerStepEvent" && m.step.role === "user");
+    await modelCalledP;
+
+    const afterDelete: any[] = [];
+    ws.addEventListener("message", ev => afterDelete.push(ev.data));
+
+    const res = await app.handle(
+      new Request(`http://localhost${API}/agents/${id}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${TOKEN}` },
+      })
+    );
+    expect(res.status).toBe(200);
+    expect(_getAgentForTests(id)).toBeUndefined();
+
+    await abortedP;
+    // Let the run unwind through the server's finally.
+    await new Promise(resolve => setTimeout(resolve, 50));
+
+    expect(afterDelete).toEqual([]);
+    expect(agent.getAllSteps()).toEqual([]);
+    expect(agent.getState()).toBe(AgentState.AVAILABLE);
+  });
+
+>>>>>>> a0b42233b (fix(agent-service): abort the in-flight run when an agent is deleted (#9864))
   test("a message for an agent that no longer exists yields an error frame", async () => {
     const id = await createAgent();
     const { ws, messages } = connect(id);
