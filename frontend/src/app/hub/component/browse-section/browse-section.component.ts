@@ -26,7 +26,6 @@ import { NgIf, NgFor, NgStyle, DatePipe } from "@angular/common";
 import { NzCardComponent } from "ng-zorro-antd/card";
 import { RouterLink } from "@angular/router";
 import { UserAvatarComponent } from "../../../dashboard/component/user/user-avatar/user-avatar.component";
-import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patch";
 import { NzAvatarComponent } from "ng-zorro-antd/avatar";
 
 @UntilDestroy()
@@ -34,17 +33,7 @@ import { NzAvatarComponent } from "ng-zorro-antd/avatar";
   selector: "texera-browse-section",
   templateUrl: "./browse-section.component.html",
   styleUrls: ["./browse-section.component.scss"],
-  imports: [
-    NgIf,
-    NgFor,
-    NzCardComponent,
-    RouterLink,
-    UserAvatarComponent,
-    ɵNzTransitionPatchDirective,
-    NzAvatarComponent,
-    NgStyle,
-    DatePipe,
-  ],
+  imports: [NgIf, NgFor, NzCardComponent, RouterLink, UserAvatarComponent, NzAvatarComponent, NgStyle, DatePipe],
 })
 export class BrowseSectionComponent implements OnChanges {
   @Input() entities: DashboardEntry[] = [];
@@ -90,8 +79,6 @@ export class BrowseSectionComponent implements OnChanges {
 
   /** Asks each kind's descriptor for its cover, so the hub renders the same picture as the cards. */
   private loadCoverImages(): void {
-    if (!this.entities) return;
-
     this.entities
       .filter(
         (entity): entity is DashboardEntry & { id: number } =>

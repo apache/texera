@@ -5,9 +5,7 @@
     "types": ["node"]
   },
   "angularCompilerOptions": {
-    "strictTemplates": false,
-    "strictNullInputTypes": false,
-    "fullTemplateTypeCheck": false
+    "strictTemplates": false
   },
-  "include": ["**/*.spec.ts", "**/*.d.ts", "vitest-globals.d.ts", "jsdom-svg-polyfill.ts"]
+  "include": ["**/*.spec.ts", "**/*.d.ts", "jsdom-svg-polyfill.ts"]
 }

@@ -322,11 +322,8 @@
           </button>
           <button
             nz-button
-            nz-dropdown
             (click)="onClickExportExecutionResult()"
-            [nzTrigger]="isExportDeactivate ? 'click' : 'hover'"
-            [disabled]="isExportDeactivate"
-            title="">
+            [disabled]="isExportDeactivate">
             <i
               nz-icon
               nzType="cloud-download"></i>
@@ -344,7 +341,6 @@
           <button
             (click)="operatorMenu.disableHighlightedOperators()"
             *ngIf="!operatorMenu.isDisableOperator && operatorMenu.isDisableOperatorClickable"
-            [disabled]="!operatorMenu.isDisableOperatorClickable"
             nz-button
             title="operators disabled, click to re-enable">
             <i
@@ -364,7 +360,6 @@
           </button>
           <button
             *ngIf="(! operatorMenu.isToViewResult && operatorMenu.isToViewResultClickable)"
-            [disabled]="! operatorMenu.isToViewResultClickable"
             (click)="operatorMenu.viewResultHighlightedOperators()"
             nz-button
             title="click to remove view result">
@@ -385,7 +380,6 @@
           </button>
           <button
             *ngIf="(! operatorMenu.isMarkForReuse && operatorMenu.isReuseResultClickable)"
-            [disabled]="! operatorMenu.isReuseResultClickable"
             (click)="operatorMenu.reuseResultHighlightedOperator()"
             nz-button
             title="remove reusing previous result">
@@ -432,7 +426,7 @@
       </button>
 
       <nz-space-compact id="execution-buttons">
-        <texera-computing-unit-selection id="texera-compute-unit-selection"> </texera-computing-unit-selection>
+        <texera-computing-unit-selection> </texera-computing-unit-selection>
         <button
           nz-button
           id="share-button"

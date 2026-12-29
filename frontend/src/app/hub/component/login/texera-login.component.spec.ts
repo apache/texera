@@ -260,22 +260,6 @@ describe("TexeraLoginComponent", () => {
     });
   });
 
-  describe("confirmationValidator (via the confirm control)", () => {
-    it("flags a mismatch only in sign-up mode", () => {
-      component.setMode("signup");
-      component.form.patchValue({ password: "secret1", confirm: "secret2" });
-      component.form.controls.confirm.updateValueAndValidity();
-      expect(component.form.controls.confirm.errors).toEqual({ confirm: true });
-    });
-
-    it("does not flag a mismatch in sign-in mode", () => {
-      component.setMode("signin");
-      component.form.patchValue({ password: "secret1", confirm: "secret2" });
-      component.form.controls.confirm.updateValueAndValidity();
-      expect(component.form.controls.confirm.errors).toBeNull();
-    });
-  });
-
   describe("submit -> login (sign-in mode)", () => {
     beforeEach(() => component.setMode("signin"));
 

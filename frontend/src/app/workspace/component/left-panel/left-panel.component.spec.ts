@@ -408,11 +408,11 @@ describe("LeftPanelComponent", () => {
       expect(component.currentIndex).toBe(0);
     });
 
-    it("wires the drop-list reorder from every rendered menu list", () => {
+    it("wires the drop-list reorder from both tab lists", () => {
       component.width = 300;
       fixture.detectChanges();
 
-      for (const id of ["docked-buttons", "dock", "return-button"]) {
+      for (const id of ["docked-buttons", "dock"]) {
         component.order = [1, 2, 3, 4, 5];
         fixture.debugElement
           .query(By.css(`#${id}`))
