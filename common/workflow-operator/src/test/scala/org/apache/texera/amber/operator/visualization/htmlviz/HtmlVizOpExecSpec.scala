@@ -34,10 +34,7 @@ class HtmlVizOpExecSpec extends AnyFlatSpec {
     opDesc.getExternalOutputSchemas(Map(PortIdentity() -> schema)).values.head
 
   def tuple(): Tuple =
-    Tuple
-      .builder(schema)
-      .addSequentially(Array("hello", "<html></html>"))
-      .build()
+    Tuple(schema, Array[Any]("hello", "<html></html>"))
 
   it should "process a target field" in {
     opDesc.htmlContentAttrName = "field1"

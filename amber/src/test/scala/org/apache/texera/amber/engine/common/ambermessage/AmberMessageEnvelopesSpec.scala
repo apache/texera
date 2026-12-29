@@ -31,10 +31,7 @@ class AmberMessageEnvelopesSpec extends AnyFlatSpec {
 
   private val intSchema: Schema = Schema().add(new Attribute("v", AttributeType.INTEGER))
   private def tuple(v: Int): Tuple =
-    Tuple
-      .builder(intSchema)
-      .add(intSchema.getAttribute("v"), Integer.valueOf(v))
-      .build()
+    Tuple(intSchema, Array[Any](v))
 
   // ---------------------------------------------------------------------------
   // WorkflowFIFOMessage / WorkflowRecoveryMessage envelope shape

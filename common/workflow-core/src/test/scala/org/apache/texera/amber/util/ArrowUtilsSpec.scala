@@ -327,20 +327,10 @@ class ArrowUtilsSpec extends AnyFlatSpec with Matchers {
   }
 
   "appendTexeraTuple and getTexeraTuple" should "round-trip a tuple of every field type" in {
-    val tuple = Tuple
-      .builder(tupleSchema)
-      .addSequentially(
-        Array[Any](
-          Int.box(42),
-          Long.box(7L),
-          Double.box(3.14),
-          Boolean.box(true),
-          new Timestamp(10000L),
-          "hello",
-          Array[Byte](1, 2, 3)
-        )
-      )
-      .build()
+    val tuple = Tuple(
+      tupleSchema,
+      Array[Any](42, 7L, 3.14, true, new Timestamp(10000L), "hello", Array[Byte](1, 2, 3))
+    )
     withRoot(tupleSchema) { root =>
       ArrowUtils.appendTexeraTuple(tuple, root)
       root.getRowCount shouldBe 1
@@ -356,10 +346,7 @@ class ArrowUtilsSpec extends AnyFlatSpec with Matchers {
   }
 
   it should "round-trip null values in every field type" in {
-    val nullTuple = Tuple
-      .builder(tupleSchema)
-      .addSequentially(Array[Any](null, null, null, null, null, null, null))
-      .build()
+    val nullTuple = Tuple(tupleSchema, Array[Any](null, null, null, null, null, null, null))
     withRoot(tupleSchema) { root =>
       ArrowUtils.appendTexeraTuple(nullTuple, root)
       val back = ArrowUtils.getTexeraTuple(0, root)
@@ -374,8 +361,7 @@ class ArrowUtilsSpec extends AnyFlatSpec with Matchers {
   it should "round-trip a timestamp either side of the nanosecond range" in {
     val schema = Schema(List(new Attribute("t", AttributeType.TIMESTAMP)))
     Seq("2500-01-01 00:00:00.123456", "1600-06-15 08:30:00.5").foreach { text =>
-      val tuple =
-        Tuple.builder(schema).addSequentially(Array[Any](Timestamp.valueOf(text))).build()
+      val tuple = Tuple(schema, Array[Any](Timestamp.valueOf(text)))
       withRoot(schema) { root =>
         ArrowUtils.appendTexeraTuple(tuple, root)
         ArrowUtils.getTexeraTuple(0, root).getField[Timestamp]("t") shouldBe Timestamp.valueOf(text)
@@ -385,8 +371,8 @@ class ArrowUtilsSpec extends AnyFlatSpec with Matchers {
 
   it should "append consecutive tuples at increasing row indices" in {
     val schema = Schema(List(new Attribute("s", AttributeType.STRING)))
-    val first = Tuple.builder(schema).addSequentially(Array[Any]("first")).build()
-    val second = Tuple.builder(schema).addSequentially(Array[Any]("second")).build()
+    val first = Tuple(schema, Array[Any]("first"))
+    val second = Tuple(schema, Array[Any]("second"))
     withRoot(schema) { root =>
       ArrowUtils.appendTexeraTuple(first, root)
       ArrowUtils.appendTexeraTuple(second, root)
@@ -441,7 +427,7 @@ class ArrowUtilsSpec extends AnyFlatSpec with Matchers {
         "b",
         Array[Byte](2, 3)
       )
-    ).map(fields => Tuple.builder(tupleSchema).addSequentially(fields).build())
+    ).map(Tuple(tupleSchema, _))
     withRoot(tupleSchema) { root =>
       tuples.foreach(ArrowUtils.appendTexeraTuple(_, root))
       val schema = ArrowUtils.toTexeraSchema(root.getSchema)
@@ -460,10 +446,7 @@ class ArrowUtilsSpec extends AnyFlatSpec with Matchers {
     val narrower = Schema(List(new Attribute("i", AttributeType.INTEGER)))
     val wider = rootSchema.add(new Attribute("extra", AttributeType.STRING))
     withRoot(rootSchema) { root =>
-      ArrowUtils.appendTexeraTuple(
-        Tuple.builder(rootSchema).addSequentially(Array[Any](Int.box(1), "a")).build(),
-        root
-      )
+      ArrowUtils.appendTexeraTuple(Tuple(rootSchema, Array[Any](Int.box(1), "a")), root)
       Seq(narrower, wider).foreach { schema =>
         intercept[RuntimeException] {
           ArrowUtils.getTexeraTuple(0, root, schema)
@@ -538,10 +521,7 @@ class ArrowUtilsSpec extends AnyFlatSpec with Matchers {
   private val timestampSchema = Schema(List(new Attribute("t", AttributeType.TIMESTAMP)))
 
   private def timestampTuple(wallClock: String): Tuple =
-    Tuple
-      .builder(timestampSchema)
-      .addSequentially(Array[Any](Timestamp.valueOf(wallClock)))
-      .build()
+    Tuple(timestampSchema, Array[Any](Timestamp.valueOf(wallClock)))
 
   "getTexeraTuple" should "read a zoned timestamp as the wall clock its field's zone gives" in {
     // 1704603600000 is 2024-01-07 00:00 in New York and 05:00 in UTC. The field
