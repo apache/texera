@@ -20,6 +20,7 @@ import math
 import struct
 
 import pandas
+import pyarrow
 import pytest
 
 from core.models import (
@@ -2290,6 +2291,34 @@ class TestTableOperator:
         list(op.on_finish(port=0))
         rows = list(op.received_tables[0].as_tuples())
         assert rows == [Tuple({"x": 1})]
+
+    def test_on_finish_builds_one_table_from_the_collected_frames(self):
+        op = _ConcreteTable()
+        # The batches of one port share its schema.
+        schema = pyarrow.schema([("x", pyarrow.int32()), ("y", pyarrow.string())])
+        op.collect_frame(
+            pyarrow.table({"x": [1, 2], "y": ["a", "b"]}, schema=schema), port=0
+        )
+        op.collect_frame(pyarrow.table({"x": [3], "y": [None]}, schema=schema), port=0)
+
+        list(op.on_finish(port=0))
+
+        assert len(op.received_tables) == 1
+        table = op.received_tables[0]
+        assert isinstance(table, Table)
+        assert table["x"].tolist() == [1, 2, 3]
+        assert table["y"].tolist() == ["a", "b", None]
+        # As a tuple's Python int makes it.
+        assert table["x"].dtype == "int64"
+
+    def test_frames_are_keyed_by_port(self):
+        op = _ConcreteTable()
+        op.collect_frame(pyarrow.table({"x": [1]}), port=0)
+        op.collect_frame(pyarrow.table({"x": [99]}), port=1)
+
+        list(op.on_finish(port=0))
+
+        assert op.received_tables[0]["x"].tolist() == [1]
 
 
 class TestSourceOperatorFinalMethods:

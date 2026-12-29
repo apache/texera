@@ -15,6 +15,7 @@
 # specific language governing permissions and limitations
 # under the License.
 
+import pyarrow
 from threading import Event, Condition
 from typing import Optional, Tuple, Iterator
 
@@ -25,6 +26,8 @@ from proto.org.apache.texera.amber.core import PortIdentity
 class TupleProcessingManager:
     def __init__(self):
         self.current_input_tuple: Optional[Tuple] = None
+        # A table operator's input rows go over a batch at a time.
+        self.current_input_frame: Optional[pyarrow.Table] = None
         self.current_input_port_id: Optional[PortIdentity] = None
         self.current_input_tuple_iter: Optional[Iterator[Tuple]] = None
         self.current_output_tuple: Optional[Tuple] = None
@@ -38,6 +41,10 @@ class TupleProcessingManager:
 
     def get_input_tuple(self) -> Optional[Tuple]:
         ret, self.current_input_tuple = self.current_input_tuple, None
+        return ret
+
+    def get_input_frame(self) -> Optional[pyarrow.Table]:
+        ret, self.current_input_frame = self.current_input_frame, None
         return ret
 
     def get_output_tuple(self) -> Optional[Tuple]:

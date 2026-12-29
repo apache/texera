@@ -19,6 +19,7 @@ import asyncio
 import math
 from types import SimpleNamespace
 
+import pyarrow
 import pytest
 
 from core.architecture.handlers.control.end_channel_handler import EndChannelHandler
@@ -506,6 +507,14 @@ class TestBindLoopVariables:
         tpm.finished_current.clear()
         data_processor.process_tuple()
 
+    @staticmethod
+    def _frame(data_processor, context, port=0):
+        # How the runtime hands a table operator its rows.
+        tpm = context.tuple_processing_manager
+        tpm.current_input_port_id = PortIdentity(port, False)
+        tpm.current_input_frame = pyarrow.table({"x": [0, 1]})
+        data_processor.process_frame()
+
     @pytest.mark.timeout(2)
     def test_a_deeper_state_after_the_first_tuple_changes_only_loop_variables(
         self, context, data_processor, outputs
@@ -525,16 +534,17 @@ class TestBindLoopVariables:
         )
         assert outputs == [("1", 1), ("1", 5)]
 
+    @pytest.mark.parametrize("deliver", ["_tuple", "_frame"])
     @pytest.mark.timeout(2)
     def test_a_table_operator_reads_the_value_bound_at_its_first_tuple(
-        self, context, data_processor, outputs
+        self, context, data_processor, outputs, deliver
     ):
         # A table operator reads its properties in process_table, when its
         # input finishes; the value is still the one bound at its first tuple.
         context.executor_manager.executor = _BoundTextTable()
 
         self._state(data_processor, context, {"i": 1}, 1)
-        self._tuple(data_processor, context)
+        getattr(self, deliver)(data_processor, context)
         self._state(data_processor, context, {"i": 5}, 0)
         data_processor.process_internal_marker(EndChannel(0))
 
@@ -815,6 +825,21 @@ class TestRunInvariant:
         dp.run()
 
         assert calls == [(State({"i": 1}), 1)]
+
+    @pytest.mark.timeout(2)
+    def test_hands_a_queued_frame_to_the_table_operator(self, context, monkeypatch):
+        dp = self._drive_run_synchronously(context, monkeypatch)
+        executor = _BoundTextTable()
+        context.executor_manager.executor = executor
+        frame = pyarrow.table({"x": [1, 2]})
+        context.tuple_processing_manager.current_input_frame = frame
+        monkeypatch.setattr(dp, "_switch_context", dp.stop)
+
+        dp.run()
+
+        assert executor._get_table_frames()[0] == [frame]
+        assert context.tuple_processing_manager.current_input_frame is None
+        assert not context.exception_manager.has_exception()
 
     @pytest.mark.timeout(2)
     def test_two_queued_inputs_raises_invariant_error(self, context, monkeypatch):

@@ -19,6 +19,7 @@ import inspect
 import math
 import overrides
 import pandas
+import pyarrow
 import re
 import unicodedata
 from functools import lru_cache
@@ -903,12 +904,32 @@ class TableOperator(TupleOperatorV2):
         self._get_table_data()[port].append(tuple_)
         yield
 
+    def _get_table_frames(self) -> Mapping[int, List[pyarrow.Table]]:
+        if not hasattr(self, "_TableOperator__table_frames"):
+            self.__table_frames = defaultdict(list)
+        return self.__table_frames
+
+    @overrides.final
+    def collect_frame(self, frame: pyarrow.Table, port: int) -> None:
+        """
+        Keep a batch of input rows as it arrived, in place of a tuple per row.
+        The runtime calls this instead of ``process_tuple``, which only keeps
+        the rows too.
+        """
+        self._get_table_frames()[port].append(frame)
+
     def on_finish(self, port: int) -> Iterator[Optional[TableLike]]:
+        frames = self._get_table_frames()[port]
         rows = self._get_table_data()[port]
         schema = self.input_schemas.get(port)
         # A port that carried no rows has no tuples to read column names off,
         # and a table of no columns fails every operator that names one.
-        table = Table(rows) if rows or schema is None else Table.empty_of(schema)
+        if frames:
+            table = Table(Table.from_arrow(pyarrow.concat_tables(frames)))
+        elif rows or schema is None:
+            table = Table(rows)
+        else:
+            table = Table.empty_of(schema)
         yield from require_yielded(self.process_table(table, port), "process_table")
 
     @abstractmethod

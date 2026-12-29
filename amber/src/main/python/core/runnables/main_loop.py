@@ -29,6 +29,7 @@ from core.architecture.managers.pause_manager import PauseType
 from core.architecture.rpc.async_rpc_client import AsyncRPCClient
 from core.architecture.rpc.async_rpc_server import AsyncRPCServer
 from core.models import (
+    DataFrame,
     InternalQueue,
     StateFrame,
     Table,
@@ -45,6 +46,7 @@ from core.models.operator import (
     LOOP_VARIABLES,
     LoopEndOperator,
     LoopStartOperator,
+    TableOperator,
     without_definitions,
 )
 from core.models.state import State, same_value
@@ -961,6 +963,16 @@ class MainLoop(StoppableQueueBlockingRunnable):
         if self.context.state_manager.confirm_state(WorkerState.READY):
             self.context.state_manager.transit_to(WorkerState.RUNNING)
 
+        if isinstance(
+            self.context.executor_manager.executor, TableOperator
+        ) and isinstance(data_element.payload, DataFrame):
+            try:
+                self._process_frame(data_element)
+            except Exception as err:
+                self.context.report_exception(err)
+                self._check_exception()
+            return
+
         self.context.tuple_processing_manager.current_input_tuple_iter = (
             self.context.input_manager.process_data_payload(
                 data_element.tag, data_element.payload
@@ -990,6 +1002,28 @@ class MainLoop(StoppableQueueBlockingRunnable):
                 self.context.report_exception(err)
                 self._check_exception()
                 return
+
+    def _process_frame(self, data_element: DataElement) -> None:
+        """
+        Hand a table operator a whole batch of input rows. It only keeps rows
+        until the port finishes, so one switch to the DataProcessor carries
+        the batch instead of one per row. Each row is still counted and sized
+        as process_input_tuple does.
+        """
+        frame = data_element.payload.frame
+        if frame.num_rows == 0:
+            return
+        port_id = self.context.tuple_processing_manager.current_input_port_id
+        for tuple_ in self.context.input_manager.process_data_payload(
+            data_element.tag, data_element.payload
+        ):
+            self.context.statistics_manager.increase_input_statistics(
+                port_id, tuple_.in_mem_size()
+            )
+        self._check_and_process_control()
+        self.context.tuple_processing_manager.current_input_frame = frame
+        self._switch_context()
+        self._check_and_process_control()
 
     def _send_console_message(self, console_message: ConsoleMessage):
         self._async_rpc_client.coordinator_stub().console_message_triggered(

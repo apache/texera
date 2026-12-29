@@ -5628,3 +5628,50 @@ class TestMainLoop:
         assert pauses == [PauseType.EXCEPTION_PAUSE]
         error = self._only_error(console_msgs)
         assert "statistics backend unavailable" in error.title
+
+    @pytest.mark.parametrize("rows", [2, 0])
+    @pytest.mark.timeout(5)
+    def test_a_table_operator_gets_each_batch_whole_with_every_row_sized(
+        self, main_loop, monkeypatch, mock_raw_schema, rows
+    ):
+        # A table operator only keeps its rows until the port finishes, so the
+        # batch goes over in one switch instead of a tuple per row. The input
+        # statistics still count and size each row as the tuple it would be.
+        port_0 = PortIdentity(0, internal=False)
+        channel = self._register_input_port(
+            main_loop, Schema(raw_schema=mock_raw_schema), port_0, "sender"
+        )
+        main_loop.context.current_input_channel_id = channel
+        main_loop.context.executor_manager.executor = PortColumnsTableOperator()
+        frame = pyarrow.table({"test-1": ["a", "b"], "test-2": [0, 1]}).slice(0, rows)
+        payload = DataFrame(frame=frame)
+        tuple_sizes = [
+            tuple_.in_mem_size()
+            for tuple_ in main_loop.context.input_manager.process_data_payload(
+                channel, payload
+            )
+        ]
+        sized = []
+        monkeypatch.setattr(
+            main_loop.context.statistics_manager,
+            "increase_input_statistics",
+            lambda port_id, size: sized.append((port_id, size)),
+        )
+        # The worker is not running, so there is no control message to wait on.
+        monkeypatch.setattr(main_loop, "_check_and_process_control", lambda: None)
+        handed = []
+        monkeypatch.setattr(
+            main_loop,
+            "_switch_context",
+            lambda: handed.append(
+                main_loop.context.tuple_processing_manager.get_input_frame()
+            ),
+        )
+
+        main_loop._process_data_element(DataElement(tag=channel, payload=payload))
+
+        assert len(tuple_sizes) == rows
+        assert sized == [(port_0, size) for size in tuple_sizes]
+        # A batch of no rows has nothing to hand over.
+        assert handed == ([frame] if rows else [])
+        assert not main_loop.context.exception_manager.has_exception()

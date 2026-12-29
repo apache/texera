@@ -92,30 +92,30 @@ class ArrowTableTupleProvider:
             storage from the user.
             """
             value = self._table.column(field_name).chunks[chunk_idx][tuple_idx].as_py()
-            field_type = self._table.schema.field(field_name).type
-            field_metadata = self._table.schema.field(field_name).metadata
-
-            # for binary types, convert pickled objects back.
-            if (
-                field_type == pyarrow.binary()
-                and value is not None
-                and value[:6] == b"pickle"
-            ):
-                value = pickle.loads(value[10:])
-
-            # Convert URI string to largebinary for LARGE_BINARY types
-            # Metadata is set by Scala ArrowUtils or Python iceberg_utils
-            elif (
-                value is not None
-                and field_metadata
-                and field_metadata.get(b"texera_type") == b"LARGE_BINARY"
-            ):
-                value = largebinary(value)
-
-            return value
+            return from_arrow_value(value, self._table.schema.field(field_name))
 
         self._current_idx += 1
         return field_accessor
+
+
+def from_arrow_value(value: Any, field: pyarrow.Field) -> Field:
+    """
+    A value read off an Arrow column, as a tuple hands it out.
+    """
+    # for binary types, convert pickled objects back.
+    if field.type == pyarrow.binary() and value is not None and value[:6] == b"pickle":
+        value = pickle.loads(value[10:])
+
+    # Convert URI string to largebinary for LARGE_BINARY types
+    # Metadata is set by Scala ArrowUtils or Python iceberg_utils
+    elif (
+        value is not None
+        and field.metadata
+        and field.metadata.get(b"texera_type") == b"LARGE_BINARY"
+    ):
+        value = largebinary(value)
+
+    return value
 
 
 def double_to_long(value: float) -> int:
