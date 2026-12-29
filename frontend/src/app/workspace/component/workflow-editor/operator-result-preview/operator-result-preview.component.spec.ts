@@ -114,11 +114,6 @@ describe("OperatorResultPreviewComponent", () => {
     component.operatorId = id;
   });
 
-  afterEach(() => {
-    vi.restoreAllMocks();
-    fixture.destroy();
-  });
-
   it("shows a table result's size and its columns", () => {
     withRows(1240);
     withColumns(3);

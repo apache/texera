@@ -77,7 +77,6 @@ describe("HeatmapStatsRestoreService", () => {
   let statisticsUpdates: Subject<Record<string, never>>;
 
   beforeEach(() => {
-    localStorage.clear();
     // Default arrangement: overlay persisted on, a saved workflow, no live run.
     savePersistedHeatmapView(HeatmapView.Runtime);
 
@@ -110,8 +109,6 @@ describe("HeatmapStatsRestoreService", () => {
     });
     service = TestBed.inject(HeatmapStatsRestoreService);
   });
-
-  afterEach(() => localStorage.clear());
 
   it("fetches the latest run and feeds the mapped statistics into WorkflowStatusService", () => {
     service.restoreLatestRunStatistics().subscribe();

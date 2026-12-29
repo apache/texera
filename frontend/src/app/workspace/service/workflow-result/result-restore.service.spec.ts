@@ -85,8 +85,6 @@ describe("ResultRestoreService", () => {
     service = TestBed.inject(ResultRestoreService);
   });
 
-  afterEach(() => consoleError.mockRestore());
-
   it("restores the latest finished execution's results as the computing unit's push carries them", () => {
     service.restoreLatestResults();
 

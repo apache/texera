@@ -100,10 +100,6 @@ describe("AdminUserComponent", () => {
     fixture.detectChanges();
   });
 
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
   it("should create", inject([HttpTestingController], () => {
     expect(component).toBeTruthy();
   }));
@@ -762,28 +758,24 @@ describe("AdminUserComponent", () => {
       it(`sorts ${label} A-to-Z under the up caret and Z-to-A under the down caret`, () => {
         // The header listener runs outside Angular's test Zone. Control its timers without faking Date.
         vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
-        try {
-          component.userList = [...SORT_USERS];
-          component.listOfDisplayUser = [...SORT_USERS];
-          fixture.detectChanges();
-          expect(renderedUids()).toEqual(SUPPLIED_ORDER);
+        component.userList = [...SORT_USERS];
+        component.listOfDisplayUser = [...SORT_USERS];
+        fixture.detectChanges();
+        expect(renderedUids()).toEqual(SUPPLIED_ORDER);
 
-          const header = sortableHeader(label);
+        const header = sortableHeader(label);
 
-          // nzSortDirections is ['ascend', 'descend'] on all of these headers, so the first click
-          // selects 'ascend' and lights the up caret: the column must read A-to-Z.
-          clickSort(header);
-          expect(caretActive(header, "up")).toBe(true);
-          expect(caretActive(header, "down")).toBe(false);
-          expect(renderedUids()).toEqual(ascendingUids);
+        // nzSortDirections is ['ascend', 'descend'] on all of these headers, so the first click
+        // selects 'ascend' and lights the up caret: the column must read A-to-Z.
+        clickSort(header);
+        expect(caretActive(header, "up")).toBe(true);
+        expect(caretActive(header, "down")).toBe(false);
+        expect(renderedUids()).toEqual(ascendingUids);
 
-          clickSort(header);
-          expect(caretActive(header, "down")).toBe(true);
-          expect(caretActive(header, "up")).toBe(false);
-          expect(renderedUids()).toEqual(descendingUids);
-        } finally {
-          vi.useRealTimers();
-        }
+        clickSort(header);
+        expect(caretActive(header, "down")).toBe(true);
+        expect(caretActive(header, "up")).toBe(false);
+        expect(renderedUids()).toEqual(descendingUids);
       });
     });
   });

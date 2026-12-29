@@ -712,7 +712,7 @@ describe("DatasetDetailComponent behavior", () => {
      */
     const stubZoneFormatter = (formatted: Record<string, string>) => {
       const realDateTimeFormat = Intl.DateTimeFormat;
-      return vi.spyOn(Intl, "DateTimeFormat").mockImplementation(function (locale?: any, options?: any) {
+      vi.spyOn(Intl, "DateTimeFormat").mockImplementation(function (locale?: any, options?: any) {
         const requested = options?.timeZoneName as string | undefined;
         return requested === undefined
           ? new (realDateTimeFormat as any)(locale, options)
@@ -734,34 +734,24 @@ describe("DatasetDetailComponent behavior", () => {
       // The parenthetical is the segment after the last ", " of a long-form formatted
       // date. Reading any other segment, or asking the formatter for the abbreviated
       // zone, would put "11/14/2023" or "PST" in front of the user instead.
-      const zoned = stubZoneFormatter({
+      stubZoneFormatter({
         long: "11/14/2023, Pacific Standard Time",
         short: "11/14/2023, PST",
       });
 
-      try {
-        renderTooltipWithCreationTime();
+      renderTooltipWithCreationTime();
 
-        expect(component.datasetCreationTimeTooltip).toMatch(/ \(Pacific Standard Time\)$/);
-      } finally {
-        // Vitest runs these specs without isolation, so a leaked global spy would
-        // follow the worker into the next spec file.
-        zoned.mockRestore();
-      }
+      expect(component.datasetCreationTimeTooltip).toMatch(/ \(Pacific Standard Time\)$/);
     });
 
     it("leaves the tooltip's time zone empty when the runtime supplies no zone name", () => {
       // A formatter that yields no zone name at all must render an empty parenthetical
       // rather than leaking "undefined" into a user-visible tooltip.
-      const zoneless = stubZoneFormatter({ long: "", short: "" });
+      stubZoneFormatter({ long: "", short: "" });
 
-      try {
-        renderTooltipWithCreationTime();
+      renderTooltipWithCreationTime();
 
-        expect(component.datasetCreationTimeTooltip).toMatch(/ \(\)$/);
-      } finally {
-        zoneless.mockRestore();
-      }
+      expect(component.datasetCreationTimeTooltip).toMatch(/ \(\)$/);
     });
   });
 

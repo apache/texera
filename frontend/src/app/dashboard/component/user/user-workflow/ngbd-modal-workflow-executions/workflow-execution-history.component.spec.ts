@@ -187,9 +187,6 @@ describe("WorkflowExecutionHistoryComponent", () => {
   afterEach(() => {
     fixture?.nativeElement.remove();
     fixture?.destroy();
-    // restored so the shared module registry hands the next spec the real methods
-    generatePieChart.mockRestore();
-    generateBarChart.mockRestore();
   });
 
   describe("initialization and wid resolution", () => {

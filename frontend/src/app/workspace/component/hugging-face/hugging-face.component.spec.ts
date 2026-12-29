@@ -2003,13 +2003,6 @@ describe("HuggingFaceComponent (TestBed)", () => {
    * used when the form has no task selected, and a snapshot that does not carry every key.
    */
   describe("remaining guards", () => {
-    // This suite's shared afterEach does not restore mocks, and one test below spies on a
-    // global, so the block cleans up after itself rather than leaving it installed for the
-    // rest of the file.
-    afterEach(() => {
-      vi.restoreAllMocks();
-    });
-
     it("clears no timeout when initialization already finished", () => {
       const clearSpy = vi.spyOn(globalThis, "clearTimeout");
       (component as any).initTimeout = null;

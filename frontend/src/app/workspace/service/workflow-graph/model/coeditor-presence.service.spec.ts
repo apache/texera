@@ -128,10 +128,6 @@ describe("CoeditorPresenceService", () => {
     unhighlightOperatorsSpy = vi.spyOn(workflowActionService, "unhighlightOperators").mockImplementation(() => {});
   });
 
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
   it("should be created", () => {
     expect(service).toBeTruthy();
   });

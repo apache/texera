@@ -226,12 +226,6 @@ describe("CodeEditorComponent (browser)", () => {
     workflowActionService = TestBed.inject(WorkflowActionService);
   });
 
-  afterEach(() => {
-    // Restore the `ensureVscodeApiStarted` spy so the next test re-stubs from a
-    // clean slate (vitest is not configured to auto-restore mocks).
-    vi.restoreAllMocks();
-  });
-
   // Builds a fixture for the highlighted operator, but defers the
   // detectChanges/ngAfterViewInit step so the caller can stage `code` /
   // `formControl` (and the EditorApp's fake editor) before the subscribe body

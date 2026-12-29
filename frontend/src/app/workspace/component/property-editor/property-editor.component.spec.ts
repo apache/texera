@@ -73,10 +73,6 @@ describe("PropertyEditorComponent", () => {
     // perpetually unstable, so awaiting it hangs teardown and leaves TestBed un-reset
     // (causing "test module already instantiated" on the next spec). Destroy synchronously.
     fixture.destroy();
-    vi.restoreAllMocks();
-    localStorage.removeItem("right-panel-width");
-    localStorage.removeItem("right-panel-height");
-    localStorage.removeItem("right-panel-style");
   });
 
   // An overlay opened inside follows this panel's scrolling only once the scroller is registered
@@ -528,7 +524,6 @@ describe("PropertyEditorComponent", () => {
   }));
 
   it("ngOnDestroy should persist width/height but skip the style when the right-container is missing", () => {
-    localStorage.removeItem("right-panel-style");
     component.width = 137;
     component.height = 246;
     // The panel looks for the container inside its own host, so "missing" means gone from there.
@@ -555,9 +550,6 @@ describe("PropertyEditorComponent", () => {
   });
 
   it("should fall back to default dimensions when localStorage has no persisted size", () => {
-    localStorage.removeItem("right-panel-width");
-    localStorage.removeItem("right-panel-height");
-
     const freshFixture = TestBed.createComponent(PropertyEditorComponent);
     try {
       expect(freshFixture.componentInstance.width).toBe(260);

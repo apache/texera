@@ -167,7 +167,6 @@ describe("AgentChatComponent", () => {
     // Restore the globals overwritten by direct assignment in beforeEach.
     URL.createObjectURL = origCreateObjectURL;
     URL.revokeObjectURL = origRevokeObjectURL;
-    vi.restoreAllMocks();
   });
 
   function createComponent(agentInfo: AgentInfo = makeAgentInfo(), isActive = false): AgentChatComponent {

@@ -430,89 +430,73 @@ describe("WorkspaceComponent", () => {
 
     it("updates the URL via location.go to /user/workflow/<wid> (no /dashboard prefix) when the persisted wid differs", async () => {
       vi.useFakeTimers();
-      try {
-        const workflowChanged$ = new Subject<void>();
-        await createFixture();
-        workflowActionService.workflowChanged.mockReturnValue(workflowChanged$.asObservable());
-        // Persist returns a workflow with a different wid than what's currently
-        // on the metadata (wid: 42 in the stub). That mismatch is the trigger
-        // for the URL update.
-        const persistedWorkflow = { ...stubWorkflow, wid: 99 } as Workflow;
-        workflowPersistService.persistWorkflow.mockReturnValue(of(persistedWorkflow));
+      const workflowChanged$ = new Subject<void>();
+      await createFixture();
+      workflowActionService.workflowChanged.mockReturnValue(workflowChanged$.asObservable());
+      // Persist returns a workflow with a different wid than what's currently
+      // on the metadata (wid: 42 in the stub). That mismatch is the trigger
+      // for the URL update.
+      const persistedWorkflow = { ...stubWorkflow, wid: 99 } as Workflow;
+      workflowPersistService.persistWorkflow.mockReturnValue(of(persistedWorkflow));
 
-        component.registerAutoPersistWorkflow();
-        workflowChanged$.next();
-        // Flush the debounceTime(SAVE_DEBOUNCE_TIME_IN_MS).
-        vi.advanceTimersByTime(5000);
+      component.registerAutoPersistWorkflow();
+      workflowChanged$.next();
+      // Flush the debounceTime(SAVE_DEBOUNCE_TIME_IN_MS).
+      vi.advanceTimersByTime(5000);
 
-        expect(locationMock.go).toHaveBeenCalledWith(`${USER_WORKSPACE}/99`);
-        expect(USER_WORKSPACE).toBe("/user/workflow");
-      } finally {
-        vi.useRealTimers();
-      }
+      expect(locationMock.go).toHaveBeenCalledWith(`${USER_WORKSPACE}/99`);
+      expect(USER_WORKSPACE).toBe("/user/workflow");
     });
 
     it("skips the URL update when the persisted wid matches the current metadata", async () => {
       vi.useFakeTimers();
-      try {
-        const workflowChanged$ = new Subject<void>();
-        await createFixture();
-        workflowActionService.workflowChanged.mockReturnValue(workflowChanged$.asObservable());
-        // Metadata wid is 42, persisted wid is also 42 → no URL update.
-        workflowPersistService.persistWorkflow.mockReturnValue(of(stubWorkflow));
+      const workflowChanged$ = new Subject<void>();
+      await createFixture();
+      workflowActionService.workflowChanged.mockReturnValue(workflowChanged$.asObservable());
+      // Metadata wid is 42, persisted wid is also 42 → no URL update.
+      workflowPersistService.persistWorkflow.mockReturnValue(of(stubWorkflow));
 
-        component.registerAutoPersistWorkflow();
-        workflowChanged$.next();
-        vi.advanceTimersByTime(5000);
+      component.registerAutoPersistWorkflow();
+      workflowChanged$.next();
+      vi.advanceTimersByTime(5000);
 
-        expect(locationMock.go).not.toHaveBeenCalled();
-        // Metadata is still synced even when the URL doesn't change.
-        expect(workflowActionService.setWorkflowMetadata).toHaveBeenCalledWith(stubWorkflow);
-      } finally {
-        vi.useRealTimers();
-      }
+      expect(locationMock.go).not.toHaveBeenCalled();
+      // Metadata is still synced even when the URL doesn't change.
+      expect(workflowActionService.setWorkflowMetadata).toHaveBeenCalledWith(stubWorkflow);
     });
 
     it("does not persist an edit made by a signed-out visitor", async () => {
       // A guest can still edit the canvas; persisting on their behalf would write to whatever
       // workflow id the URL happens to carry.
       vi.useFakeTimers();
-      try {
-        const workflowChanged$ = new Subject<void>();
-        await createFixture();
-        workflowActionService.workflowChanged.mockReturnValue(workflowChanged$.asObservable());
-        userService.isLogin.mockReturnValue(false);
-        workflowPersistService.isWorkflowPersistEnabled.mockReturnValue(true);
+      const workflowChanged$ = new Subject<void>();
+      await createFixture();
+      workflowActionService.workflowChanged.mockReturnValue(workflowChanged$.asObservable());
+      userService.isLogin.mockReturnValue(false);
+      workflowPersistService.isWorkflowPersistEnabled.mockReturnValue(true);
 
-        component.registerAutoPersistWorkflow();
-        workflowChanged$.next();
-        vi.advanceTimersByTime(5000);
+      component.registerAutoPersistWorkflow();
+      workflowChanged$.next();
+      vi.advanceTimersByTime(5000);
 
-        expect(workflowPersistService.persistWorkflow).not.toHaveBeenCalled();
-      } finally {
-        vi.useRealTimers();
-      }
+      expect(workflowPersistService.persistWorkflow).not.toHaveBeenCalled();
     });
 
     it("does not persist when workflow persistence is switched off", async () => {
       // The other half of the same guard. A deployment can turn persistence off, and while it is
       // off a signed-in user's edits must not be written back either.
       vi.useFakeTimers();
-      try {
-        const workflowChanged$ = new Subject<void>();
-        await createFixture();
-        workflowActionService.workflowChanged.mockReturnValue(workflowChanged$.asObservable());
-        userService.isLogin.mockReturnValue(true);
-        workflowPersistService.isWorkflowPersistEnabled.mockReturnValue(false);
+      const workflowChanged$ = new Subject<void>();
+      await createFixture();
+      workflowActionService.workflowChanged.mockReturnValue(workflowChanged$.asObservable());
+      userService.isLogin.mockReturnValue(true);
+      workflowPersistService.isWorkflowPersistEnabled.mockReturnValue(false);
 
-        component.registerAutoPersistWorkflow();
-        workflowChanged$.next();
-        vi.advanceTimersByTime(5000);
+      component.registerAutoPersistWorkflow();
+      workflowChanged$.next();
+      vi.advanceTimersByTime(5000);
 
-        expect(workflowPersistService.persistWorkflow).not.toHaveBeenCalled();
-      } finally {
-        vi.useRealTimers();
-      }
+      expect(workflowPersistService.persistWorkflow).not.toHaveBeenCalled();
     });
   });
 

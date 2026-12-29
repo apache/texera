@@ -165,7 +165,6 @@ describe("AdminExecutionComponent pagination (#3586)", () => {
 
 describe("AdminExecutionComponent methods (#6550)", () => {
   let component: AdminExecutionComponent;
-  let fixture: ComponentFixture<AdminExecutionComponent>;
   let service: AdminExecutionService;
 
   const NOW = DEFAULT_NOW; // fixed clock (ms) for Date.now()-based logic
@@ -173,13 +172,7 @@ describe("AdminExecutionComponent methods (#6550)", () => {
 
   beforeEach(async () => {
     // Keep data fetches inert and install fake timers so Date.now()-based methods and intervals are deterministic.
-    ({ fixture, component, service } = await setupAdminExecution({ fakeTimers: true }));
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-    fixture.destroy();
+    ({ component, service } = await setupAdminExecution({ fakeTimers: true }));
   });
 
   describe("pure helpers", () => {
@@ -693,15 +686,11 @@ describe("AdminExecutionComponent template rendering", () => {
     const now = 1_700_000_000_000;
     vi.useFakeTimers();
     vi.setSystemTime(now);
-    try {
-      renderRows([makeExecution({ executionStatus: "RUNNING", startTime: now - 5_000, endTime: 0 })]);
+    renderRows([makeExecution({ executionStatus: "RUNNING", startTime: now - 5_000, endTime: 0 })]);
 
-      const cells = cellsOf(0);
-      expect(cells[4]).toBe("00:00:05");
-      expect(cells[5]).toBe("Not Available");
-    } finally {
-      vi.useRealTimers();
-    }
+    const cells = cellsOf(0);
+    expect(cells[4]).toBe("00:00:05");
+    expect(cells[5]).toBe("Not Available");
   });
 
   it("reads Not Available in the duration cell while still showing a negative-duration run's end time", () => {

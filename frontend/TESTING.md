@@ -46,6 +46,7 @@ For repo-wide testing philosophy (TDD, characterization tests, "every test must 
 | Real-browser DOM         | `@vitest/browser` + Playwright (Chromium, headless)                                                                                    |
 | Coverage                 | `@vitest/coverage-v8`                                                                                                                  |
 | Test setup               | `src/test-zone-setup.ts` wraps `it`/`test` in an Angular ProxyZone (Vitest does not provide one and Angular's `fakeAsync` requires it) |
+| Test clean-up            | `src/test-cleanup-setup.ts` undoes each test's spies, fake timers, stubs and browser storage. Set these up in the test or in `beforeEach`, not in `beforeAll`. A spec undoes one itself only where the rest of the test, or its own `afterEach`, needs the real one |
 | Globals                  | `globals: true` in `vitest.config.ts`, so `describe / it / expect / vi / beforeEach` come from the runtime — no per-file imports       |
 | Timeouts                 | Raised over Vitest's defaults because macOS CI runners stall for seconds at a time (#6073, #7713). jsdom: 20s per test / 30s per hook (`vitest.config.ts`, defaults 5s/10s). Browser mode: 30s per test (`vitest.browser.config.ts`), hooks left at the 30s default that `browser.enabled` already resolves — its per-test default is 15s |
 
@@ -312,6 +313,8 @@ const persist = vi.fn().mockReturnValue(of(stubWorkflow)); // returns Observable
 const search = vi.fn().mockResolvedValue([1, 2]); // returns Promise
 const spy = vi.spyOn(component, "onRun"); // spy without replacing
 ```
+
+Every `vi.spyOn` is undone after the test. A `vi.fn()` that outlives a test keeps its calls: `mockClear()` it.
 
 ### Service doubles
 

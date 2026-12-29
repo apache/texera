@@ -85,13 +85,6 @@ describe("WorkflowActionService", () => {
     jointGraph = (service as any).jointGraph;
   });
 
-  // Some tests stub the provider's connect/disconnect. Put the real ones back before TestBed
-  // teardown destroys the shared model (this hook runs before the file-level teardown), or the
-  // provider is never closed, keeps redialling, and keeps this test's service alive with it.
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
   /**
    * The shared document has finished its first sync with the room. A seed of the workflow's
    * settings or form definition waits for this, so that a co-editor's newer value is already in
@@ -1991,19 +1984,15 @@ describe("WorkflowActionService", () => {
     // takes, and the document gets it when the sync comes.
     it("holds the database copy out of the document until the first sync, however long that takes", () => {
       vi.useFakeTimers();
-      try {
-        service.hydrateFormBinding(config);
-        vi.advanceTimersByTime(60_000);
+      service.hydrateFormBinding(config);
+      vi.advanceTimersByTime(60_000);
 
-        expect(texeraGraph.sharedModel.contentMetaMap.has("formBinding")).toBe(false);
-        expect(service.getFormBinding()).toEqual(config);
-        expect(service.getWorkflowContent().formBinding).toEqual(config);
+      expect(texeraGraph.sharedModel.contentMetaMap.has("formBinding")).toBe(false);
+      expect(service.getFormBinding()).toEqual(config);
+      expect(service.getWorkflowContent().formBinding).toEqual(config);
 
-        syncSharedDoc();
-        expect(texeraGraph.sharedModel.contentMetaMap.get("formBinding")).toEqual(config);
-      } finally {
-        vi.useRealTimers();
-      }
+      syncSharedDoc();
+      expect(texeraGraph.sharedModel.contentMetaMap.get("formBinding")).toEqual(config);
     });
 
     // A workflow opened without a definition seeds a deletion once the sync lands. An author who

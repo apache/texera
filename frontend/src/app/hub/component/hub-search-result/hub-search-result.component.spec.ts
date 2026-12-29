@@ -174,14 +174,11 @@ describe("HubSearchResultComponent", () => {
   }
 
   beforeEach(() => {
-    localStorage.clear();
     setItemSpy = vi.spyOn(Storage.prototype, "setItem");
   });
 
   afterEach(() => {
     fixture?.destroy();
-    vi.restoreAllMocks();
-    localStorage.clear();
     document.querySelectorAll(".cdk-overlay-container").forEach(el => el.remove());
   });
 
@@ -478,7 +475,6 @@ describe("HubSearchResultComponent rendered template", () => {
 
   function render(entityType: EntityType, storedViewMode?: string): void {
     TestBed.resetTestingModule();
-    localStorage.clear();
     if (storedViewMode !== undefined) {
       localStorage.setItem(VIEW_MODE_STORAGE_KEY, storedViewMode);
     }
@@ -525,7 +521,6 @@ describe("HubSearchResultComponent rendered template", () => {
 
   afterEach(() => {
     fixture?.destroy();
-    localStorage.clear();
     document.querySelectorAll(".cdk-overlay-container").forEach(el => el.remove());
   });
 

@@ -25,9 +25,6 @@ import {
 import { HeatmapView } from "./heatmap-scoring";
 
 describe("heatmap overlay persistence", () => {
-  beforeEach(() => localStorage.clear());
-  afterEach(() => localStorage.clear());
-
   it("round-trips an active view", () => {
     savePersistedHeatmapView(HeatmapView.TimePerRow);
     expect(loadPersistedHeatmapView()).toBe(HeatmapView.TimePerRow);

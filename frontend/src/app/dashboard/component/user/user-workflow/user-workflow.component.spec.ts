@@ -1228,11 +1228,6 @@ describe("SavedWorkflowSectionComponent", () => {
       component.searchResultsComponent.entries = entries;
     };
 
-    afterEach(() => {
-      vi.restoreAllMocks();
-      localStorage.removeItem(VIEW_MODE_KEY);
-    });
-
     describe("deleteWorkflow", () => {
       it("deletes an entry with a wid, removes it from the results, and cleans up its pod notebook", () => {
         const persist = TestBed.inject(WorkflowPersistService) as any;
@@ -1568,12 +1563,6 @@ describe("SavedWorkflowSectionComponent", () => {
         }
       }
 
-      afterEach(() => {
-        vi.unstubAllGlobals();
-        vi.restoreAllMocks();
-        localStorage.removeItem(VIEW_MODE_KEY);
-      });
-
       describe("view-child getters", () => {
         it("searchResultsComponent getter throws before the view is initialized", () => {
           (component as any)._searchResultsComponent = undefined;
@@ -1824,13 +1813,8 @@ describe("SavedWorkflowSectionComponent", () => {
     });
 
     describe("template rendering", () => {
-      const VIEW_MODE_KEY = "texera.userWorkflow.viewMode";
       const q = (selector: string) => fixture.debugElement.query(By.css(selector));
 
-      afterEach(() => {
-        vi.restoreAllMocks();
-        localStorage.removeItem(VIEW_MODE_KEY);
-      });
       // The multi-select toolbar only renders when at least one entry is checked.
       // Clone a real fixture entry (preserving its prototype) so the rendered
       // search-results can display it, and flip `checked` on the copy so the shared

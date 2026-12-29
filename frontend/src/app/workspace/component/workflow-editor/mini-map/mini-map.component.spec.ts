@@ -110,18 +110,7 @@ describe("MiniMapComponent", () => {
   let editorStub: HTMLDivElement | undefined;
   let mainPaper$: ReplaySubject<joint.dia.Paper>;
 
-  /**
-   * `localStorage` is a jsdom global shared by every test in this file, and
-   * Angular's automatic fixture teardown runs `ngOnDestroy` — which writes
-   * `mini-map` — after each one. Seed and clear it explicitly so the persisted
-   * flag under test is the one this test wrote, not the previous test's.
-   */
-  beforeEach(() => {
-    localStorage.removeItem("mini-map");
-  });
-
   afterEach(() => {
-    localStorage.removeItem("mini-map");
     editorStub?.remove();
     editorStub = undefined;
   });

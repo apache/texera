@@ -70,15 +70,9 @@ describe("GlobalErrorHandler", () => {
   let defaultHandlerSpy: ReturnType<typeof vi.spyOn>;
 
   beforeEach(() => {
-    sessionStorage.clear();
     // Suppress (and observe) the Angular default handler's console.error.
     defaultHandlerSpy = vi.spyOn(ErrorHandler.prototype, "handleError").mockImplementation(() => {});
     handler = new TestableGlobalErrorHandler();
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-    sessionStorage.clear();
   });
 
   it("reloads once on a chunk-load error and records the guard", () => {
@@ -139,15 +133,6 @@ describe("GlobalErrorHandler", () => {
 });
 
 describe("GlobalErrorHandler.reload (default implementation)", () => {
-  beforeEach(() => {
-    sessionStorage.clear();
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-    sessionStorage.clear();
-  });
-
   it("delegates to window.location.reload on a chunk-load error", () => {
     // jsdom marks window.location.reload non-configurable, so swap the
     // whole location object for one with a stubbed reload, then restore it.

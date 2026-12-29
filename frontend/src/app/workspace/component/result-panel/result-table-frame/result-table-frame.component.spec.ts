@@ -148,7 +148,6 @@ describe("ResultTableFrameComponent", () => {
   afterEach(() => {
     fixture?.destroy();
     document.querySelectorAll(".cdk-overlay-container").forEach(container => (container.innerHTML = ""));
-    vi.restoreAllMocks();
   });
 
   it("should create", () => {
@@ -599,8 +598,6 @@ describe("ResultTableFrameComponent", () => {
         recreateComponent("op1");
         component.portIndex = 1;
       });
-
-      afterEach(() => vi.useRealTimers());
 
       it("asks for its page again on its operator's update, as the update counts the first port only", () => {
         component.totalNumTuples = 3;
