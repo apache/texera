@@ -32,7 +32,13 @@ export interface ApiRequest {
   body: unknown;
 }
 
-let answers = new Map<string, unknown>();
+// What a new Texera answers to the request that every page sends. The setting is the one that the app reads, with its
+// default in common/config/src/main/resources/default.conf.
+const defaultAnswers: Record<string, unknown> = {
+  "GET /config/settings/public": { favicon: "assets/logos/favicon-32x32.png" },
+};
+
+let answers = new Map(Object.entries(defaultAnswers));
 let requests: ApiRequest[] = [];
 let unanswered: string[] = [];
 
@@ -63,10 +69,10 @@ export function fakeFetch(address: string, { method = "GET", headers, body }: Re
   return Promise.resolve(answer instanceof Response ? answer.clone() : Response.json(answer));
 }
 
-/** Forgets the answers and the requests. Returns the requests that had no answer. */
+/** Restores the default answers and forgets the requests. Returns the requests that had no answer. */
 export function resetFakeApi(): string[] {
   const missed = unanswered;
-  answers = new Map();
+  answers = new Map(Object.entries(defaultAnswers));
   requests = [];
   unanswered = [];
   return missed;

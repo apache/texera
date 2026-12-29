@@ -122,6 +122,51 @@ await api.post("/dataset/update/name", { did: 1, name: "Iris" });
 - **Expired token.** An expired token is not sent, so a request that needs one only throws an `HttpError`. The login page opens when the user reloads a page under `/user` or opens another one there.
 - **Who is signed in.** `useSession()` in a component, and `getSession()` elsewhere, return the signed-in user or `null`. `isAdmin(session)` tells whether the user is an admin.
 
+## Load backend state
+
+Backend state is the data that a page loads from the backend, such as the datasets or the site settings. [TanStack Query](https://tanstack.com/query/latest) loads it with `api` and keeps the only copy. Every component that shows the data reads this copy, so all of them show the same. A page that shows the datasets takes three steps:
+
+1. **Write the query.** It says what to load. Put it in a file in `src/lib/`, so that every component can use it:
+
+   ```ts
+   // src/lib/datasets.ts
+   export const datasetsQuery = queryOptions({
+     queryKey: ["dataset", "list"],
+     queryFn: () => api.get<DashboardDataset[]>("/dataset/list"),
+   });
+   ```
+
+   `queryFn` loads the data, and `queryKey` is the name under which TanStack Query keeps it.
+
+2. **Read it in a component.** `useQuery` gives the component the kept data. The first component that asks for the data starts the request:
+
+   ```tsx
+   function DatasetsPage() {
+     const { data: datasets, error } = useQuery(datasetsQuery);
+     if (datasets) return <h1>{datasets.length} datasets</h1>;
+     if (error) return <p>{error.message}</p>;
+     return <p>Loading…</p>;
+   }
+   ```
+
+3. **Load it again after a change.** `useMutation` sends the change. Once it succeeds, `invalidateQueries` loads the datasets again, and every component shows the new ones:
+
+   ```tsx
+   function RenameButton() {
+     const queryClient = useQueryClient();
+     const rename = useMutation({
+       mutationFn: (name: string) => api.post("/dataset/update/name", { did: 1, name }),
+       onSuccess: () => queryClient.invalidateQueries(datasetsQuery),
+     });
+     return <Button onClick={() => rename.mutate("Iris")}>Rename</Button>;
+   }
+   ```
+
+- **No second copy.** Do not put `data` into `useState`. That copy would stay old after a change.
+- **Failed requests.** A failed request is not repeated, and `error` says why it failed. When a later load fails, `data` still holds the last answer, so check `data` before `error`.
+- **Later loads.** TanStack Query also loads the data again when another component starts to show it, and when the user comes back to the browser tab. A query with `staleTime: Infinity`, such as `publicSettingsQuery` in `src/lib/settings.ts`, does so only after a change.
+- **Other state.** State that belongs in the address, such as a search or a page number, is a search parameter of the route. The rest, such as whether a dialog is open, is React state in the component. There is no global store.
+
 ## Add a test
 
 The tests of a file sit next to it: `datasets.tsx` is tested in `datasets.spec.tsx`. Write the test first, then the code that makes it pass.
@@ -142,7 +187,7 @@ describe("DatasetsPage", () => {
 
 - **Open a page.** `openApp("/datasets")` opens the whole app at that page, as a browser would.
 - **Sign in.** `signIn()` from `@/testing/sign-in` signs a test user in. Call it before `openApp`. `signIn({ sub: "Grace Hopper" })` sets the user's name, and `signIn({ role: "ADMIN" })` signs in an admin.
-- **Backend.** No test reaches a server: a fake backend in `@/testing/fake-api` answers the requests to `/api`. Give it answers with `fakeApi()` before `openApp`, and read what the app sent with `apiRequests()`. A request that it has no answer for fails the test.
+- **Backend.** No test reaches a server: a fake backend in `@/testing/fake-api` answers the requests to `/api`. It has an answer for the site settings, which every page loads. Give it the other answers with `fakeApi()` before `openApp`, and read what the app sent with `apiRequests()`. A request that it has no answer for fails the test.
 
   ```tsx
   fakeApi({
@@ -243,8 +288,8 @@ yarn format:fix && yarn lint && yarn build && yarn typecheck && yarn test:ci
 | -------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | `index.html`                     | The page the browser loads. It starts `src/main.tsx`.                                                               |
 | `src/main.tsx`                   | Starts the app.                                                                                                     |
-| `src/app/router.tsx`             | Creates the router and the cache for backend data.                                                                  |
-| `src/routes/__root.tsx`          | The parent of all pages. Holds the "page not found" page.                                                           |
+| `src/app/router.tsx`             | Creates the router and the query client, which keeps the backend state.                                             |
+| `src/routes/__root.tsx`          | The parent of all pages. Sets the favicon, and holds the "page not found" page.                                     |
 | `src/routes/index.tsx`           | The start page, at `/experimental/`. Shows who is signed in.                                                        |
 | `src/routes/user/route.tsx`      | The parent of the pages under `/user`. Sends a visitor who is not signed in to the login page.                      |
 | `src/routes/user/$.tsx`          | Every address under `/user` that has no page in React. Opens the same address in the Angular frontend.              |
@@ -254,6 +299,7 @@ yarn format:fix && yarn lint && yarn build && yarn typecheck && yarn test:ci
 | `src/lib/session.ts`             | `useSession()`, which tells who is signed in, and `signOut()`.                                                      |
 | `src/lib/api.ts`                 | `api`, which sends requests to the backend, and `HttpError`.                                                        |
 | `src/lib/page-load.ts`           | `loadPage()`, which opens a page of the Angular frontend from code outside a route.                                 |
+| `src/lib/settings.ts`            | `publicSettingsQuery`, which loads the site settings that anyone may read, and `imageAddress()`.                    |
 | `src/styles/tokens.css`          | The design tokens: every color, corner radius and typeface.                                                         |
 | `src/styles/globals.css`         | The one stylesheet. Loads Tailwind CSS and turns the tokens into classes. Defines no class of its own.              |
 | `src/components/ui/`             | Components generated by the shadcn CLI, such as `Button` and `Card`.                                                |

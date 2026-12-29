@@ -29,7 +29,10 @@ export interface RouterContext {
 
 /** Creates the app router (uses browser history by default, or an injected history in tests). */
 export function createAppRouter(history?: RouterHistory) {
-  const queryClient = new QueryClient();
+  const queryClient = new QueryClient({
+    // A page shows an error at once, as in Angular. By default, a query first repeats its request three times.
+    defaultOptions: { queries: { retry: false } },
+  });
   return createRouter({
     routeTree,
     history,

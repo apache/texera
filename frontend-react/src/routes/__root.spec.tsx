@@ -17,11 +17,29 @@
  * under the License.
  */
 
-import { screen } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
+import { fakeApi } from "@/testing/fake-api";
 import { openApp, withBase } from "@/testing/open-app";
 
-describe("NotFoundPage", () => {
+const favicon = () => document.querySelector("link[rel=icon]");
+
+describe("the root route", () => {
+  it("gives every page the favicon that an admin sets", async () => {
+    fakeApi({ "GET /config/settings/public": { favicon: "data:image/png;base64,iVBORw0KGgo=" } });
+    openApp("/");
+
+    await waitFor(() => expect(favicon()).toHaveAttribute("href", "data:image/png;base64,iVBORw0KGgo="));
+  });
+
+  it("shows a page without a favicon when the settings cannot be loaded", async () => {
+    fakeApi({ "GET /config/settings/public": new Response(null, { status: 500 }) });
+    openApp("/");
+
+    expect(await screen.findByText("Welcome to the experimental React UI.")).toBeVisible();
+    expect(favicon()).toBeNull();
+  });
+
   it.each(["/no-such-page", "/no/such/page"])("renders 404 message for %s", async route => {
     openApp(route);
 

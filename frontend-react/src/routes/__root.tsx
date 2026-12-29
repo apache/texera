@@ -17,14 +17,35 @@
  * under the License.
  */
 
-import { createRootRouteWithContext, Link } from "@tanstack/react-router";
+import { useQuery } from "@tanstack/react-query";
+import { createRootRouteWithContext, Link, Outlet } from "@tanstack/react-router";
 import type { RouterContext } from "@/app/router";
 import { CenteredPage } from "@/components/centered-page";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { imageAddress, publicSettingsQuery } from "@/lib/settings";
 
 export const Route = createRootRouteWithContext<RouterContext>()({
+  component: Root,
   notFoundComponent: NotFoundPage,
 });
+
+/** What every page has besides its own content: the favicon that an admin sets. */
+function Root() {
+  const { data: settings } = useQuery(publicSettingsQuery);
+  const favicon = imageAddress(settings?.favicon);
+  return (
+    <>
+      {/* React puts this element in the head of the document. */}
+      {favicon && (
+        <link
+          rel="icon"
+          href={favicon}
+        />
+      )}
+      <Outlet />
+    </>
+  );
+}
 
 function NotFoundPage() {
   return (
