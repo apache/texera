@@ -24,7 +24,7 @@
 # completeness or stability of the code, it does indicate that the project
 # has yet to be fully endorsed by the ASF.
 
-FROM docker.io/sbtscala/scala-sbt:eclipse-temurin-jammy-17.0.5_8_1.9.3_2.13.11@sha256:c20fad6183112843d6c87fd54bb9b507a424ab7893c6a570b1624acf2e0324c4 AS build
+FROM docker.io/sbtscala/scala-sbt:eclipse-temurin-17.0.21_9_1.13.1_2.13.18@sha256:b309b0b3ca79b88ecd533f6acd49e83a4f7e234d68403c2574a82e3b249adc13 AS build
 
 # Set working directory
 WORKDIR /texera
@@ -39,7 +39,7 @@ COPY .jvmopts .jvmopts
 # Update system and install dependencies
 ARG PACKAGE_SNAPSHOT
 RUN --mount=type=bind,source=bin/dockerfiles/snapshot,target=/snapshot \
-    bash /snapshot/install.sh apt netcat unzip libpq-dev
+    bash /snapshot/install.sh apt netcat-openbsd unzip libpq-dev
 
 COPY LICENSE NOTICE DISCLAIMER ./
 COPY licenses/ licenses/
@@ -52,7 +52,7 @@ RUN sbt clean ConfigService/dist
 # Unzip the texera binary
 RUN unzip config-service/target/universal/config-service-*.zip -d target/
 
-FROM docker.io/library/eclipse-temurin:17-jre-jammy@sha256:97137382c6f0c30427d9b7c44ad8b2d55ac823b0768c171d81a643ed219023c5 AS runtime
+FROM docker.io/library/eclipse-temurin:17-jre-jammy@sha256:fd8fcfc0a08450cb9989b780d5c2d4e62d10d94bb7a0624e41d5431dc09fbaf9 AS runtime
 
 WORKDIR /texera
 
