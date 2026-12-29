@@ -50,7 +50,6 @@ class ConfigParserUtilSpec extends AnyFlatSpec {
     // 5 * 1024^3 = 5_368_709_120 — exceeds Int.MaxValue, so Long math is required.
     val expected = 5L * 1024L * 1024L * 1024L
     assert(ConfigParserUtil.parseSizeStringToBytes("5GB") == expected)
-    assert(expected > Int.MaxValue.toLong, "the GB result must exceed Int.MaxValue")
   }
 
   it should "parse multi-digit KB values" in {
@@ -119,14 +118,5 @@ class ConfigParserUtilSpec extends AnyFlatSpec {
     intercept[IllegalArgumentException] {
       ConfigParserUtil.parseSizeStringToBytes("MB")
     }
-  }
-
-  // ---------------------------------------------------------------------------
-  // Return type — Long (not Int)
-  // ---------------------------------------------------------------------------
-
-  it should "return a `Long` (compile-time enforced)" in {
-    val v: Long = ConfigParserUtil.parseSizeStringToBytes("1MB")
-    assert(v == 1024L * 1024L)
   }
 }

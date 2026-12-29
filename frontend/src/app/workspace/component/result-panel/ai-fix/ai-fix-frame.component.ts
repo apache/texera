@@ -24,8 +24,7 @@ import { map } from "rxjs/operators";
 import { NzAlertComponent } from "ng-zorro-antd/alert";
 import { NzSpinComponent } from "ng-zorro-antd/spin";
 import { NzTagComponent } from "ng-zorro-antd/tag";
-import { NzButtonComponent } from "ng-zorro-antd/button";
-import { NzWaveDirective } from "ng-zorro-antd/core/wave";
+import { buttonWaveImports } from "../../../../common/component/ng-zorro-imports";
 import { NzIconDirective } from "ng-zorro-antd/icon";
 import { ExecuteWorkflowService } from "../../../service/execute-workflow/execute-workflow.service";
 import { WorkflowActionService } from "../../../service/workflow-graph/model/workflow-action.service";
@@ -59,8 +58,7 @@ import {
     NzAlertComponent,
     NzSpinComponent,
     NzTagComponent,
-    NzButtonComponent,
-    NzWaveDirective,
+    ...buttonWaveImports,
     NzIconDirective,
   ],
 })

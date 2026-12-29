@@ -20,8 +20,7 @@
 import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { HttpClientTestingModule } from "@angular/common/http/testing";
 import { ActivatedRoute } from "@angular/router";
-import { NZ_MODAL_DATA, NzModalModule, NzModalRef, NzModalService } from "ng-zorro-antd/modal";
-import type { ModalOptions } from "ng-zorro-antd/modal";
+import { type ModalOptions, NZ_MODAL_DATA, NzModalModule, NzModalRef, NzModalService } from "ng-zorro-antd/modal";
 import { config, of, throwError } from "rxjs";
 import type { FuseResult } from "fuse.js";
 
@@ -46,14 +45,12 @@ function makeEntry(overrides: Partial<WorkflowExecutionsEntry>): WorkflowExecuti
     vId: 1,
     cuId: 1,
     whId: 1,
-    sId: 0,
     userName: "alice",
     avatar: "",
     name: "untitled",
     startingTime: 0,
     completionTime: 60000,
     status: 3,
-    result: "",
     bookmarked: false,
     logLocation: "",
     ...overrides,
@@ -188,9 +185,6 @@ describe("WorkflowExecutionHistoryComponent", () => {
   afterEach(() => {
     fixture?.nativeElement.remove();
     fixture?.destroy();
-    // restored so the shared module registry hands the next spec the real methods
-    generatePieChart.mockRestore();
-    generateBarChart.mockRestore();
   });
 
   describe("initialization and wid resolution", () => {

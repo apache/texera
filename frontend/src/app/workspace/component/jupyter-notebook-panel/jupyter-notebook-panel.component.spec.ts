@@ -55,12 +55,9 @@ describe("JupyterNotebookPanelComponent", () => {
     fixture.detectChanges();
   });
 
-  // Destroy the component so its subscriptions complete, and restore spies so a
-  // shared spy's call history (e.g. console.error) does not accumulate across
-  // tests. Mocks are not auto-reset by the Vitest config.
+  // Destroy the component so its subscriptions complete.
   afterEach(() => {
     fixture.destroy();
-    vi.restoreAllMocks();
   });
 
   it("should create", () => {
@@ -73,12 +70,9 @@ describe("JupyterNotebookPanelComponent", () => {
     expect(component.isVisible).toBe(false);
   });
 
-  it("should update visibility when service emits", async () => {
+  it("should update visibility when service emits", () => {
     vi.spyOn(component, "checkIframeRef").mockImplementation(() => {});
     mockJupyterPanelService.jupyterNotebookPanelVisible$.next(true);
-
-    await fixture.whenStable();
-    fixture.detectChanges();
 
     expect(component.isVisible).toBe(true);
   });
@@ -88,7 +82,6 @@ describe("JupyterNotebookPanelComponent", () => {
     mockJupyterPanelService.jupyterNotebookPanelVisible$.next(true);
 
     await fixture.whenStable();
-    fixture.detectChanges();
 
     expect(mockJupyterPanelService.getJupyterIframeURLForWorkflow).toHaveBeenCalled();
     expect(bypassSpy).toHaveBeenCalledWith("http://localhost:8888");
@@ -158,7 +151,6 @@ describe("JupyterNotebookPanelComponent", () => {
 
     mockJupyterPanelService.jupyterNotebookPanelVisible$.next(true);
     await fixture.whenStable();
-    fixture.detectChanges();
 
     expect(mockJupyterPanelService.getJupyterIframeURLForWorkflow).toHaveBeenCalledTimes(2);
     expect(bypassSpy).toHaveBeenCalledWith("http://localhost:9999");

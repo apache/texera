@@ -26,35 +26,14 @@ import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.scalatest.BeforeAndAfter
 import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
+import org.apache.texera.amber.operator.GeneratedCodeAssertionChecks
 
-import java.nio.charset.StandardCharsets
-import java.util.Base64
-
-class ECDFPlotOpDescSpec extends AnyFlatSpec with BeforeAndAfter with Matchers {
+class ECDFPlotOpDescSpec extends AnyFlatSpec with BeforeAndAfter with GeneratedCodeAssertionChecks {
 
   var opDesc: ECDFPlotOpDesc = _
 
   before {
     opDesc = new ECDFPlotOpDesc()
-  }
-
-  private def b64(s: String): String =
-    Base64.getEncoder.encodeToString(s.getBytes(StandardCharsets.UTF_8))
-
-  // A column name is carried either literally (plain chunks) or as the
-  // base64 payload of a runtime decode site (encoded chunks).
-  private def carries(output: String, name: String): Boolean =
-    output.contains(name) || output.contains(b64(name))
-
-  // The part of an assert message that names the offending field.
-  private def fieldPart(msg: String): String =
-    msg.toLowerCase.replace("cannot be empty", "")
-
-  it should "throw assertion error if value column is empty" in {
-    assertThrows[AssertionError] {
-      opDesc.manipulateTable()
-    }
   }
 
   it should "generate a plotly ecdf figure with optional parameters" in {
@@ -67,35 +46,29 @@ class ECDFPlotOpDescSpec extends AnyFlatSpec with BeforeAndAfter with Matchers {
     opDesc.showMarkers = true
     opDesc.marginal = "histogram"
 
-    val plain = opDesc.createPlotlyFigure().plain
+    val figureCode = opDesc.createPlotlyFigure().encode
 
-    assert(plain.contains("fig = px.ecdf(table"))
-    assert(plain.contains("ecdfnorm=None"))
-    assert(plain.contains("orientation='h'"))
-    assert(plain.contains("markers=True"))
+    assert(figureCode.contains("fig = px.ecdf(table"))
+    assert(figureCode.contains("ecdfnorm=None"))
+    assert(figureCode.contains("orientation='h'"))
+    assert(figureCode.contains("markers=True"))
     // Assert WHICH value reaches each keyword, not merely that a decode site is
     // present there. Every one of these arguments renders to the same marker, so a
     // presence-only check cannot tell x from color, or ecdfmode from marginal, and
     // the payloads stay freely substitutable underneath it.
-    assert(plain.contains(s"x=$decodeSite('${b64("score")}')"))
-    assert(plain.contains(s"color=$decodeSite('${b64("group")}')"))
-    assert(plain.contains(s"facet_col=$decodeSite('${b64("category")}')"))
-    assert(plain.contains(s"ecdfmode=$decodeSite('${b64("reversed")}')"))
-    assert(plain.contains(s"marginal=$decodeSite('${b64("histogram")}')"))
+    assert(figureCode.contains(s"x=$decodeSite('${b64("score")}')"))
+    assert(figureCode.contains(s"color=$decodeSite('${b64("group")}')"))
+    assert(figureCode.contains(s"facet_col=$decodeSite('${b64("category")}')"))
+    assert(figureCode.contains(s"ecdfmode=$decodeSite('${b64("reversed")}')"))
+    assert(figureCode.contains(s"marginal=$decodeSite('${b64("histogram")}')"))
   }
 
   it should "throw AssertionError naming the Value Column when valueColumn is left empty (manipulateTable)" in {
-    val ex = intercept[AssertionError](opDesc.manipulateTable())
-    ex.getMessage should not be null
-    ex.getMessage should include("cannot be empty")
-    fieldPart(ex.getMessage) should include("value")
+    expectEmptyFieldError("value")(opDesc.manipulateTable())
   }
 
   it should "throw AssertionError naming the Value Column when valueColumn is left empty (createPlotlyFigure)" in {
-    val ex = intercept[AssertionError](opDesc.createPlotlyFigure())
-    ex.getMessage should not be null
-    ex.getMessage should include("cannot be empty")
-    fieldPart(ex.getMessage) should include("value")
+    expectEmptyFieldError("value")(opDesc.createPlotlyFigure())
   }
 
   it should "carry the configured value column through manipulateTable and the generated code" in {
@@ -138,14 +111,7 @@ class ECDFPlotOpDescSpec extends AnyFlatSpec with BeforeAndAfter with Matchers {
     "emit a single html-content STRING column keyed by the declared output port" in {
     opDesc.valueColumn = "score"
     val inputPort = opDesc.operatorInfo.inputPorts.head.id
-    val out = opDesc.getOutputSchemas(
-      Map(inputPort -> Schema().add("score", AttributeType.DOUBLE))
-    )
-
-    out.keySet shouldBe Set(opDesc.operatorInfo.outputPorts.head.id)
-    val schema = out(opDesc.operatorInfo.outputPorts.head.id)
-    schema.getAttributeNames should contain theSameElementsAs List("html-content")
-    schema.getAttribute("html-content").getType shouldBe AttributeType.STRING
+    assertHtmlOutputSchema(opDesc, Map(inputPort -> Schema().add("score", AttributeType.DOUBLE)))
   }
 
   it should "ignore the input schema entirely (the plot output shape is fixed)" in {
@@ -162,7 +128,7 @@ class ECDFPlotOpDescSpec extends AnyFlatSpec with BeforeAndAfter with Matchers {
   "ECDFPlotOpDesc.createPlotlyFigure" should
     "emit only the value column when every optional setting is left at its default" in {
     opDesc.valueColumn = "score"
-    val call = lineContaining(opDesc.createPlotlyFigure().plain, "px.ecdf(")
+    val call = lineContaining(opDesc.createPlotlyFigure().encode, "px.ecdf(")
 
     decodeSiteCount(call) shouldBe 1
     // The payload, not just the marker: a decode site carrying colorColumn (empty by
@@ -181,7 +147,7 @@ class ECDFPlotOpDescSpec extends AnyFlatSpec with BeforeAndAfter with Matchers {
   it should "request a cumulative sum by turning off normalization and passing y" in {
     opDesc.valueColumn = "score"
     opDesc.yAxisMode = "sum"
-    val call = lineContaining(opDesc.createPlotlyFigure().plain, "px.ecdf(")
+    val call = lineContaining(opDesc.createPlotlyFigure().encode, "px.ecdf(")
 
     call should include("ecdfnorm=None")
     call should include(s", y=$decodeSite('${b64("score")}')")
@@ -192,7 +158,7 @@ class ECDFPlotOpDescSpec extends AnyFlatSpec with BeforeAndAfter with Matchers {
   it should "turn off normalization without a y argument for raw counts" in {
     opDesc.valueColumn = "score"
     opDesc.yAxisMode = "count"
-    val call = lineContaining(opDesc.createPlotlyFigure().plain, "px.ecdf(")
+    val call = lineContaining(opDesc.createPlotlyFigure().encode, "px.ecdf(")
 
     call should include("ecdfnorm=None")
     call should not include ", y="
@@ -222,7 +188,7 @@ class ECDFPlotOpDescSpec extends AnyFlatSpec with BeforeAndAfter with Matchers {
     val d = objectMapper.readValue(json, classOf[LogicalOp]).asInstanceOf[ECDFPlotOpDesc]
     d.yAxisMode shouldBe null
 
-    val call = lineContaining(d.createPlotlyFigure().plain, "px.ecdf(")
+    val call = lineContaining(d.createPlotlyFigure().encode, "px.ecdf(")
     call should not include "ecdfnorm"
     call should not include ", y="
     decodeSiteCount(call) shouldBe 1
@@ -233,7 +199,7 @@ class ECDFPlotOpDescSpec extends AnyFlatSpec with BeforeAndAfter with Matchers {
   "ECDFPlotOpDesc.manipulateTable" should
     "require only the value column when no optional column is configured" in {
     opDesc.valueColumn = "score"
-    val required = lineContaining(opDesc.manipulateTable().plain, "required_cols = [")
+    val required = lineContaining(opDesc.manipulateTable().encode, "required_cols = [")
 
     decodeSiteCount(required) shouldBe 1
     assert(carries(required, "score"))
@@ -243,7 +209,7 @@ class ECDFPlotOpDescSpec extends AnyFlatSpec with BeforeAndAfter with Matchers {
     opDesc.valueColumn = "score"
     opDesc.colorColumn = "group"
     opDesc.separateBy = "category"
-    val required = lineContaining(opDesc.manipulateTable().plain, "required_cols = [")
+    val required = lineContaining(opDesc.manipulateTable().encode, "required_cols = [")
 
     decodeSiteCount(required) shouldBe 3
     assert(carries(required, "score"))

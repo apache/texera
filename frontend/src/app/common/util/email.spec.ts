@@ -20,33 +20,28 @@
 import { validateEmailFormat } from "./email";
 
 describe("validateEmailFormat", () => {
+  const emptyResult = { result: false, message: "Email should not be empty." };
+  const validResult = { result: true, message: "Email frontend validation success." };
+  const invalidResult = { result: false, message: "Email format is invalid." };
+
   it("rejects an empty address as empty rather than as malformed", () => {
     // The two failure messages are what the caller shows the user
     // (`notificationService.error(validation.message)` in AuthService), so the
     // message — not just `result` — is the contract: "you left it blank" and
     // "what you typed is not an address" are different instructions to the user.
-    expect(validateEmailFormat("")).toEqual({
-      result: false,
-      message: "Email should not be empty.",
-    });
+    expect(validateEmailFormat("")).toEqual(emptyResult);
   });
 
   it("treats a whitespace-only address as empty, not as a format error", () => {
     // A user who types spaces into the field has effectively left it blank.
-    expect(validateEmailFormat("   ")).toEqual({
-      result: false,
-      message: "Email should not be empty.",
-    });
+    expect(validateEmailFormat("   ")).toEqual(emptyResult);
   });
 
   it("trims surrounding whitespace before validating, so a padded address is accepted", () => {
     // The other half of the trim contract: copy-pasted addresses routinely
     // carry leading/trailing spaces, and the regex's `[^\s@]+` would reject
     // them outright if the value were not trimmed first.
-    expect(validateEmailFormat("  someone@example.com  ")).toEqual({
-      result: true,
-      message: "Email frontend validation success.",
-    });
+    expect(validateEmailFormat("  someone@example.com  ")).toEqual(validResult);
   });
 
   it("treats a null or undefined address as empty rather than throwing", () => {
@@ -59,14 +54,8 @@ describe("validateEmailFormat", () => {
     // control value (`T | null` at runtime); this test pins that defensive
     // contract so the guard is not "cleaned up" later, and it is deliberately
     // NOT counted as coverage of a reachable arm.
-    expect(validateEmailFormat(null as unknown as string)).toEqual({
-      result: false,
-      message: "Email should not be empty.",
-    });
-    expect(validateEmailFormat(undefined as unknown as string)).toEqual({
-      result: false,
-      message: "Email should not be empty.",
-    });
+    expect(validateEmailFormat(null as unknown as string)).toEqual(emptyResult);
+    expect(validateEmailFormat(undefined as unknown as string)).toEqual(emptyResult);
   });
 
   // ─── the pattern itself ───────────────────────────────────────────────────
@@ -80,20 +69,14 @@ describe("validateEmailFormat", () => {
   it("rejects an address with no dot after the @, as a format error", () => {
     // Pins the `\.` requirement: without it the rule degrades to "contains an
     // @", which would wave through every internal-looking typo.
-    expect(validateEmailFormat("someone@example")).toEqual({
-      result: false,
-      message: "Email format is invalid.",
-    });
+    expect(validateEmailFormat("someone@example")).toEqual(invalidResult);
   });
 
   it("rejects trailing junk after an otherwise valid address", () => {
     // Pins the `^`/`$` anchors. Unanchored, the pattern only has to match
     // *somewhere* in the input, so a pasted "Name <a@b.com>" or a second
     // address after a space would be accepted and sent to the backend.
-    expect(validateEmailFormat("someone@example.com extra")).toEqual({
-      result: false,
-      message: "Email format is invalid.",
-    });
+    expect(validateEmailFormat("someone@example.com extra")).toEqual(invalidResult);
   });
 
   it("accepts a non-.com top-level domain", () => {
@@ -102,9 +85,6 @@ describe("validateEmailFormat", () => {
     // prompt, and this project's users are largely @uci.edu. A pattern that
     // narrowed to `.com` would lock them out before any round trip, so the
     // permissive `[^\s@]+` tail is pinned as deliberate.
-    expect(validateEmailFormat("student@uci.edu")).toEqual({
-      result: true,
-      message: "Email frontend validation success.",
-    });
+    expect(validateEmailFormat("student@uci.edu")).toEqual(validResult);
   });
 });

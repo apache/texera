@@ -19,11 +19,13 @@
 
 package org.apache.texera.amber.operator.visualization.figureFactoryTable
 
+import org.apache.texera.amber.operator.visualization.StandaloneChartCode._
+import org.apache.texera.amber.operator.visualization.PythonCodeFragment._
 import com.fasterxml.jackson.annotation.{JsonProperty, JsonPropertyDescription}
 import com.kjetland.jackson.jsonSchema.annotations.{JsonSchemaInject, JsonSchemaTitle}
 import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.{
   PythonTemplateBuilderStringContext,
-  pyStringLiteral
+  join
 }
 import org.apache.texera.amber.pybuilder.PyStringTypes.EncodableString
 import org.apache.texera.amber.operator.visualization.PythonVisualizationOpDesc
@@ -43,12 +45,7 @@ class FigureFactoryTableOpDesc extends PythonVisualizationOpDesc {
   @JsonProperty(required = false)
   @JsonSchemaTitle("Font Color (Hex Code)")
   @JsonPropertyDescription("Font color of the Figure Factory Table")
-  @JsonSchemaInject(json = """
-{
-  "pattern": "^\\s*$|^\\s*#(?:\\s*[0-9a-fA-F]){3}(?:(?:\\s*[0-9a-fA-F]){3})?\\s*$|^\\s*(?:[rR]\\s*[gG]\\s*[bB]|[hH]\\s*[sS]\\s*[lL]|[hH]\\s*[sS]\\s*[vV])(?:\\s*[aA])?\\s*\\(\\s*(?:\\s*[0-9.])+(?:\\s*%)?(?:\\s*,(?:\\s*[0-9.])+(?:\\s*%)?){2,3}\\s*\\)\\s*$|^\\s*[vV]\\s*[aA]\\s*[rR]\\s*\\(\\s*-\\s*-[^)]*\\)\\s*$|^\\s*[a-zA-Z][a-zA-Z\\s]*$",
-  "examples": ["red"]
-}
-""")
+  @JsonSchemaInject(json = PythonVisualizationOpDesc.ColorPatternJson)
   var fontColor: EncodableString = "#000000"
 
   @JsonProperty(required = false)
@@ -62,12 +59,15 @@ class FigureFactoryTableOpDesc extends PythonVisualizationOpDesc {
   @NotEmpty(message = "Columns cannot be empty")
   var columns: List[FigureFactoryTableConfig] = List()
 
-  private def getAttributes: String =
-    columns.map(c => pyb"""${c.attributeName}""").mkString(",")
+  private def getAttributes: PythonTemplateBuilder =
+    join(columns.map(c => pyb"${c.attributeName}"), ",")
 
   def manipulateTable(): PythonTemplateBuilder = {
     assert(columns.nonEmpty, "Columns cannot be empty")
+    tableCode
+  }
 
+  private def tableCode: PythonTemplateBuilder = {
     val attributes = getAttributes
     pyb"""
          |        # drops rows with missing values pertaining to relevant columns
@@ -78,16 +78,12 @@ class FigureFactoryTableOpDesc extends PythonVisualizationOpDesc {
 
   def createFigureFactoryTablePlotlyFigure(): PythonTemplateBuilder = {
     assert(columns.nonEmpty, "Columns cannot be empty")
+    assert(fontSize >= 0, "Font size must be a non-negative number")
+    assert(rowHeight >= 30, "Row height must be at least 30")
+    figureCode
+  }
 
-    val intFontSize: Option[Double] = Option(fontSize)
-    val intRowHeight: Option[Double] = Option(rowHeight)
-
-    assert(
-      intFontSize.isDefined && intFontSize.get >= 0,
-      "Font size must be a non-negative number"
-    )
-    assert(intRowHeight.isDefined && intRowHeight.get >= 30, "Row height must be at least 30")
-
+  private def figureCode: PythonTemplateBuilder = {
     val attributes = getAttributes
     pyb"""
          |        filtered_table = table[[$attributes]]
@@ -95,13 +91,14 @@ class FigureFactoryTableOpDesc extends PythonVisualizationOpDesc {
          |        cell_values = [filtered_table[col].tolist() for col in headers]
          |
          |        data = [headers] + list(map(list, zip(*cell_values)))
-         |        fig = ff.create_table(data, height_constant = ${intRowHeight.get}, font_colors=[$fontColor])
+         |        fig = ff.create_table(data, height_constant = $rowHeight, font_colors=[$fontColor])
          |
          |        # Make text size larger
          |        for i in range(len(fig.layout.annotations)):
-         |          fig.layout.annotations[i].font.size = ${intFontSize.get}
+         |          fig.layout.annotations[i].font.size = $fontSize
          |
-         |"""
+         |
+         |        fig.update_layout(margin=dict(l=0, r=0, b=0, t=0))"""
   }
 
   override def generatePythonCode(): String = {
@@ -117,20 +114,14 @@ class FigureFactoryTableOpDesc extends PythonVisualizationOpDesc {
        |
        |    def process_table(self, table: Table, port: int) -> Iterator[Optional[TableLike]]:
        |
-       |        if table.empty:
-       |           yield {'html-content': self.render_error("input table is empty.")}
-       |           return
+       |${emptyTableGuard("input table is empty.")}
        |
        |        ${manipulateTable()}
        |
-       |        if table.empty:
-       |           yield {'html-content': self.render_error("value column contains only non-positive numbers or nulls.")}
-       |           return
+       |${emptyTableGuard("value column contains only non-positive numbers or nulls.")}
        |
        |        ${createFigureFactoryTablePlotlyFigure()}
-       |        fig.update_layout(margin=dict(l=0, r=0, b=0, t=0))
-       |        html_content = plotly.io.to_html(fig, include_plotlyjs='cdn', include_mathjax='cdn')
-       |        yield {'html-content': html_content}
+       |${plotlyHtmlYield(extraArgs = "include_mathjax='cdn'", yieldVar = "html_content")}
   """.stripMargin
   }
 
@@ -142,8 +133,7 @@ class FigureFactoryTableOpDesc extends PythonVisualizationOpDesc {
     )
   }
 
-  override def generateStandaloneCode(): String = {
-    val attributes = columns.map(c => pyStringLiteral(c.attributeName)).mkString(", ")
+  override def generateStandaloneCode(): String =
     s"""import plotly.figure_factory as ff
        |
        |def render_error(error_msg):
@@ -152,26 +142,16 @@ class FigureFactoryTableOpDesc extends PythonVisualizationOpDesc {
        |    )
        |
        |if in1df.empty:
-       |    with open(outputHtml, "w", encoding="utf-8") as output:
-       |        output.write(render_error("input table is empty."))
+       |${standaloneErrorPage("input table is empty.")}
        |else:
-       |    table = in1df.dropna(subset=[$attributes])
+       |    table = in1df
+       |${standaloneBody(tableCode, indent = 4)}
        |    if table.empty:
-       |        with open(outputHtml, "w", encoding="utf-8") as output:
-       |            output.write(render_error("value column contains only non-positive numbers or nulls."))
+       |${standaloneErrorPage(
+      "value column contains only non-positive numbers or nulls.",
+      indent = 8
+    )}
        |    else:
-       |        filtered_table = table[[$attributes]]
-       |        headers = filtered_table.columns.tolist()
-       |        cell_values = [filtered_table[col].tolist() for col in headers]
-       |        data = [headers] + list(map(list, zip(*cell_values)))
-       |        fig = ff.create_table(data, height_constant=$rowHeight, font_colors=[${pyStringLiteral(
-      fontColor
-    )}])
-       |        for i in range(len(fig.layout.annotations)):
-       |            fig.layout.annotations[i].font.size = $fontSize
-       |        fig.update_layout(margin=dict(l=0, r=0, b=0, t=0))
-       |        fig.write_json(outputJson)
-       |        fig.write_html(outputHtml)
-       |        print("Figure factory table saved to " + outputHtml)""".stripMargin
-  }
+       |${standaloneBody(figureCode)}
+       |${standaloneFigure("Figure factory table")}""".stripMargin
 }

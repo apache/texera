@@ -19,14 +19,9 @@
 
 package org.apache.texera.amber.operator.sklearn.training
 
-import org.apache.texera.amber.operator.sklearn.SklearnModelOpDescBehaviors
+import org.apache.texera.amber.operator.sklearn.{SklearnModelCases, SklearnModelOpDescBehaviors}
 import org.scalatest.flatspec.AnyFlatSpec
 
 class SklearnTrainingSDGOpDescSpec extends AnyFlatSpec with SklearnModelOpDescBehaviors {
-  sklearnTrainer(
-    new SklearnTrainingSDGOpDesc,
-    "SklearnTrainingSDG",
-    "Training: Stochastic Gradient Descent",
-    "from sklearn.linear_model import SGDClassifier"
-  )
+  sklearnTrainer(SklearnModelCases.sdg.trainer, "SklearnTrainingSDG")
 }

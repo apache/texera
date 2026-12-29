@@ -17,6 +17,7 @@
  * under the License.
  */
 
+import { CdkScrollable, ScrollDispatcher } from "@angular/cdk/scrolling";
 import { ComponentFixture, fakeAsync, TestBed, tick } from "@angular/core/testing";
 import { By } from "@angular/platform-browser";
 import { DebugElement } from "@angular/core";
@@ -34,24 +35,11 @@ import { PanelService } from "../../service/panel/panel.service";
 import { NzResizeEvent } from "ng-zorro-antd/resizable";
 import { CdkDragDrop } from "@angular/cdk/drag-drop";
 
-const PANEL_LOCAL_STORAGE_KEYS = [
-  "left-panel-width",
-  "left-panel-height",
-  "left-panel-order",
-  "left-panel-index",
-  "left-panel-style",
-];
-
 describe("LeftPanelComponent", () => {
   let component: LeftPanelComponent;
 
   let workflowActionService: WorkflowActionService;
   let fixture: ComponentFixture<LeftPanelComponent>;
-
-  const clearPanelStorage = () => PANEL_LOCAL_STORAGE_KEYS.forEach(key => localStorage.removeItem(key));
-
-  // Ensure the constructor reads a clean slate so order/index/width defaults are deterministic.
-  beforeEach(() => clearPanelStorage());
 
   beforeEach(async () => {
     await TestBed.configureTestingModule({
@@ -75,7 +63,17 @@ describe("LeftPanelComponent", () => {
 
   afterEach(() => {
     fixture.destroy();
-    clearPanelStorage();
+  });
+
+  // An overlay opened inside follows this panel's scrolling only once the scroller is registered
+  // with the CDK's ScrollDispatcher -- the registration, not the directive's presence, is what a
+  // reposition strategy consults. For the operator menu's autocomplete that is all it buys: the
+  // close once the control is out of view is the app's connected-overlay strategy, which
+  // nzAutocomplete bypasses.
+  it("registers its scrolling container with the CDK", () => {
+    const scroller = fixture.debugElement.query(By.css("#content")).injector.get(CdkScrollable);
+
+    expect(TestBed.inject(ScrollDispatcher).scrollContainers.has(scroller)).toBe(true);
   });
 
   it("should create", () => {
@@ -173,20 +171,15 @@ describe("LeftPanelComponent", () => {
   });
 
   it("onResize applies the new dimensions through requestAnimationFrame", () => {
-    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb: FrameRequestCallback): number => {
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb: FrameRequestCallback): number => {
       cb(0);
       return 1;
     });
-    const cafSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
-    try {
-      component.onResize({ width: 321, height: 654 } as NzResizeEvent);
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+    component.onResize({ width: 321, height: 654 } as NzResizeEvent);
 
-      expect(component.width).toBe(321);
-      expect(component.height).toBe(654);
-    } finally {
-      rafSpy.mockRestore();
-      cafSpy.mockRestore();
-    }
+    expect(component.width).toBe(321);
+    expect(component.height).toBe(654);
   });
 
   it("resetPanelPosition docks the panel back onto its return position", () => {
@@ -279,7 +272,6 @@ describe("LeftPanelComponent", () => {
   });
 
   it("ngOnDestroy skips style persistence when the left-container element is absent", () => {
-    localStorage.removeItem("left-panel-style");
     const getByIdSpy = vi.spyOn(document, "getElementById").mockReturnValue(null);
 
     component.ngOnDestroy();
@@ -416,11 +408,11 @@ describe("LeftPanelComponent", () => {
       expect(component.currentIndex).toBe(0);
     });
 
-    it("wires the drop-list reorder from every rendered menu list", () => {
+    it("wires the drop-list reorder from both tab lists", () => {
       component.width = 300;
       fixture.detectChanges();
 
-      for (const id of ["docked-buttons", "dock", "return-button"]) {
+      for (const id of ["docked-buttons", "dock"]) {
         component.order = [1, 2, 3, 4, 5];
         fixture.debugElement
           .query(By.css(`#${id}`))
@@ -437,21 +429,14 @@ describe("LeftPanelComponent", () => {
       container.triggerEventHandler("cdkDragStarted", null);
       expect(component.isDocked).toBe(false);
 
-      const rafSpy = vi
-        .spyOn(window, "requestAnimationFrame")
-        .mockImplementation((cb: FrameRequestCallback): number => {
-          cb(0);
-          return 1;
-        });
-      const cafSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
-      try {
-        container.triggerEventHandler("nzResize", { width: 345, height: 678 });
-        expect(component.width).toBe(345);
-        expect(component.height).toBe(678);
-      } finally {
-        rafSpy.mockRestore();
-        cafSpy.mockRestore();
-      }
+      vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb: FrameRequestCallback): number => {
+        cb(0);
+        return 1;
+      });
+      vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+      container.triggerEventHandler("nzResize", { width: 345, height: 678 });
+      expect(component.width).toBe(345);
+      expect(component.height).toBe(678);
     });
   });
 

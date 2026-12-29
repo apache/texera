@@ -42,12 +42,14 @@ import { UndoRedoService } from "../service/undo-redo/undo-redo.service";
 import { WorkflowConsoleService } from "../service/workflow-console/workflow-console.service";
 import { ExecuteWorkflowService } from "../service/execute-workflow/execute-workflow.service";
 import { WorkflowResultService } from "../service/workflow-result/workflow-result.service";
+import { ResultRestoreService } from "../service/workflow-result/result-restore.service";
 import { WorkflowActionService } from "../service/workflow-graph/model/workflow-action.service";
 import { OperatorReuseCacheStatusService } from "../service/workflow-status/operator-reuse-cache-status.service";
 import { ComputingUnitStatusService } from "../../common/service/computing-unit/computing-unit-status/computing-unit-status.service";
 import { EntityType, HubService } from "../../hub/service/hub.service";
 import { commonTestProviders } from "../../common/testing/test-utils";
 import { WorkspaceComponent } from "./workspace.component";
+import { WorkflowVersionService } from "../../dashboard/service/user/workflow-version/workflow-version.service";
 import { USER_WORKSPACE, workspaceFormUrl } from "../../app-routing.constant";
 
 describe("WorkspaceComponent", () => {
@@ -69,6 +71,8 @@ describe("WorkspaceComponent", () => {
   let executeWorkflowService: any;
   let workflowConsoleService: any;
   let workflowResultService: any;
+  let resultRestoreService: any;
+  let workflowVersionService: any;
   let connectionResetSubject: Subject<void>;
   let metadataChangedSubject: Subject<void>;
   let stubGraph: { triggerCenterEvent: ReturnType<typeof vi.fn>; hasElementWithID: ReturnType<typeof vi.fn> };
@@ -172,7 +176,9 @@ describe("WorkspaceComponent", () => {
       reapplyExecutionLock: vi.fn(),
     };
     workflowConsoleService = { clearConsoleMessages: vi.fn() };
-    workflowResultService = { clearResults: vi.fn() };
+    workflowResultService = { clearResults: vi.fn(), hasRestoredResults: vi.fn(() => false) };
+    resultRestoreService = { restoreLatestResults: vi.fn() };
+    workflowVersionService = { discardOpenVersionDisplay: vi.fn() };
 
     // Drop the standalone component's child imports and allow unknown elements via
     // CUSTOM_ELEMENTS_SCHEMA. The template still renders, so `<ng-template #codeEditor>`
@@ -209,6 +215,8 @@ describe("WorkspaceComponent", () => {
         { provide: ComputingUnitStatusService, useValue: computingUnitStatusService },
         { provide: ExecuteWorkflowService, useValue: executeWorkflowService },
         { provide: WorkflowResultService, useValue: workflowResultService },
+        { provide: ResultRestoreService, useValue: resultRestoreService },
+        { provide: WorkflowVersionService, useValue: workflowVersionService },
         ...commonTestProviders,
       ],
       schemas: [NO_ERRORS_SCHEMA],
@@ -274,6 +282,17 @@ describe("WorkspaceComponent", () => {
       expect(stubGraph.triggerCenterEvent).toHaveBeenCalled();
     });
 
+    // The results came over with the workflow, so there is nothing to restore.
+    it("keeps the results the Form View handed over instead of restoring any", async () => {
+      await createFixture(configureRoute({ id: "42" }));
+      workflowActionService.hasWorkflowOpen.mockReturnValue(true);
+
+      component.ngOnInit();
+      component.ngAfterViewInit();
+
+      expect(resultRestoreService.restoreLatestResults).not.toHaveBeenCalled();
+    });
+
     // Not an unconditional unlock: a run may still be in flight, and the execute service reapplies
     // its state-to-lock rule only when the state changes, so unlocking outright here left a running
     // workflow editable until its run happened to end.
@@ -313,6 +332,12 @@ describe("WorkspaceComponent", () => {
       expect(undoRedoService.clearUndoStack).toHaveBeenCalled();
       expect(undoRedoService.clearRedoStack).toHaveBeenCalled();
       expect(component.isLoading).toBe(false);
+    });
+
+    it("on success: restores the latest finished run's results", async () => {
+      await createFixture(configureRoute({ id: "42" }));
+      fixture.detectChanges();
+      expect(resultRestoreService.restoreLatestResults).toHaveBeenCalledTimes(1);
     });
 
     it("on failure: resets to a new workflow, surfaces an access error, and turns off loading", async () => {
@@ -405,89 +430,73 @@ describe("WorkspaceComponent", () => {
 
     it("updates the URL via location.go to /user/workflow/<wid> (no /dashboard prefix) when the persisted wid differs", async () => {
       vi.useFakeTimers();
-      try {
-        const workflowChanged$ = new Subject<void>();
-        await createFixture();
-        workflowActionService.workflowChanged.mockReturnValue(workflowChanged$.asObservable());
-        // Persist returns a workflow with a different wid than what's currently
-        // on the metadata (wid: 42 in the stub). That mismatch is the trigger
-        // for the URL update.
-        const persistedWorkflow = { ...stubWorkflow, wid: 99 } as Workflow;
-        workflowPersistService.persistWorkflow.mockReturnValue(of(persistedWorkflow));
+      const workflowChanged$ = new Subject<void>();
+      await createFixture();
+      workflowActionService.workflowChanged.mockReturnValue(workflowChanged$.asObservable());
+      // Persist returns a workflow with a different wid than what's currently
+      // on the metadata (wid: 42 in the stub). That mismatch is the trigger
+      // for the URL update.
+      const persistedWorkflow = { ...stubWorkflow, wid: 99 } as Workflow;
+      workflowPersistService.persistWorkflow.mockReturnValue(of(persistedWorkflow));
 
-        component.registerAutoPersistWorkflow();
-        workflowChanged$.next();
-        // Flush the debounceTime(SAVE_DEBOUNCE_TIME_IN_MS).
-        vi.advanceTimersByTime(5000);
+      component.registerAutoPersistWorkflow();
+      workflowChanged$.next();
+      // Flush the debounceTime(SAVE_DEBOUNCE_TIME_IN_MS).
+      vi.advanceTimersByTime(5000);
 
-        expect(locationMock.go).toHaveBeenCalledWith(`${USER_WORKSPACE}/99`);
-        expect(USER_WORKSPACE).toBe("/user/workflow");
-      } finally {
-        vi.useRealTimers();
-      }
+      expect(locationMock.go).toHaveBeenCalledWith(`${USER_WORKSPACE}/99`);
+      expect(USER_WORKSPACE).toBe("/user/workflow");
     });
 
     it("skips the URL update when the persisted wid matches the current metadata", async () => {
       vi.useFakeTimers();
-      try {
-        const workflowChanged$ = new Subject<void>();
-        await createFixture();
-        workflowActionService.workflowChanged.mockReturnValue(workflowChanged$.asObservable());
-        // Metadata wid is 42, persisted wid is also 42 → no URL update.
-        workflowPersistService.persistWorkflow.mockReturnValue(of(stubWorkflow));
+      const workflowChanged$ = new Subject<void>();
+      await createFixture();
+      workflowActionService.workflowChanged.mockReturnValue(workflowChanged$.asObservable());
+      // Metadata wid is 42, persisted wid is also 42 → no URL update.
+      workflowPersistService.persistWorkflow.mockReturnValue(of(stubWorkflow));
 
-        component.registerAutoPersistWorkflow();
-        workflowChanged$.next();
-        vi.advanceTimersByTime(5000);
+      component.registerAutoPersistWorkflow();
+      workflowChanged$.next();
+      vi.advanceTimersByTime(5000);
 
-        expect(locationMock.go).not.toHaveBeenCalled();
-        // Metadata is still synced even when the URL doesn't change.
-        expect(workflowActionService.setWorkflowMetadata).toHaveBeenCalledWith(stubWorkflow);
-      } finally {
-        vi.useRealTimers();
-      }
+      expect(locationMock.go).not.toHaveBeenCalled();
+      // Metadata is still synced even when the URL doesn't change.
+      expect(workflowActionService.setWorkflowMetadata).toHaveBeenCalledWith(stubWorkflow);
     });
 
     it("does not persist an edit made by a signed-out visitor", async () => {
       // A guest can still edit the canvas; persisting on their behalf would write to whatever
       // workflow id the URL happens to carry.
       vi.useFakeTimers();
-      try {
-        const workflowChanged$ = new Subject<void>();
-        await createFixture();
-        workflowActionService.workflowChanged.mockReturnValue(workflowChanged$.asObservable());
-        userService.isLogin.mockReturnValue(false);
-        workflowPersistService.isWorkflowPersistEnabled.mockReturnValue(true);
+      const workflowChanged$ = new Subject<void>();
+      await createFixture();
+      workflowActionService.workflowChanged.mockReturnValue(workflowChanged$.asObservable());
+      userService.isLogin.mockReturnValue(false);
+      workflowPersistService.isWorkflowPersistEnabled.mockReturnValue(true);
 
-        component.registerAutoPersistWorkflow();
-        workflowChanged$.next();
-        vi.advanceTimersByTime(5000);
+      component.registerAutoPersistWorkflow();
+      workflowChanged$.next();
+      vi.advanceTimersByTime(5000);
 
-        expect(workflowPersistService.persistWorkflow).not.toHaveBeenCalled();
-      } finally {
-        vi.useRealTimers();
-      }
+      expect(workflowPersistService.persistWorkflow).not.toHaveBeenCalled();
     });
 
     it("does not persist when workflow persistence is switched off", async () => {
       // The other half of the same guard. A deployment can turn persistence off, and while it is
       // off a signed-in user's edits must not be written back either.
       vi.useFakeTimers();
-      try {
-        const workflowChanged$ = new Subject<void>();
-        await createFixture();
-        workflowActionService.workflowChanged.mockReturnValue(workflowChanged$.asObservable());
-        userService.isLogin.mockReturnValue(true);
-        workflowPersistService.isWorkflowPersistEnabled.mockReturnValue(false);
+      const workflowChanged$ = new Subject<void>();
+      await createFixture();
+      workflowActionService.workflowChanged.mockReturnValue(workflowChanged$.asObservable());
+      userService.isLogin.mockReturnValue(true);
+      workflowPersistService.isWorkflowPersistEnabled.mockReturnValue(false);
 
-        component.registerAutoPersistWorkflow();
-        workflowChanged$.next();
-        vi.advanceTimersByTime(5000);
+      component.registerAutoPersistWorkflow();
+      workflowChanged$.next();
+      vi.advanceTimersByTime(5000);
 
-        expect(workflowPersistService.persistWorkflow).not.toHaveBeenCalled();
-      } finally {
-        vi.useRealTimers();
-      }
+      expect(workflowPersistService.persistWorkflow).not.toHaveBeenCalled();
     });
   });
 
@@ -564,6 +573,19 @@ describe("WorkspaceComponent", () => {
       expect(workflowResultService.clearResults).toHaveBeenCalled();
     });
 
+    it("drops a version preview left open, after the workflow is cleared (issue #9354)", async () => {
+      await createFixture();
+      fixture.detectChanges();
+
+      component.ngOnDestroy();
+
+      expect(workflowVersionService.discardOpenVersionDisplay).toHaveBeenCalled();
+      // Cleared first, so the clear still runs with saving off.
+      expect(workflowActionService.clearWorkflow.mock.invocationCallOrder[0]).toBeLessThan(
+        workflowVersionService.discardOpenVersionDisplay.mock.invocationCallOrder[0]
+      );
+    });
+
     // Leaving the document (a refresh, a closed tab, a URL typed over this one) fires beforeunload,
     // and the browser may then keep the document in its back/forward cache instead of discarding
     // it. The Form View switch used to be such a navigation and routes now. Coming back restores the JavaScript
@@ -597,6 +619,7 @@ describe("WorkspaceComponent", () => {
       component.ngOnDestroy();
 
       expect(workflowActionService.clearWorkflow).not.toHaveBeenCalled();
+      expect(workflowVersionService.discardOpenVersionDisplay).not.toHaveBeenCalled();
       expect(computingUnitStatusService.disconnect).not.toHaveBeenCalled();
       expect(executeWorkflowService.resetExecutionAndWorkers).not.toHaveBeenCalled();
       expect(workflowConsoleService.clearConsoleMessages).not.toHaveBeenCalled();
@@ -664,6 +687,30 @@ describe("WorkspaceComponent", () => {
       connectionResetSubject.next();
       expect(executeWorkflowService.resetExecutionAndWorkers).toHaveBeenCalled();
       expect(workflowConsoleService.clearConsoleMessages).toHaveBeenCalled();
+      expect(workflowResultService.clearResults).toHaveBeenCalled();
+    });
+
+    // They are the workflow's latest finished run, not the unit's switched away from.
+    it("keeps results restored from result-service when the computing unit is switched in-canvas", async () => {
+      await createFixture();
+      fixture.detectChanges();
+      workflowResultService.hasRestoredResults.mockReturnValue(true);
+
+      connectionResetSubject.next();
+
+      expect(executeWorkflowService.resetExecutionAndWorkers).toHaveBeenCalled();
+      expect(workflowConsoleService.clearConsoleMessages).toHaveBeenCalled();
+      expect(workflowResultService.clearResults).not.toHaveBeenCalled();
+    });
+
+    it("clears restored results too when leaving the workspace", async () => {
+      await createFixture();
+      fixture.detectChanges();
+      workflowResultService.hasRestoredResults.mockReturnValue(true);
+      routerMock.getCurrentNavigation.mockReturnValue({ finalUrl: workspaceFormUrl(43) });
+
+      component.ngOnDestroy();
+
       expect(workflowResultService.clearResults).toHaveBeenCalled();
     });
   });

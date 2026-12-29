@@ -89,7 +89,7 @@ object ComputingUnitMaster {
         case Nil => map
         case "--cluster" :: value :: tail =>
           nextOption(map ++ Map(Symbol("cluster") -> value.toBoolean), tail)
-        case option :: tail =>
+        case _ =>
           throw new InvalidArgumentException("unknown command-line arg")
       }
     }
@@ -159,7 +159,6 @@ class ComputingUnitMaster extends io.dropwizard.Application[Configuration] with 
     )
 
     // register SessionHandler
-    environment.jersey.register(classOf[SessionHandler])
     environment.servlets.setSessionHandler(new SessionHandler)
 
     environment.jersey.register(classOf[PveResource])

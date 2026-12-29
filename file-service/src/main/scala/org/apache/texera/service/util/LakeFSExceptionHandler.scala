@@ -21,6 +21,7 @@ package org.apache.texera.service.util
 
 import jakarta.ws.rs._
 import jakarta.ws.rs.core.{MediaType, Response}
+import org.apache.texera.amber.core.storage.util.VersionedFileStorageException
 import org.slf4j.LoggerFactory
 
 import scala.jdk.CollectionConverters._
@@ -46,7 +47,7 @@ object LakeFSExceptionHandler {
     try {
       call
     } catch {
-      case e: io.lakefs.clients.sdk.ApiException => handleException(e, None)
+      case e: VersionedFileStorageException => handleException(e, None)
     }
   }
 
@@ -59,25 +60,24 @@ object LakeFSExceptionHandler {
     try {
       call
     } catch {
-      case e: io.lakefs.clients.sdk.ApiException => handleException(e, Some(operation))
+      case e: VersionedFileStorageException => handleException(e, Some(operation))
     }
   }
 
   /**
-    * Converts LakeFS ApiException to appropriate HTTP exception
+    * Converts a storage failure to the appropriate HTTP exception
     */
   private def handleException(
-      e: io.lakefs.clients.sdk.ApiException,
+      e: VersionedFileStorageException,
       operation: Option[String]
   ): Nothing = {
-    val code = e.getCode
-    val rawBody = Option(e.getResponseBody).filter(_.nonEmpty)
+    val code = e.status
     val message = operation match {
       case Some(op) => s"Error while $op: ${fallbackMessages(code)}"
       case None     => fallbackMessages(code)
     }
 
-    logger.warn(s"LakeFS error $code, ${e.getMessage}, body: ${rawBody.getOrElse("N/A")}")
+    logger.warn(s"LakeFS error $code, ${e.getMessage}")
 
     def errorResponse(status: Int): Response =
       Response

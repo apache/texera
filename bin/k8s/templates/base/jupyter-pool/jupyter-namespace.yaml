@@ -19,4 +19,9 @@ apiVersion: v1
 kind: Namespace
 metadata:
   name: {{ .Values.jupyterPool.namespace }}
+  {{- $annotations := include "texera.annotations" (dict "root" $ "namespace" true "annotations" .Values.jupyterPool.namespaceAnnotations) }}
+  {{- if $annotations }}
+  annotations:
+    {{- $annotations | nindent 4 }}
+  {{- end }}
 {{- end }}

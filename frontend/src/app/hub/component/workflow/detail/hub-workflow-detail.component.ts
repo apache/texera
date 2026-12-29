@@ -32,10 +32,7 @@ import { WorkflowPersistService } from "../../../../common/service/workflow-pers
 import { NZ_MODAL_DATA } from "ng-zorro-antd/modal";
 import { HUB_WORKFLOW_RESULT, USER_WORKSPACE } from "../../../../app-routing.constant";
 import { formatNumber, NgIf, NgClass } from "@angular/common";
-import { NzSpaceCompactItemDirective } from "ng-zorro-antd/space";
-import { NzButtonComponent } from "ng-zorro-antd/button";
-import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patch";
-import { NzIconDirective } from "ng-zorro-antd/icon";
+import { compactButtonBaseImports, iconImports } from "../../../../common/component/ng-zorro-imports";
 import { NzWaveDirective } from "ng-zorro-antd/core/wave";
 import { MarkdownDescriptionComponent } from "../../../../dashboard/component/user/markdown-description/markdown-description.component";
 import { WorkflowEditorComponent } from "../../../../workspace/component/workflow-editor/workflow-editor.component";
@@ -51,10 +48,8 @@ export const THROTTLE_TIME_MS = 1000;
   styleUrls: ["hub-workflow-detail.component.scss"],
   imports: [
     NgIf,
-    NzSpaceCompactItemDirective,
-    NzButtonComponent,
-    ɵNzTransitionPatchDirective,
-    NzIconDirective,
+    ...compactButtonBaseImports,
+    ...iconImports,
     NzWaveDirective,
     NgClass,
     MarkdownDescriptionComponent,

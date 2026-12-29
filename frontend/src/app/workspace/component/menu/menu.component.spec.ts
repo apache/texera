@@ -28,8 +28,6 @@ import { take } from "rxjs/operators";
 import { WorkflowResultExportService } from "../../service/workflow-result-export/workflow-result-export.service";
 
 import { HANDOVER_DRAIN_TIMEOUT_MS, MenuComponent } from "./menu.component";
-import { WorkflowWebsocketService } from "../../service/workflow-websocket/workflow-websocket.service";
-import type { ExecutionDurationUpdateEvent } from "../../types/workflow-websocket.interface";
 import { OperatorMetadataService } from "../../service/operator-metadata/operator-metadata.service";
 import { StubOperatorMetadataService } from "../../service/operator-metadata/stub-operator-metadata.service";
 import { ComputingUnitStatusService } from "../../../common/service/computing-unit/computing-unit-status/computing-unit-status.service";
@@ -49,6 +47,7 @@ import { loadPersistedHeatmapView, savePersistedHeatmapView } from "../../servic
 import { ComputingUnitState } from "../../../common/type/computing-unit-connection.interface";
 import { mockPoint, mockScanPredicate } from "../../service/workflow-graph/model/mock-workflow-data";
 import { FileSaverService } from "../../../dashboard/service/user/file/file-saver.service";
+import JSZip from "jszip";
 import type { ModalOptions } from "ng-zorro-antd/modal";
 import type { ComputingUnitSelectionComponent } from "../power-button/computing-unit-selection.component";
 import { WorkflowContent } from "../../../common/type/workflow";
@@ -307,31 +306,27 @@ describe("MenuComponent", () => {
     // the wait existed, and an edit landed meanwhile is not saved again: that save would queue
     // behind the request that never answers.
     vi.useFakeTimers();
-    try {
-      const edits = new Subject<unknown>();
-      vi.spyOn(component["workflowActionService"], "workflowChanged").mockReturnValue(edits.asObservable());
-      component.ngOnInit();
-      component.writeAccess = true;
-      vi.spyOn(component["workflowActionService"], "getWorkflowMetadata").mockReturnValue({ wid: 7 } as any);
-      vi.spyOn(component["workflowActionService"], "setWorkflowMetadata").mockImplementation(() => {});
-      const persistSpy = vi
-        .spyOn(workflowPersistService, "persistWorkflow")
-        .mockReturnValue(of({ wid: 7, name: "saved" } as any));
-      vi.spyOn(workflowPersistService, "whenSavesDrained").mockReturnValue(new Subject<void>().asObservable());
-      const navigate = vi.spyOn(component as any, "openFormViewPage").mockImplementation(() => {});
+    const edits = new Subject<unknown>();
+    vi.spyOn(component["workflowActionService"], "workflowChanged").mockReturnValue(edits.asObservable());
+    component.ngOnInit();
+    component.writeAccess = true;
+    vi.spyOn(component["workflowActionService"], "getWorkflowMetadata").mockReturnValue({ wid: 7 } as any);
+    vi.spyOn(component["workflowActionService"], "setWorkflowMetadata").mockImplementation(() => {});
+    const persistSpy = vi
+      .spyOn(workflowPersistService, "persistWorkflow")
+      .mockReturnValue(of({ wid: 7, name: "saved" } as any));
+    vi.spyOn(workflowPersistService, "whenSavesDrained").mockReturnValue(new Subject<void>().asObservable());
+    const navigate = vi.spyOn(component as any, "openFormViewPage").mockImplementation(() => {});
 
-      component.onClickOpenFormView();
-      edits.next(undefined); // an edit while the queue is waited for
-      vi.advanceTimersByTime(HANDOVER_DRAIN_TIMEOUT_MS - 1);
-      expect(navigate).not.toHaveBeenCalled();
-      vi.advanceTimersByTime(1);
+    component.onClickOpenFormView();
+    edits.next(undefined); // an edit while the queue is waited for
+    vi.advanceTimersByTime(HANDOVER_DRAIN_TIMEOUT_MS - 1);
+    expect(navigate).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
 
-      expect(navigate).toHaveBeenCalledWith(7);
-      expect(persistSpy).toHaveBeenCalledTimes(1); // not saved again behind a request that never answers
-      expect(component.isSaving).toBe(false);
-    } finally {
-      vi.useRealTimers();
-    }
+    expect(navigate).toHaveBeenCalledWith(7);
+    expect(persistSpy).toHaveBeenCalledTimes(1); // not saved again behind a request that never answers
+    expect(component.isSaving).toBe(false);
   });
 
   it("ignores a second click while the hand-over is already in progress", () => {
@@ -400,6 +395,37 @@ describe("MenuComponent", () => {
 
       expect(runButton().disabled).toBe(true);
     });
+  });
+
+  describe("kill button enablement", () => {
+    const killButton = () => fixture.nativeElement.querySelector("button[nzdanger]") as HTMLButtonElement;
+    const setConnected = (connected: boolean) =>
+      Object.defineProperty(component.workflowWebsocketService, "isConnected", {
+        get: () => connected,
+        configurable: true,
+      });
+
+    it.each([
+      [ExecutionState.Running, ComputingUnitState.NoComputingUnit, false, true],
+      [ExecutionState.Running, ComputingUnitState.NoComputingUnit, true, false],
+      [ExecutionState.Running, ComputingUnitState.Running, false, true],
+      [ExecutionState.Running, ComputingUnitState.Running, true, false],
+      // Kill is the only way to remove a run from the queue.
+      [ExecutionState.Queued, ComputingUnitState.Running, true, false],
+      [ExecutionState.Completed, ComputingUnitState.Running, false, true],
+      [ExecutionState.Completed, ComputingUnitState.Running, true, true],
+    ])(
+      "execution %s, unit status %s, socket connected %s: disabled %s",
+      (executionState, computingUnitStatus, connected, disabled) => {
+        component.executionState = executionState;
+        component.computingUnitStatus = computingUnitStatus;
+        setConnected(connected);
+
+        fixture.detectChanges();
+
+        expect(killButton().disabled).toBe(disabled);
+      }
+    );
   });
 
   describe("getRunButtonBehavior", () => {
@@ -641,6 +667,32 @@ describe("MenuComponent", () => {
       expect(runSpy).not.toHaveBeenCalled();
     });
 
+    it("shows a run waiting in the queue with its place in line, and does not start another", () => {
+      connected();
+      const runSpy = vi.spyOn(component, "runWorkflow").mockImplementation(() => {});
+      vi.spyOn(executeWorkflowService, "getExecutionState").mockReturnValue({
+        state: ExecutionState.Queued,
+        position: 2,
+      });
+      component.executionState = ExecutionState.Queued;
+
+      const behavior = component.getRunButtonBehavior();
+      behavior.onClick();
+
+      expect([behavior.text, behavior.icon, behavior.disable]).toEqual(["Queued #2", "clock-circle", true]);
+      expect(runSpy).not.toHaveBeenCalled();
+    });
+
+    it("shows a run waiting in the queue as 'Queued' once its place in line is gone", () => {
+      connected();
+      vi.spyOn(executeWorkflowService, "getExecutionState").mockReturnValue({ state: ExecutionState.Uninitialized });
+      component.executionState = ExecutionState.Queued;
+
+      const behavior = component.getRunButtonBehavior();
+
+      expect([behavior.text, behavior.icon, behavior.disable]).toEqual(["Queued", "clock-circle", true]);
+    });
+
     it("falls back to 'Run' for a state the switch does not list", () => {
       connected();
       const runSpy = vi.spyOn(component, "runWorkflow").mockImplementation(() => {});
@@ -752,7 +804,7 @@ describe("MenuComponent", () => {
       const convert = vi
         .spyOn(component["workflowToPythonService"], "convertToPython")
         .mockReturnValue(of({ type: "success", pythonCode: "print(1)" } as any));
-      const validSubgraph = vi.spyOn(validationWorkflowService, "getValidTexeraGraph");
+      const validSubgraph = vi.spyOn(validationWorkflowService, "getValidOperatorIDs");
       workflowActionService.addOperator(mockScanPredicate, mockPoint);
       validationStream$.next({ errors: {}, workflowEmpty: false });
 
@@ -761,6 +813,31 @@ describe("MenuComponent", () => {
       expect(validSubgraph).not.toHaveBeenCalled();
       expect(convert).toHaveBeenCalled();
       expect(convert.mock.calls[0][0].operators).toHaveLength(1);
+    });
+
+    it("keeps the module the script imports for the download", () => {
+      vi.spyOn(component["workflowToPythonService"], "convertToPython").mockReturnValue(
+        of({ type: "success", pythonCode: "print(1)", helpersModule: "def f(): pass" } as any)
+      );
+      workflowActionService.addOperator(mockScanPredicate, mockPoint);
+      validationStream$.next({ errors: {}, workflowEmpty: false });
+
+      component.onClickExportAsPython();
+
+      expect(component.pythonHelpersModuleForModal).toBe("def f(): pass");
+    });
+
+    it("keeps the inputs the script reads under a new name", () => {
+      const renamedSources = [{ from: "Script.py", to: "Script-2.py" }];
+      vi.spyOn(component["workflowToPythonService"], "convertToPython").mockReturnValue(
+        of({ type: "success", pythonCode: "print(1)", renamedSources } as any)
+      );
+      workflowActionService.addOperator(mockScanPredicate, mockPoint);
+      validationStream$.next({ errors: {}, workflowEmpty: false });
+
+      component.onClickExportAsPython();
+
+      expect(component.pythonRenamedSourcesForModal).toEqual(renamedSources);
     });
   });
 
@@ -1091,7 +1168,57 @@ describe("MenuComponent", () => {
 
     expect(writeText).toHaveBeenCalledWith("print('hello')");
     expect(successSpy).toHaveBeenCalledWith("Python script copied to clipboard");
-    vi.unstubAllGlobals();
+  });
+
+  it("copyPythonCodeToClipboard says where the helper module is when the script imports one", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const successSpy = vi.spyOn(notificationService, "success").mockImplementation(() => {});
+    component.pythonCodeForModal = "from texera_helpers import f";
+    component.pythonHelpersModuleForModal = "def f(): pass";
+
+    await component.copyPythonCodeToClipboard();
+
+    expect(writeText).toHaveBeenCalledWith("from texera_helpers import f");
+    expect(successSpy).toHaveBeenCalledWith(
+      "Python script copied to clipboard. It needs the texera_helpers.py in the zip download next to it."
+    );
+  });
+
+  describe("downloadPythonZip", () => {
+    const download = async () => {
+      const saveAs = vi.spyOn(TestBed.inject(FileSaverService), "saveAs").mockImplementation(() => {});
+      await component.downloadPythonZip();
+      const [blob, name] = saveAs.mock.calls[0] as [Blob, string];
+      // jsdom's Blob has no arrayBuffer(), so it is read the way a browser without one would.
+      const bytes = await new Promise<ArrayBuffer>(resolve => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result as ArrayBuffer);
+        reader.readAsArrayBuffer(blob);
+      });
+      return { name, zip: await JSZip.loadAsync(bytes) };
+    };
+
+    it("zips the script with the module it imports, under the workflow name", async () => {
+      component.currentWorkflowName = "my-workflow";
+      component.pythonCodeForModal = "from texera_helpers import f";
+      component.pythonHelpersModuleForModal = "def f(): pass";
+
+      const { name, zip } = await download();
+
+      expect(name).toBe("my-workflow.zip");
+      expect(await zip.file("script.py")?.async("string")).toBe("from texera_helpers import f");
+      expect(await zip.file("texera_helpers.py")?.async("string")).toBe("def f(): pass");
+    });
+
+    it("zips the script alone when it imports nothing", async () => {
+      component.pythonCodeForModal = "print(1)";
+      component.pythonHelpersModuleForModal = undefined;
+
+      const { zip } = await download();
+
+      expect(Object.keys(zip.files)).toEqual(["script.py"]);
+    });
   });
 
   // The export flags are reset when a menu is destroyed -- right on leaving the workspace, wrong on
@@ -1109,14 +1236,6 @@ describe("MenuComponent", () => {
   });
 
   describe("version history", () => {
-    it("onClickGetAllVersions delegates to workflowVersionService.displayWorkflowVersions", () => {
-      const displaySpy = vi.spyOn(workflowVersionService, "displayWorkflowVersions").mockImplementation(() => {});
-
-      component.onClickGetAllVersions();
-
-      expect(displaySpy).toHaveBeenCalledTimes(1);
-    });
-
     it("closeParticularVersionDisplay delegates to workflowVersionService", () => {
       const closeSpy = vi.spyOn(workflowVersionService, "closeParticularVersionDisplay").mockImplementation(() => {});
 
@@ -1376,9 +1495,6 @@ describe("MenuComponent", () => {
     });
 
     describe("heat-map overlay persistence", () => {
-      beforeEach(() => localStorage.clear());
-      afterEach(() => localStorage.clear());
-
       it("restores a persisted view on init: checkbox on, selector set, view pushed", () => {
         savePersistedHeatmapView(HeatmapView.IoImbalance);
         const setSpy = vi.spyOn(workflowActionService.getJointGraphWrapper(), "setHeatmapView");
@@ -1734,7 +1850,6 @@ describe("MenuComponent", () => {
 
     afterEach(() => {
       fixture.destroy();
-      vi.restoreAllMocks();
     });
 
     // Until the workflow arrives the id is DEFAULT_WORKFLOW's, and the dialog opened on it asks the
@@ -2023,10 +2138,6 @@ describe("MenuComponent", () => {
   });
 
   describe("ngOnInit subscriptions", () => {
-    afterEach(() => {
-      vi.restoreAllMocks();
-    });
-
     it("re-applies the run button behavior on every execution state event", () => {
       const stateEvents$ = new Subject<{ current: { state: ExecutionState } }>();
       vi.spyOn(executeWorkflowService, "getExecutionStateStream").mockReturnValue(
@@ -2129,10 +2240,6 @@ describe("MenuComponent", () => {
       vi.spyOn(notificationService, "blank");
     });
 
-    afterEach(() => {
-      vi.restoreAllMocks();
-    });
-
     it("orders the operator results by operator id and blanks the ones the backend omitted", () => {
       vi.spyOn(workflowActionService, "getWorkflowContent").mockReturnValue({
         operators: [{ operatorID: "op-1" }, { operatorID: "op-2" }],
@@ -2208,10 +2315,6 @@ describe("MenuComponent", () => {
       return { close, createSpy };
     }
 
-    afterEach(() => {
-      vi.restoreAllMocks();
-    });
-
     it("seeds the editor with an empty string when the workflow has no description", () => {
       const { createSpy } = open(undefined, "ignored");
 
@@ -2258,10 +2361,6 @@ describe("MenuComponent", () => {
       isPublished: 0,
     });
 
-    afterEach(() => {
-      vi.restoreAllMocks();
-    });
-
     it("adopts the saved workflow as the current metadata and clears the saving indicator", () => {
       vi.spyOn(workflowPersistService, "persistWorkflow").mockReturnValue(of(saved(9)));
       const metadataSpy = vi.spyOn(workflowActionService, "setWorkflowMetadata").mockImplementation(() => {});
@@ -2303,11 +2402,6 @@ describe("MenuComponent", () => {
       isPublished: 0,
       readonly: false,
       ...overrides,
-    });
-
-    afterEach(() => {
-      vi.useRealTimers();
-      vi.restoreAllMocks();
     });
 
     /** The refresh subscription is debounced by 100ms; the width fix-up is a 0ms macrotask. */

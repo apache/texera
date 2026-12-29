@@ -30,6 +30,8 @@ import { ExecuteWorkflowService } from "../../service/execute-workflow/execute-w
 import { combineLatest } from "rxjs";
 import { distinctUntilChanged, map, startWith } from "rxjs/operators";
 import { ExecutionState, OperatorState } from "../../types/execute-workflow.interface";
+import { BreakpointInfo } from "../../types/workflow-common.interface";
+import type { YMapEvent } from "yjs";
 
 type MonacoEditor = monaco.editor.IStandaloneCodeEditor;
 type EditorMouseEvent = monaco.editor.IEditorMouseEvent;
@@ -64,6 +66,10 @@ export class CodeDebuggerComponent implements AfterViewInit, OnDestroy, SafeStyl
   public monacoBreakpoint: MonacoBreakpoint | undefined = undefined;
   public breakpointConditionLine: number | undefined = undefined;
 
+  // The debug state is a shared Y.Map that outlives this editor, so its observer is removed by hand:
+  // left attached, a closed editor would keep reacting to every breakpoint change.
+  private stopRenderingBreakpoints?: () => void;
+
   constructor(
     private udfDebugService: UdfDebugService,
     private workflowStatusService: WorkflowStatusService,
@@ -76,6 +82,7 @@ export class CodeDebuggerComponent implements AfterViewInit, OnDestroy, SafeStyl
   }
 
   ngOnDestroy() {
+    this.stopRenderingBreakpoints?.();
     // the operator's Monaco model outlives this editor, so what this editor drew has to come off now
     this.removeMonacoBreakpointMethods();
   }
@@ -189,7 +196,8 @@ export class CodeDebuggerComponent implements AfterViewInit, OnDestroy, SafeStyl
    * @private
    */
   private registerBreakpointRenderingHandler() {
-    this.udfDebugService.getDebugState(this.currentOperatorId).observe(evt => {
+    const debugState = this.udfDebugService.getDebugState(this.currentOperatorId);
+    const renderBreakpoints = (evt: YMapEvent<BreakpointInfo>) => {
       evt.changes.keys.forEach((change, lineNum) => {
         switch (change.action) {
           case "add":
@@ -212,15 +220,21 @@ export class CodeDebuggerComponent implements AfterViewInit, OnDestroy, SafeStyl
             } else {
               this.monacoBreakpoint?.removeHighlight();
             }
-            if (oldValue.condition !== newValue.condition) {
-              // recreate the decoration with condition
-              this.removeBreakpointDecoration(Number(lineNum));
-              this.createBreakpointDecoration(Number(lineNum));
+            if (oldValue.breakpointId !== newValue.breakpointId || oldValue.condition !== newValue.condition) {
+              // A paused position can gain or lose a breakpoint without a condition change.
+              if (isDefined(oldValue.breakpointId)) {
+                this.removeBreakpointDecoration(Number(lineNum));
+              }
+              if (isDefined(newValue.breakpointId)) {
+                this.createBreakpointDecoration(Number(lineNum));
+              }
             }
             break;
         }
       });
-    });
+    };
+    debugState.observe(renderBreakpoints);
+    this.stopRenderingBreakpoints = () => debugState.unobserve(renderBreakpoints);
   }
 
   // Both do nothing while breakpoints are off (no run in progress, or the operator neither running nor
@@ -246,18 +260,21 @@ export class CodeDebuggerComponent implements AfterViewInit, OnDestroy, SafeStyl
   }
 
   rerenderExistingBreakpoints() {
-    this.udfDebugService.getDebugState(this.currentOperatorId).forEach(({ breakpointId }, lineNumStr) => {
-      if (!isDefined(breakpointId)) {
-        return;
+    this.udfDebugService.getDebugState(this.currentOperatorId).forEach(({ breakpointId, hit }, lineNumStr) => {
+      if (isDefined(breakpointId)) {
+        this.createBreakpointDecoration(Number(lineNumStr));
       }
-      this.createBreakpointDecoration(Number(lineNumStr));
+      // the line execution is paused on, whether at a breakpoint or after a step
+      if (hit) {
+        this.monacoBreakpoint?.setLineHighlight(Number(lineNumStr));
+      }
     });
   }
 
   private registerStateChangeHandler() {
+    // Both streams only carry changes, so an editor opened during or after a run starts from the state now
     combineLatest([
-      this.workflowStatusService.getStateUpdateStream(),
-      // the stream only carries changes, so an editor opened after a run ended starts from the state now
+      this.workflowStatusService.getStateUpdateStream().pipe(startWith(this.workflowStatusService.getCurrentState())),
       this.executeWorkflowService.getExecutionStateStream().pipe(
         map(({ current }) => current.state),
         startWith(this.executeWorkflowService.getExecutionState().state)

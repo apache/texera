@@ -1,0 +1,73 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Records each pull request event for the PR automation that needs a write
+# token on fork PRs: Pull Request Labeler, PR assignment, Backport Auto Label,
+# Suggest reviewers, and the PR half of Contributor welcome and template check.
+#
+# Those ran on `pull_request_target` until GitHub's default Actions policy for
+# public repositories began blocking that event outright. A `pull_request` run
+# from a fork gets a read-only token, so this workflow does no work itself: it
+# uploads which PR and which action, and each consumer runs on `workflow_run`
+# from the default branch, where its token can write. The same split as
+# Benchmarks / Benchmarks PR Comment.
+#
+# The PR can rewrite this file, so consumers treat the artifact as untrusted
+# and resolve the PR through .github/scripts/pr-event.js.
+#
+# Do not rename the workflow: consumers subscribe to it by name.
+
+name: PR Event
+
+on:
+  pull_request:
+    types:
+      - opened
+      - edited
+      - reopened
+      - synchronize
+      - closed
+
+permissions: {}
+
+jobs:
+  record:
+    # Not `labeler`: precheck.yml waits for a check run of that name on the PR
+    # head, which Pull Request Labeler publishes once the labels are applied.
+    name: Record PR event
+    runs-on: ubuntu-slim
+    steps:
+      - name: Record the event
+        run: |
+          python3 - "$GITHUB_EVENT_PATH" > pr-event.json <<'EOF'
+          import json, sys
+
+          with open(sys.argv[1]) as f:
+              event = json.load(f)
+          record = {"number": event["number"], "action": event["action"]}
+          body = event.get("changes", {}).get("body", {})
+          if "from" in body:
+              record["body_from"] = body["from"]
+          json.dump(record, sys.stdout)
+          EOF
+          cut -c1-200 pr-event.json
+
+      - name: Upload the event
+        uses: actions/upload-artifact@v7
+        with:
+          name: pr-event
+          path: pr-event.json
+          retention-days: 3

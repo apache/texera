@@ -26,121 +26,44 @@ import jakarta.ws.rs.{
   ServiceUnavailableException
 }
 import org.apache.texera.auth.SessionUser
-import org.apache.texera.dao.MockTexeraDB
-import org.apache.texera.dao.jooq.generated.enums.{
-  PrivilegeEnum,
-  UserRoleEnum,
-  WorkflowComputingUnitTypeEnum
-}
+import org.apache.texera.dao.DatabaseFlatSpec
+import org.apache.texera.dao.TestRows.{newComputingUnit, newDataset, newDatasetVersion, newUser}
+import org.apache.texera.dao.jooq.generated.enums.PrivilegeEnum
 import org.apache.texera.dao.jooq.generated.tables.daos.{
   ComputingUnitUserAccessDao,
   DatasetDao,
+  DatasetUserAccessDao,
   DatasetVersionDao,
   UserDao,
   WorkflowComputingUnitDao
 }
 import org.apache.texera.dao.jooq.generated.tables.pojos.{
   ComputingUnitUserAccess,
-  Dataset,
-  DatasetVersion,
-  User,
-  WorkflowComputingUnit
+  DatasetUserAccess,
+  User
 }
 import org.apache.texera.service.resource.ComputingUnitMountResource.MountRequest
 import org.apache.texera.service.util.{ComputingUnitNodeLocator, MounterClient}
-import org.scalatest.BeforeAndAfterAll
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
 import scala.collection.mutable
+import scala.reflect.ClassTag
 
-class ComputingUnitMountResourceSpec
-    extends AnyFlatSpec
-    with Matchers
-    with BeforeAndAfterAll
-    with MockTexeraDB {
+class ComputingUnitMountResourceSpec extends DatabaseFlatSpec() {
 
-  private val owner: User = {
-    val user = new User
-    user.setUid(1)
-    user.setName("owner")
-    user.setEmail("owner@test.com")
-    user.setRole(UserRoleEnum.REGULAR)
-    user
-  }
+  private val owner: User = newUser("owner", uid = 1)
+  private val reader: User = newUser("reader", uid = 2)
+  private val stranger: User = newUser("stranger", uid = 3)
 
-  private val reader: User = {
-    val user = new User
-    user.setUid(2)
-    user.setName("reader")
-    user.setEmail("reader@test.com")
-    user.setRole(UserRoleEnum.REGULAR)
-    user
-  }
-
-  private val stranger: User = {
-    val user = new User
-    user.setUid(3)
-    user.setName("stranger")
-    user.setEmail("stranger@test.com")
-    user.setRole(UserRoleEnum.REGULAR)
-    user
-  }
-
-  private val ownedDataset: Dataset = {
-    val dataset = new Dataset
-    dataset.setDid(1)
-    dataset.setName("owned")
-    dataset.setDescription("")
-    dataset.setRepositoryName("dataset-1")
-    dataset.setOwnerUid(owner.getUid)
-    dataset.setIsPublic(false)
-    dataset
-  }
-
-  private val ownedVersion: DatasetVersion = {
-    val version = new DatasetVersion
-    version.setDvid(1)
-    version.setDid(ownedDataset.getDid)
-    version.setName("v1")
-    version.setCreatorUid(owner.getUid)
-    version.setVersionHash("abc123")
-    version
-  }
+  private val ownedDataset = newDataset("owned", owner.getUid, did = 1, "dataset-1")
+  private val ownedVersion = newDatasetVersion(ownedDataset, "abc123", dvid = 1)
 
   // Another user's private dataset: the only fixture whose refusal comes from read access
   // rather than from the repository not existing.
-  private val strangersDataset: Dataset = {
-    val dataset = new Dataset
-    dataset.setDid(2)
-    dataset.setName("private")
-    dataset.setDescription("")
-    dataset.setRepositoryName("dataset-2")
-    dataset.setOwnerUid(stranger.getUid)
-    dataset.setIsPublic(false)
-    dataset
-  }
+  private val strangersDataset = newDataset("private", stranger.getUid, did = 2, "dataset-2")
+  private val strangersVersion = newDatasetVersion(strangersDataset, "def456", dvid = 2)
 
-  private val strangersVersion: DatasetVersion = {
-    val version = new DatasetVersion
-    version.setDvid(2)
-    version.setDid(strangersDataset.getDid)
-    version.setName("v1")
-    version.setCreatorUid(stranger.getUid)
-    version.setVersionHash("def456")
-    version
-  }
+  private val computingUnit = newComputingUnit("test-cu", owner.getUid, cuid = 7)
 
-  private val computingUnit: WorkflowComputingUnit = {
-    val unit = new WorkflowComputingUnit
-    unit.setCuid(7)
-    unit.setUid(owner.getUid)
-    unit.setName("test-cu")
-    unit.setType(WorkflowComputingUnitTypeEnum.kubernetes)
-    unit
-  }
-
-  /** Records what the resource asked the node mounter to do, without any HTTP. */
   /** Records what the resource asked the node mounter to do, without any HTTP. */
   private class RecordingMounter extends MounterClient("/nonexistent-token") {
     val mounts: mutable.Buffer[(String, Int, String, String, String, String, String)] =
@@ -188,8 +111,20 @@ class ComputingUnitMountResourceSpec
 
   private def sessionOf(user: User) = new SessionUser(user)
 
-  override protected def beforeAll(): Unit = {
-    initializeDBAndReplaceDSLContext()
+  /** Expects `mount` to throw `T` before the node mounter is asked for anything. */
+  private def expectMountRejected[T <: Throwable: ClassTag](
+      user: User = owner,
+      cuid: Int = computingUnit.getCuid,
+      repo: String = ownedDataset.getRepositoryName,
+      commit: String = ownedVersion.getVersionHash,
+      build: MounterClient => ComputingUnitMountResource = resource(_)
+  ): Unit = {
+    val mounter = new RecordingMounter
+    a[T] should be thrownBy build(mounter).mount(cuid, MountRequest(repo, commit), sessionOf(user))
+    mounter.mounts shouldBe empty
+  }
+
+  override protected def onBeforeAll(): Unit = {
     val userDao = new UserDao(getDSLContext.configuration())
     userDao.insert(owner)
     userDao.insert(reader)
@@ -201,14 +136,13 @@ class ComputingUnitMountResourceSpec
     val versionDao = new DatasetVersionDao(getDSLContext.configuration())
     versionDao.insert(ownedVersion)
     versionDao.insert(strangersVersion)
-    val access = new ComputingUnitUserAccess()
-    access.setCuid(computingUnit.getCuid)
-    access.setUid(reader.getUid)
-    access.setPrivilege(PrivilegeEnum.READ)
-    new ComputingUnitUserAccessDao(getDSLContext.configuration()).insert(access)
+    new ComputingUnitUserAccessDao(getDSLContext.configuration())
+      .insert(new ComputingUnitUserAccess(computingUnit.getCuid, reader.getUid, PrivilegeEnum.READ))
+    // The reader may read the owned dataset, so only the unit's WRITE requirement can refuse
+    // the reader's mount.
+    new DatasetUserAccessDao(getDSLContext.configuration())
+      .insert(new DatasetUserAccess(ownedDataset.getDid, reader.getUid, PrivilegeEnum.READ))
   }
-
-  override protected def afterAll(): Unit = closeConnectionPool()
 
   "mount" should "forward the request to the mounter on the unit's own node" in {
     val mounter = new RecordingMounter
@@ -231,78 +165,44 @@ class ComputingUnitMountResourceSpec
   // The only fixture with READ and not WRITE: tells "any access is enough" apart from
   // "write access is required".
   it should "refuse a read-only sharee, who may use the unit but not change what it sees" in {
-    val mounter = new RecordingMounter
-    a[ForbiddenException] should be thrownBy
-      resource(mounter).mount(7, MountRequest("dataset-1", "abc123"), sessionOf(reader))
-    mounter.mounts shouldBe empty
+    expectMountRejected[ForbiddenException](user = reader)
   }
 
   it should "refuse a repository the user cannot read" in {
-    val mounter = new RecordingMounter
-    a[ForbiddenException] should be thrownBy
-      resource(mounter).mount(7, MountRequest("dataset-2", "def456"), sessionOf(owner))
     // The mounter authorizes nothing, so a refusal has to happen before it is asked.
-    mounter.mounts shouldBe empty
+    expectMountRejected[ForbiddenException](repo = "dataset-2", commit = "def456")
   }
 
   it should "refuse a repository that does not exist" in {
-    val mounter = new RecordingMounter
-    a[ForbiddenException] should be thrownBy
-      resource(mounter).mount(7, MountRequest("dataset-404", "abc123"), sessionOf(owner))
-    mounter.mounts shouldBe empty
+    expectMountRejected[ForbiddenException](repo = "dataset-404")
   }
 
   it should "refuse a commit that belongs to another repository" in {
-    val mounter = new RecordingMounter
-    a[ForbiddenException] should be thrownBy
-      resource(mounter).mount(7, MountRequest("dataset-1", "def456"), sessionOf(owner))
-    mounter.mounts shouldBe empty
+    expectMountRejected[ForbiddenException](commit = "def456")
   }
 
   it should "refuse a user with no access to the computing unit" in {
-    val mounter = new RecordingMounter
-    a[ForbiddenException] should be thrownBy
-      resource(mounter).mount(7, MountRequest("dataset-1", "abc123"), sessionOf(stranger))
-    mounter.mounts shouldBe empty
+    expectMountRejected[ForbiddenException](user = stranger)
   }
 
   it should "refuse a computing unit that does not exist" in {
-    val mounter = new RecordingMounter
-    a[ForbiddenException] should be thrownBy
-      resource(mounter).mount(999, MountRequest("dataset-1", "abc123"), sessionOf(owner))
-    mounter.mounts shouldBe empty
+    expectMountRejected[ForbiddenException](cuid = 999)
   }
 
   it should "report a misconfigured port rather than dialling a wrong one" in {
-    val mounter = new RecordingMounter
-    an[InternalServerErrorException] should be thrownBy
-      resource(mounter, mounterPort = None)
-        .mount(7, MountRequest("dataset-1", "abc123"), sessionOf(owner))
-    mounter.mounts shouldBe empty
+    expectMountRejected[InternalServerErrorException](build = resource(_, mounterPort = None))
   }
 
   it should "report a missing file-service address rather than mounting against nothing" in {
-    val mounter = new RecordingMounter
-    an[InternalServerErrorException] should be thrownBy
-      resource(mounter, fileServiceUrl = None)
-        .mount(7, MountRequest("dataset-1", "abc123"), sessionOf(owner))
-    mounter.mounts shouldBe empty
+    expectMountRejected[InternalServerErrorException](build = resource(_, fileServiceUrl = None))
   }
 
   it should "answer plainly when the deployment did not enable mounting" in {
-    val mounter = new RecordingMounter
-    a[ServiceUnavailableException] should be thrownBy
-      resource(mounter, mounterEnabled = false)
-        .mount(7, MountRequest("dataset-1", "abc123"), sessionOf(owner))
-    mounter.mounts shouldBe empty
+    expectMountRejected[ServiceUnavailableException](build = resource(_, mounterEnabled = false))
   }
 
   it should "refuse while the unit's pod is not on a node yet" in {
-    val mounter = new RecordingMounter
-    a[BadRequestException] should be thrownBy
-      resource(mounter, nodeLocator = notScheduled)
-        .mount(7, MountRequest("dataset-1", "abc123"), sessionOf(owner))
-    mounter.mounts shouldBe empty
+    expectMountRejected[BadRequestException](build = resource(_, nodeLocator = notScheduled))
   }
 
   it should "report a rejected path as a bad request rather than a server error" in {

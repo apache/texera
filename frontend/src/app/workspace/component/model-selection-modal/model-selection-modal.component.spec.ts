@@ -20,8 +20,7 @@
 import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { of } from "rxjs";
 import { NZ_MODAL_DATA, NzModalRef } from "ng-zorro-antd/modal";
-import type { Mock } from "vitest";
-import { vi as vitest } from "vitest";
+import { type Mock, vi as vitest } from "vitest";
 import { ModelSelectionModalComponent } from "./model-selection-modal.component";
 import { ModelService } from "../../../dashboard/service/user/model/model.service";
 import { DashboardModel } from "../../../dashboard/type/dashboard-model.interface";
@@ -99,6 +98,8 @@ describe("ModelSelectionModalComponent", () => {
 
   it("lists the models the caller can see, with nothing selected yet", () => {
     build();
+    // Public models are offered too: a UDF may mount any model it can read.
+    expect(modelService.retrieveAccessibleModels).toHaveBeenCalledWith(true);
     expect(component.models).toEqual([model]);
     expect(component.selectedPath).toBeUndefined();
     const button: HTMLButtonElement = fixture.nativeElement.querySelector("button[nz-button]");

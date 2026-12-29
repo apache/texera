@@ -51,9 +51,9 @@ import { FileUploadItem } from "../../../type/dashboard-file.interface";
 import { FilesUploaderComponent } from "../files-uploader/files-uploader.component";
 import { StagedObjectsListComponent } from "../staged-objects-list/staged-objects-list.component";
 
-export const ABORT_RETRY_MAX_ATTEMPTS = 10;
-export const ABORT_RETRY_BACKOFF_BASE_MS = 100;
-export const FINISHED_TASK_HIDE_DELAY_MS = 5000;
+const ABORT_RETRY_MAX_ATTEMPTS = 10;
+const ABORT_RETRY_BACKOFF_BASE_MS = 100;
+const FINISHED_TASK_HIDE_DELAY_MS = 5000;
 
 /**
  * The "Create New Version" panel of a versioned resource's detail page: pick files, watch them
@@ -156,27 +156,20 @@ export class VersionUploaderComponent implements OnInit {
   // A missing key or failed fetch keeps the field defaults; NaN here would silently stall the
   // upload queue (`activeUploads < NaN` is always false).
   private loadUploadSettings(): void {
-    this.adminSettingsService
-      .getPublicSetting(this.endpoint.chunkSizeSettingKey)
-      .pipe(untilDestroyed(this))
-      .subscribe({
-        next: value => (this.chunkSizeMiB = parseIntOrDefault(value, this.chunkSizeMiB)),
-        error: () => {},
-      });
-    this.adminSettingsService
-      .getPublicSetting(this.endpoint.maxConcurrentChunksSettingKey)
-      .pipe(untilDestroyed(this))
-      .subscribe({
-        next: value => (this.maxConcurrentChunks = parseIntOrDefault(value, this.maxConcurrentChunks)),
-        error: () => {},
-      });
-    this.adminSettingsService
-      .getPublicSetting(this.endpoint.maxConcurrentFilesSettingKey)
-      .pipe(untilDestroyed(this))
-      .subscribe({
-        next: value => (this.maxConcurrentFiles = parseIntOrDefault(value, this.maxConcurrentFiles)),
-        error: () => {},
-      });
+    const settings = [
+      ["chunkSizeSettingKey", "chunkSizeMiB"],
+      ["maxConcurrentChunksSettingKey", "maxConcurrentChunks"],
+      ["maxConcurrentFilesSettingKey", "maxConcurrentFiles"],
+    ] as const;
+    for (const [key, field] of settings) {
+      this.adminSettingsService
+        .getPublicSetting(this.endpoint[key])
+        .pipe(untilDestroyed(this))
+        .subscribe({
+          next: value => (this[field] = parseIntOrDefault(value, this[field])),
+          error: () => {},
+        });
+    }
   }
 
   onNewUploadFilesChanged(files: FileUploadItem[]): void {
@@ -207,11 +200,7 @@ export class VersionUploaderComponent implements OnInit {
                 if (taskIndex === -1) {
                   return;
                 }
-                this.uploadTasks[taskIndex] = {
-                  ...this.uploadTasks[taskIndex],
-                  ...progress,
-                  percentage: progress.percentage ?? this.uploadTasks[taskIndex].percentage ?? 0,
-                };
+                this.uploadTasks[taskIndex] = { ...this.uploadTasks[taskIndex], ...progress };
                 // totalTime may be exactly 0 (resumed upload with no missing parts); a truthiness
                 // check would leak the concurrency slot.
                 if (progress.status === "finished" && progress.totalTime !== undefined) {
@@ -233,11 +222,7 @@ export class VersionUploaderComponent implements OnInit {
                 }
                 const taskIndex = this.uploadTasks.findIndex(t => t.filePath === file.name);
                 if (taskIndex !== -1) {
-                  this.uploadTasks[taskIndex] = {
-                    ...this.uploadTasks[taskIndex],
-                    percentage: this.uploadTasks[taskIndex].percentage ?? 0,
-                    status: "failed",
-                  };
+                  this.uploadTasks[taskIndex] = { ...this.uploadTasks[taskIndex], status: "failed" };
                   this.scheduleHide(taskIndex);
                 }
                 this.onUploadComplete();
@@ -387,16 +372,12 @@ export class VersionUploaderComponent implements OnInit {
           },
           error: (res: unknown) => {
             const err = res as HttpErrorResponse;
-            // Already gone, treat as done.
-            if (err.status === HttpStatusCode.NotFound) {
-              done();
-              return;
-            }
             // Backend is still finalizing/aborting; retry with a tiny backoff.
             if (err.status === HttpStatusCode.Conflict && attempt < ABORT_RETRY_MAX_ATTEMPTS) {
               setTimeout(() => abortWithRetry(attempt + 1), ABORT_RETRY_BACKOFF_BASE_MS * (attempt + 1));
               return;
             }
+            // Any other error ends the abort, including a 404 for an upload that is already gone.
             done();
           },
         });
@@ -465,7 +446,7 @@ export class VersionUploaderComponent implements OnInit {
       return;
     }
     this.isCreatingVersion = true;
-    this.createVersion(this.versionName?.trim() || "")
+    this.createVersion(this.versionName.trim())
       .pipe(untilDestroyed(this))
       .subscribe({
         next: () => {

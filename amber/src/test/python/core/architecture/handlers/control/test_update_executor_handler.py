@@ -31,46 +31,43 @@ from proto.org.apache.texera.amber.engine.architecture.rpc import (
 )
 
 
-def make_request(code: str) -> UpdateExecutorRequest:
-    """Build an UpdateExecutorRequest carrying inline Python code."""
-    return UpdateExecutorRequest(
+def _update(handler, code: str) -> EmptyReturn:
+    request = UpdateExecutorRequest(
         new_exec_init_info=OpExecInitInfo(op_exec_with_code=OpExecWithCode(code=code))
     )
+    return asyncio.run(handler.update_executor(request))
 
 
-def make_handler(executor_is_source: bool = False) -> UpdateExecutorHandler:
-    """Wire a handler with a SimpleNamespace context exposing executor_manager."""
+@pytest.fixture
+def handler() -> UpdateExecutorHandler:
     executor_manager = MagicMock()
-    executor_manager.executor = SimpleNamespace(is_source=executor_is_source)
+    executor_manager.executor = SimpleNamespace(is_source=False)
     context = SimpleNamespace(executor_manager=executor_manager)
-    handler = UpdateExecutorHandler(context)
-    return handler
+    return UpdateExecutorHandler(context)
 
 
 class TestUpdateExecutorHandler:
-    def test_returns_empty_return(self):
-        handler = make_handler(executor_is_source=False)
-        result = asyncio.run(handler.update_executor(make_request("# code")))
+    def test_returns_empty_return(self, handler):
+        result = _update(handler, "# code")
         assert isinstance(result, EmptyReturn)
 
-    def test_delegates_extracted_code_to_executor_manager(self):
-        handler = make_handler(executor_is_source=False)
-        asyncio.run(handler.update_executor(make_request("user-code-v2")))
+    def test_delegates_extracted_code_to_executor_manager(self, handler):
+        _update(handler, "user-code-v2")
         handler.context.executor_manager.update_executor.assert_called_once_with(
             "user-code-v2", False
         )
 
-    def test_propagates_current_executor_is_source_not_request_field(self):
+    def test_propagates_current_executor_is_source_not_request_field(self, handler):
         # The handler passes the *current* executor's is_source flag forward,
         # not anything derived from the request payload. Pin this so a future
         # change that reads is_source from the request is reviewed.
-        handler = make_handler(executor_is_source=True)
-        asyncio.run(handler.update_executor(make_request("source-code")))
+        handler.context.executor_manager.executor.is_source = True
+        _update(handler, "source-code")
         handler.context.executor_manager.update_executor.assert_called_once_with(
             "source-code", True
         )
 
-    def test_extracts_code_via_get_one_of_for_op_exec_with_code(self):
+    def test_extracts_code_via_get_one_of_for_op_exec_with_code(self, handler):
         # OpExecInitInfo is a sealed-oneof of {with_class_name, with_code,
         # source}. The handler relies on get_one_of to surface the populated
         # variant; if the request carries a different variant the handler must
@@ -78,7 +75,6 @@ class TestUpdateExecutorHandler:
         # surfaces an attribute error on `.code`. Pin the contract explicitly.
         from proto.org.apache.texera.amber.core import OpExecWithClassName
 
-        handler = make_handler(executor_is_source=False)
         request = UpdateExecutorRequest(
             new_exec_init_info=OpExecInitInfo(
                 op_exec_with_class_name=OpExecWithClassName(class_name="X")

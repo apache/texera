@@ -151,17 +151,4 @@ class ReadonlyVirtualDocumentSpec extends AnyFlatSpec {
     assert(range.toList == List(1))
     assert(after.toList == List(2))
   }
-
-  // ---------------------------------------------------------------------------
-  // Pattern-matching contract
-  // ---------------------------------------------------------------------------
-
-  "A ReadonlyVirtualDocument value" should "match the trait via type-pattern" in {
-    val d: AnyRef = new StubReadonlyIntDoc(IndexedSeq.empty)
-    val matched = d match {
-      case _: ReadonlyVirtualDocument[_] => true
-      case _                             => false
-    }
-    assert(matched)
-  }
 }

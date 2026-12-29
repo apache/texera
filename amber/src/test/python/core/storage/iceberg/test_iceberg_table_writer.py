@@ -27,14 +27,14 @@ from core.storage.storage_config import StorageConfig
 SCHEMA = pa.schema([("value", pa.int64())])
 
 
-def make_writer(buffer_size=3, serde=None, table=None):
+def make_writer(buffer_size=3, serde=None):
     """Build a writer backed by a mocked catalog/table and a serde stub.
 
     The serde captures a *copy* of the buffer at call time because the writer
     passes its live buffer list to serde and clears it in place afterwards.
     """
     catalog = Mock()
-    table = table if table is not None else Mock()
+    table = Mock()
     catalog.load_table.return_value = table
 
     captured = []
@@ -184,9 +184,8 @@ def test_retry_is_not_limited_to_commit_conflicts():
     writer, _, table, _ = make_writer(buffer_size=1)
     table.append.side_effect = ValueError("not a commit conflict")
 
-    with patch("tenacity.nap.time.sleep"):
-        with pytest.raises(ValueError):
-            writer.put_one({"value": 1})
+    with patch("tenacity.nap.time.sleep"), pytest.raises(ValueError):
+        writer.put_one({"value": 1})
 
     # The retry decorator sets no exception filter, so even a non-conflict
     # error is retried for all 10 attempts before being reraised.
@@ -198,9 +197,11 @@ def test_flush_reraises_after_ten_failed_attempts_and_keeps_buffer():
     writer, _, table, _ = make_writer(buffer_size=1)
     table.append.side_effect = CommitFailedException("concurrent commit")
 
-    with patch("tenacity.nap.time.sleep") as mock_sleep:
-        with pytest.raises(CommitFailedException):
-            writer.put_one({"value": 1})
+    with (
+        patch("tenacity.nap.time.sleep") as mock_sleep,
+        pytest.raises(CommitFailedException),
+    ):
+        writer.put_one({"value": 1})
 
     assert table.append.call_count == 10
     assert table.refresh.call_count == 10

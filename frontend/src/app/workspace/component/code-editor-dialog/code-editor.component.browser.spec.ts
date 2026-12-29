@@ -32,7 +32,7 @@
 // shim is wired as the first setupFile in vitest.browser.config.ts — see
 // src/browser-buffer-polyfill.ts).
 
-import { ComponentFixture, TestBed } from "@angular/core/testing";
+import { TestBed } from "@angular/core/testing";
 import { HttpClientTestingModule } from "@angular/common/http/testing";
 import { FormControl } from "@angular/forms";
 import { BehaviorSubject, of } from "rxjs";
@@ -224,12 +224,6 @@ describe("CodeEditorComponent (browser)", () => {
     }).compileComponents();
 
     workflowActionService = TestBed.inject(WorkflowActionService);
-  });
-
-  afterEach(() => {
-    // Restore the `ensureVscodeApiStarted` spy so the next test re-stubs from a
-    // clean slate (vitest is not configured to auto-restore mocks).
-    vi.restoreAllMocks();
   });
 
   // Builds a fixture for the highlighted operator, but defers the

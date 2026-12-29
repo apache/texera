@@ -19,68 +19,40 @@
 
 package org.apache.texera.auth.util
 
-import org.apache.texera.dao.MockTexeraDB
+import org.apache.texera.dao.DatabaseFlatSpec
+import org.apache.texera.dao.TestRows.{newComputingUnit, newUser}
 import org.apache.texera.dao.jooq.generated.enums.PrivilegeEnum
 import org.apache.texera.dao.jooq.generated.tables.daos.{
   ComputingUnitUserAccessDao,
   UserDao,
   WorkflowComputingUnitDao
 }
-import org.apache.texera.dao.jooq.generated.tables.pojos.{
-  ComputingUnitUserAccess,
-  User,
-  WorkflowComputingUnit
-}
-import org.scalatest.BeforeAndAfterAll
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
+import org.apache.texera.dao.jooq.generated.tables.pojos.ComputingUnitUserAccess
 
 // Exercises getComputingUnitAccess against an embedded Postgres seeded with a
 // computing unit (cuid=100) owned by uid=1, plus a READ grant (uid=2) and a
 // WRITE grant (uid=3). Covers every branch of the single-join resolution:
-// missing unit, owner, explicit grant, and a user with no grant.
-class ComputingUnitAccessSpec
-    extends AnyFlatSpec
-    with Matchers
-    with BeforeAndAfterAll
-    with MockTexeraDB {
+// missing unit, owner, explicit grant, a user with no grant, and sharing disabled.
+class ComputingUnitAccessSpec extends DatabaseFlatSpec() {
 
   private val cuid = 100
 
-  private def newUser(uid: Int, name: String): User = {
-    val u = new User
-    u.setUid(uid)
-    u.setName(name)
-    u
-  }
-
-  override def beforeAll(): Unit = {
-    initializeDBAndReplaceDSLContext()
+  override protected def onBeforeAll(): Unit = {
     val config = getDSLContext.configuration()
 
     val userDao = new UserDao(config)
     Seq(1 -> "owner", 2 -> "reader", 3 -> "writer", 4 -> "stranger").foreach {
-      case (uid, name) => userDao.insert(newUser(uid, name))
+      case (uid, name) => userDao.insert(newUser(name, uid))
     }
 
-    val unit = new WorkflowComputingUnit
-    unit.setUid(1)
-    unit.setName("cu")
-    unit.setCuid(cuid)
-    new WorkflowComputingUnitDao(config).insert(unit)
+    new WorkflowComputingUnitDao(config).insert(newComputingUnit("cu", uid = 1, cuid))
 
     val accessDao = new ComputingUnitUserAccessDao(config)
     Seq(2 -> PrivilegeEnum.READ, 3 -> PrivilegeEnum.WRITE).foreach {
       case (uid, privilege) =>
-        val access = new ComputingUnitUserAccess
-        access.setCuid(cuid)
-        access.setUid(uid)
-        access.setPrivilege(privilege)
-        accessDao.insert(access)
+        accessDao.insert(new ComputingUnitUserAccess(cuid, uid, privilege))
     }
   }
-
-  override def afterAll(): Unit = closeConnectionPool()
 
   "getComputingUnitAccess" should "return NONE when the computing unit does not exist" in {
     ComputingUnitAccess.getComputingUnitAccess(999, 1) shouldBe PrivilegeEnum.NONE
@@ -91,14 +63,31 @@ class ComputingUnitAccessSpec
   }
 
   it should "return the granted READ privilege for a non-owner" in {
-    ComputingUnitAccess.getComputingUnitAccess(cuid, 2) shouldBe PrivilegeEnum.READ
+    ComputingUnitAccess.getComputingUnitAccess(
+      cuid,
+      2,
+      sharingEnabled = true
+    ) shouldBe PrivilegeEnum.READ
   }
 
   it should "return the granted WRITE privilege for a non-owner" in {
-    ComputingUnitAccess.getComputingUnitAccess(cuid, 3) shouldBe PrivilegeEnum.WRITE
+    ComputingUnitAccess.getComputingUnitAccess(
+      cuid,
+      3,
+      sharingEnabled = true
+    ) shouldBe PrivilegeEnum.WRITE
   }
 
   it should "return NONE for a user with no access row on an existing unit" in {
     ComputingUnitAccess.getComputingUnitAccess(cuid, 4) shouldBe PrivilegeEnum.NONE
+  }
+
+  it should "ignore grants while sharing is disabled, but keep the owner's WRITE" in {
+    ComputingUnitAccess.getComputingUnitAccess(cuid, 1, sharingEnabled = false) shouldBe
+      PrivilegeEnum.WRITE
+    ComputingUnitAccess.getComputingUnitAccess(cuid, 2, sharingEnabled = false) shouldBe
+      PrivilegeEnum.NONE
+    ComputingUnitAccess.getComputingUnitAccess(cuid, 3, sharingEnabled = false) shouldBe
+      PrivilegeEnum.NONE
   }
 }

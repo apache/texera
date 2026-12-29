@@ -66,7 +66,7 @@ class Schema:
         :return:
         """
         if attr_name in self._name_type_mapping:
-            raise KeyError(f"Adding a duplicated attribute {repr(attr_name)}.")
+            raise KeyError(f"Adding a duplicated attribute {attr_name!r}.")
         self._name_type_mapping[attr_name] = attr_type
 
     def _from_raw_schema(self, raw_schema: Mapping[str, str]) -> None:
@@ -104,7 +104,7 @@ class Schema:
         Get all the attributes' names.
         :return: a list of attribute names.
         """
-        return list(self._name_type_mapping.keys())
+        return list(self._name_type_mapping)
 
     def get_attr_type(self, attr_name: str) -> AttributeType:
         """
@@ -130,9 +130,10 @@ class Schema:
         :return: A new Schema instance containing only the specified fields, preserving
                 the order specified by the attribute names.
         """
-        raw_schema = OrderedDict()
-        for name in attribute_names:
-            raw_schema[name] = RAW_TYPE_MAPPING.inverse[self.get_attr_type(name)]
+        raw_schema = {
+            name: RAW_TYPE_MAPPING.inverse[self.get_attr_type(name)]
+            for name in attribute_names
+        }
         return Schema(raw_schema=raw_schema)
 
     def __eq__(self, other: object) -> bool:
@@ -144,7 +145,7 @@ class Schema:
 
     def __str__(self) -> str:
         content = ",\n".join(
-            f"({index}){repr(attr_name)} -> {attr_type}"
+            f"({index}){attr_name!r} -> {attr_type}"
             for index, (attr_name, attr_type) in enumerate(self.as_key_value_pairs(), 0)
         )
         return f"Schema[\n{content}\n]"

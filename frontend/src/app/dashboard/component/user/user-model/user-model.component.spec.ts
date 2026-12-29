@@ -235,16 +235,12 @@ describe("UserModelComponent", () => {
 
   it("remembers the chosen view for the next visit, and ignores a no-op change", () => {
     const setItem = vi.spyOn(Storage.prototype, "setItem");
-    try {
-      component.setViewType("card"); // already the default
-      expect(setItem).not.toHaveBeenCalled();
+    component.setViewType("card"); // already the default
+    expect(setItem).not.toHaveBeenCalled();
 
-      component.setViewType("list");
-      expect(component.viewType).toBe("list");
-      expect(setItem).toHaveBeenCalledWith("texera.userModel.viewMode", "list");
-    } finally {
-      setItem.mockRestore();
-    }
+    component.setViewType("list");
+    expect(component.viewType).toBe("list");
+    expect(setItem).toHaveBeenCalledWith("texera.userModel.viewMode", "list");
   });
 
   // ─── create ───────────────────────────────────────────────────────────────
@@ -304,9 +300,6 @@ describe("UserModelComponent rendering", () => {
   let modalCreate: ReturnType<typeof vi.fn>;
 
   beforeEach(async () => {
-    // viewType is seeded from localStorage at construction, so a view chosen by an earlier test
-    // would leak into this one.
-    localStorage.removeItem(VIEW_MODE_STORAGE_KEY);
     modalCreate = vi.fn(() => ({ afterClose: of(null) }));
     await TestBed.configureTestingModule({
       imports: [UserModelComponent, ...commonTestImports],
@@ -331,11 +324,6 @@ describe("UserModelComponent rendering", () => {
     fixture = TestBed.createComponent(UserModelComponent);
     component = fixture.componentInstance;
     fixture.detectChanges();
-  });
-
-  afterEach(() => {
-    localStorage.removeItem(VIEW_MODE_STORAGE_KEY);
-    vi.restoreAllMocks();
   });
 
   const host = (): HTMLElement => fixture.nativeElement as HTMLElement;

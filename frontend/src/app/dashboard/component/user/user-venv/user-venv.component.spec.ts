@@ -96,8 +96,6 @@ describe("UserVenvComponent", () => {
   });
 
   afterEach(() => {
-    consoleErrorSpy?.mockRestore();
-    confirmSpy?.mockRestore();
     fixture?.destroy();
     document.querySelectorAll(".cdk-overlay-container").forEach(c => (c.innerHTML = ""));
   });
@@ -616,7 +614,6 @@ describe("UserVenvComponent", () => {
       expect(component.currentDraft?.newPackages.length).toBe(2);
 
       q<HTMLButtonElement>(overlay(), ".ant-popover-buttons button.ant-btn-primary").click();
-      flushOverlay();
       expect(component.currentDraft?.newPackages.length).toBe(1);
 
       footerButton(o, "Save").click();
@@ -689,7 +686,6 @@ describe("UserVenvComponent", () => {
       // Distinct values that could not be confused, so a name/version swap fails.
       type(q<HTMLInputElement>(o, 'input[placeholder="Package Name"]'), "pandas");
       type(q<HTMLInputElement>(o, 'input[placeholder="Package Version"]'), "2.5");
-      flushOverlay();
 
       expect(component.currentDraft?.newPackages).toEqual([{ name: "pandas", versionOp: "==", version: "2.5" }]);
       // The environment name is a different binding and must be untouched.
@@ -806,7 +802,6 @@ describe("UserVenvComponent", () => {
       removeButtons[1].click();
       flushOverlay();
       q<HTMLButtonElement>(overlay(), ".ant-popover-buttons button.ant-btn-primary").click();
-      flushOverlay();
       expect(component.currentDraft?.newPackages).toEqual([{ name: "first", versionOp: "==", version: "1" }]);
     });
 

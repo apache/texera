@@ -21,7 +21,6 @@ package org.apache.texera.amber.operator.typecasting
 
 import com.fasterxml.jackson.annotation.{JsonProperty, JsonPropertyDescription}
 import com.kjetland.jackson.jsonSchema.annotations.JsonSchemaTitle
-import org.apache.texera.amber.core.executor.OpExecWithClassName
 import org.apache.texera.amber.core.state.NoLoopVariable
 import org.apache.texera.amber.core.tuple.{AttributeType, AttributeTypeUtils, Schema}
 import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
@@ -30,7 +29,6 @@ import org.apache.texera.amber.operator.{StandaloneCodeGenerator, StandaloneHelp
 import org.apache.texera.amber.operator.map.MapOpDesc
 import org.apache.texera.amber.operator.metadata.{OperatorGroupConstants, OperatorInfo}
 import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.pyStringLiteral
-import org.apache.texera.amber.util.JSONUtils.objectMapper
 
 class TypeCastingOpDesc extends MapOpDesc with StandaloneCodeGenerator {
 
@@ -45,18 +43,7 @@ class TypeCastingOpDesc extends MapOpDesc with StandaloneCodeGenerator {
       executionId: ExecutionIdentity
   ): PhysicalOp = {
     if (typeCastingUnits == null) typeCastingUnits = List.empty
-    PhysicalOp
-      .oneToOnePhysicalOp(
-        workflowId,
-        executionId,
-        operatorIdentifier,
-        OpExecWithClassName(
-          "org.apache.texera.amber.operator.typecasting.TypeCastingOpExec",
-          objectMapper.writeValueAsString(this)
-        )
-      )
-      .withInputPorts(operatorInfo.inputPorts)
-      .withOutputPorts(operatorInfo.outputPorts)
+    executorPhysicalOp(workflowId, executionId, classOf[TypeCastingOpExec])
       .withPropagateSchema(
         SchemaPropagationFunc { inputSchemas: Map[PortIdentity, Schema] =>
           val outputSchema = typeCastingUnits.foldLeft(inputSchemas.values.head) { (schema, unit) =>

@@ -40,6 +40,12 @@ object TupleUtils {
   private val binaryPreviewLeadingBits: Int = 10
   private val binaryPreviewTrailingBits: Int = 3
 
+  /** The data URL prefixes the result panel renders as media (see media-type.util.ts). */
+  private val MediaDataUrlPrefixes = Seq("data:image/", "data:audio/", "data:video/")
+
+  private def isMediaDataUrl(value: String): Boolean =
+    MediaDataUrlPrefixes.exists(value.startsWith)
+
   private def bytesToBinaryString(bytes: Array[Byte]): String =
     bytes
       .map(b =>
@@ -51,17 +57,22 @@ object TupleUtils {
     * Converts a collection of Tuples to a list of JSON ObjectNodes.
     *
     * This function takes a collection of Tuples and converts each tuple into a JSON ObjectNode.
-    * For binary data, it formats the bytes into a readable hex string representation with length info.
+    * For binary data, it shows the first and last bits with the size, e.g.
+    * `<binary 0101010101...011, size = 4 bytes>`.
     * For string values longer than maxStringLength (100), it truncates them.
     * NULL values are converted to the string "NULL".
     *
     * @param tuples The collection of Tuples to convert
     * @param isVisualization Whether this is for visualization rendering (affects string truncation)
+    * @param keepMediaDataUrls Whether to leave image, audio and video data URLs whole, for a
+    *                          caller that renders them (Row Details); truncated, they no
+    *                          longer decode
     * @return A List of ObjectNodes containing the JSON representation of the tuples
     */
   def convertTuplesToJson(
       tuples: Iterable[Tuple],
-      isVisualization: Boolean = false
+      isVisualization: Boolean = false,
+      keepMediaDataUrls: Boolean = false
   ): List[ObjectNode] = {
     val maxStringLength = 100
 
@@ -105,7 +116,10 @@ object TupleUtils {
                     }
                   case AttributeType.STRING =>
                     val stringValue = value.asInstanceOf[String]
-                    if (stringValue.length > maxStringLength && !isVisualization)
+                    if (
+                      stringValue.length > maxStringLength && !isVisualization &&
+                      !(keepMediaDataUrls && isMediaDataUrl(stringValue))
+                    )
                       stringValue.take(maxStringLength) + "..."
                     else
                       stringValue

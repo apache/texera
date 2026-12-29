@@ -107,6 +107,7 @@ export interface OperatorStatsUpdate
 export type PaginationMode = { type: "PaginationMode" };
 export type SetSnapshotMode = { type: "SetSnapshotMode" };
 export type SetDeltaMode = { type: "SetDeltaMode" };
+export type WebOutputMode = PaginationMode | SetSnapshotMode | SetDeltaMode;
 
 export interface WebPaginationUpdate
   extends Readonly<{
@@ -128,6 +129,8 @@ export type WorkflowResultTableStats = Record<string, Record<string, Record<stri
 
 export interface WorkflowResultUpdateEvent
   extends Readonly<{
+    // the execution these updates belong to, whose pages result-service serves by this id
+    executionId: number;
     updates: WorkflowResultUpdate;
     tableStats: WorkflowResultTableStats;
   }> {}
@@ -154,6 +157,8 @@ export function isNotInExecution(state: ExecutionState) {
 
 export enum ExecutionState {
   Uninitialized = "Uninitialized",
+  // Waiting in the computing unit's queue for a free slot. Becomes Initializing when it starts.
+  Queued = "Queued",
   Initializing = "Initializing",
   Running = "Running",
   Pausing = "Pausing",
@@ -177,6 +182,11 @@ export type ExecutionStateInfo = Readonly<
         | ExecutionState.Recovering;
     }
   | {
+      state: ExecutionState.Queued;
+      // 1-based queue position.
+      position: number;
+    }
+  | {
       state: ExecutionState.Paused;
       currentTuples: Readonly<Record<string, OperatorCurrentTuples>>;
     }
@@ -188,3 +198,8 @@ export type ExecutionStateInfo = Readonly<
       errorMessages: ReadonlyArray<WorkflowFatalError>;
     }
 >;
+
+/** "Queued #<position>" for a queued run, else undefined. */
+export function queuedLabel(info: ExecutionStateInfo): string | undefined {
+  return info.state === ExecutionState.Queued ? `Queued #${info.position}` : undefined;
+}

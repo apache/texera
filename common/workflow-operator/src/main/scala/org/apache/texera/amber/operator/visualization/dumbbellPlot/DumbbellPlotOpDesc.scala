@@ -19,11 +19,13 @@
 
 package org.apache.texera.amber.operator.visualization.dumbbellPlot
 
+import org.apache.texera.amber.operator.visualization.StandaloneChartCode._
+import org.apache.texera.amber.operator.visualization.PythonCodeFragment._
 import com.fasterxml.jackson.annotation.{JsonProperty, JsonPropertyDescription}
 import com.kjetland.jackson.jsonSchema.annotations.{JsonSchemaInject, JsonSchemaTitle}
 import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.{
   PythonTemplateBuilderStringContext,
-  pyStringLiteral
+  join
 }
 import org.apache.texera.amber.pybuilder.PyStringTypes.EncodableString
 import org.apache.texera.amber.operator.visualization.PlotlyStandaloneCode
@@ -95,6 +97,9 @@ class DumbbellPlotOpDesc extends PythonVisualizationOpDesc with PlotlyStandalone
       OperatorGroupConstants.VISUALIZATION_BASIC_GROUP
     )
 
+  private def completeRows: PythonTemplateBuilder =
+    pyb"table = table.dropna(subset=[$comparedColumnName, $categoryColumnName, $measurementColumnName])"
+
   def createPlotlyDumbbellLineFigure(): PythonTemplateBuilder = {
     val dumbbellValues = pyb"$dumbbellStartValue, $dumbbellEndValue"
     var showLegendsOption = "showlegend=False"
@@ -120,24 +125,18 @@ class DumbbellPlotOpDesc extends PythonVisualizationOpDesc with PlotlyStandalone
        |                             name=entity,
        |                             line=dict(color=color)))
        |
-       |          fig.update_layout(xaxis_title=$measurementColumnName,
-       |                  yaxis_title=$comparedColumnName,
-       |                  yaxis=dict(categoryorder='array', categoryarray=entityNames),
-       |                  $showLegendsOption
-       |                  )
+       |        fig.update_layout(xaxis_title=$measurementColumnName,
+       |                yaxis_title=$comparedColumnName,
+       |                yaxis=dict(categoryorder='array', categoryarray=entityNames),
+       |                $showLegendsOption,
+       |                margin=dict(l=0, r=0, b=60, t=0)
+       |                )
        |"""
   }
 
   def addPlotlyDots(): PythonTemplateBuilder = {
-
-    var dotColumnNames = ""
-    if (dots != null && dots.size() != 0) {
-      dotColumnNames = dots.asScala
-        .map { dot =>
-          pyb"${dot.dotValue}"
-        }
-        .mkString(",")
-    }
+    val dotColumnNames =
+      if (dots == null) pyb"" else join(dots.asScala.map(dot => pyb"${dot.dotValue}"), ",")
 
     pyb"""
        |        dotColumnNames = [$dotColumnNames]
@@ -167,95 +166,39 @@ class DumbbellPlotOpDesc extends PythonVisualizationOpDesc with PlotlyStandalone
        |import numpy as np
        |
        |class ProcessTableOperator(UDFTableOperator):
-       |    def render_error(self, error_msg):
-       |        return '''<h1>DumbbellPlot is not available.</h1>
-       |                  <p>Reason is: {} </p>
-       |               '''.format(error_msg)
+       |${runtimeError("DumbbellPlot is not available.")}
        |
        |    @overrides
        |    def process_table(self, table: Table, port: int) -> Iterator[Optional[TableLike]]:
-       |        if table.empty:
-       |           yield {'html-content': self.render_error("input table is empty.")}
-       |           return
-       |        table = table.dropna(subset=[$comparedColumnName, $categoryColumnName, $measurementColumnName]) #remove missing values
-       |        if table.empty:
-       |           yield {'html-content': self.render_error("input table has no rows with all of the configured columns filled in.")}
-       |           return
+       |${emptyTableGuard("input table is empty.")}
+       |        $completeRows #remove missing values
+       |${emptyTableGuard("input table has no rows with all of the configured columns filled in.")}
        |        ${createPlotlyDumbbellLineFigure()}
        |        ${addPlotlyDots()}
        |        # convert fig to html content
-       |        fig.update_layout(margin=dict(l=0, r=0, b=60, t=0))
-       |        html = plotly.io.to_html(fig, include_plotlyjs='cdn', auto_play=False)
-       |        yield {'html-content': html}
+       |${plotlyHtmlYield()}
        |
        |""".encode
   }
 
-  override def generateStandaloneCode(): String = {
-    // Typed-in values and column names become escaped Python literals; the runtime
-    // path splices them as decode expressions, which a standalone script cannot use.
-    val comparedLit = pyStringLiteral(comparedColumnName)
-    val measurementLit = pyStringLiteral(measurementColumnName)
-    val showLegendsOption = if (showLegends) "showlegend=True" else "showlegend=False"
-    // Python list literal of dot column names, matching addPlotlyDots().
-    val dotColumnNames =
-      if (dots != null && dots.size() != 0)
-        dots.asScala.map(dot => pyStringLiteral(dot.dotValue)).mkString(", ")
-      else ""
+  override def generateStandaloneCode(): String =
     s"""import plotly.graph_objects as go
        |
-       |def render_error(error_msg):
-       |    return '''<h1>DumbbellPlot is not available.</h1>
-       |                  <p>Reason is: {} </p>
-       |               '''.format(error_msg)
+       |${standaloneError("DumbbellPlot is not available.")}
        |
        |table = in1df
        |_error = None
        |if table.empty:
        |    _error = "input table is empty."
        |else:
-       |    table = table.dropna(subset=[$comparedLit, ${pyStringLiteral(
-      categoryColumnName
-    )}, $measurementLit])
+       |    ${completeRows.quoted}
        |    if table.empty:
        |        _error = "input table has no rows with all of the configured columns filled in."
        |if _error is not None:
        |    with open(outputHtml, "w", encoding="utf-8") as output:
        |        output.write(render_error(_error))
        |else:
-       |    entityNames = list(table[$comparedLit].unique())
-       |    entityNames = sorted(entityNames, reverse=True)
-       |    categoryValues = [${pyStringLiteral(dumbbellStartValue)}, ${pyStringLiteral(
-      dumbbellEndValue
-    )}]
-       |    filtered_table = table[(table[$comparedLit].isin(entityNames)) &
-       |                (table[${pyStringLiteral(categoryColumnName)}].isin(categoryValues))]
-       |    fig = go.Figure()
-       |    color = 'black'
-       |    for entity in entityNames:
-       |        entity_data = filtered_table[filtered_table[$comparedLit] == entity]
-       |        fig.add_trace(go.Scatter(x=entity_data[$measurementLit],
-       |                                 y=[entity] * len(entity_data),
-       |                                 mode='lines',
-       |                                 name=entity,
-       |                                 line=dict(color=color)))
-       |    fig.update_layout(xaxis_title=$measurementLit,
-       |                      yaxis_title=$comparedLit,
-       |                      yaxis=dict(categoryorder='array', categoryarray=entityNames),
-       |                      $showLegendsOption,
-       |                      margin=dict(l=0, r=0, b=60, t=0))
-       |    dotColumnNames = [$dotColumnNames]
-       |    for dotColumn in dotColumnNames:
-       |        for entity in entityNames:
-       |            entity_dot_data = filtered_table[filtered_table[$comparedLit] == entity]
-       |            x_values = entity_dot_data[dotColumn].values
-       |            y_values = [entity] * len(x_values)
-       |            fig.add_trace(go.Scatter(x=x_values, y=y_values,
-       |                                     mode='markers',
-       |                                     name=entity + ' ' + dotColumn,
-       |                                     marker=dict(color='black', size=5)))
-       |    fig.write_json(outputJson)
-       |    fig.write_html(outputHtml)
-       |    print("Dumbbell plot saved to " + outputHtml)""".stripMargin
-  }
+       |${standaloneBody(createPlotlyDumbbellLineFigure(), indent = 4)}
+       |${standaloneBody(addPlotlyDots(), indent = 4)}
+       |${standaloneFigure("Dumbbell plot", indent = 4)}""".stripMargin
 }

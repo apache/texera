@@ -25,10 +25,6 @@
   min-height: 65px;
   height: auto;
 
-  &.editing-description {
-    z-index: 10;
-  }
-
   &:hover {
     background-color: #f0f0f0;
 
@@ -71,12 +67,6 @@
 .resource-name {
   font-size: 17px;
   font-weight: 600;
-}
-
-.resource-description {
-  font-size: 12px;
-  font-weight: 300;
-  color: grey;
 }
 
 .resource-info {

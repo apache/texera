@@ -19,20 +19,12 @@
 
 package org.apache.texera.amber.operator.unneststring
 
-import org.apache.texera.amber.core.executor.OpExecWithClassName
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema}
-import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
 import org.apache.texera.amber.core.workflow.PortIdentity
-import org.apache.texera.amber.operator.LogicalOp
+import org.apache.texera.amber.operator.OperatorDescSpec
 import org.apache.texera.amber.operator.metadata.{OperatorGroupConstants, OperatorMetadataGenerator}
-import org.apache.texera.amber.util.JSONUtils.objectMapper
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
-class UnnestStringOpDescSpec extends AnyFlatSpec with Matchers {
-
-  private val workflowId = WorkflowIdentity(1L)
-  private val executionId = ExecutionIdentity(1L)
+class UnnestStringOpDescSpec extends OperatorDescSpec {
 
   private def newDesc(delim: String, attr: String, result: String): UnnestStringOpDesc = {
     val d = new UnnestStringOpDesc
@@ -53,14 +45,11 @@ class UnnestStringOpDescSpec extends AnyFlatSpec with Matchers {
   "UnnestStringOpDesc.getPhysicalOp" should "wire UnnestStringOpExec and carry port identities" in {
     val op = newDesc(",", "tags", "tag")
     val physical = op.getPhysicalOp(workflowId, executionId)
-    physical.opExecInitInfo match {
-      case OpExecWithClassName(className, descString) =>
-        className shouldBe "org.apache.texera.amber.operator.unneststring.UnnestStringOpExec"
-        descString should not be empty
-      case other => fail(s"expected OpExecWithClassName, got $other")
-    }
-    physical.inputPorts.keySet shouldBe op.operatorInfo.inputPorts.map(_.id).toSet
-    physical.outputPorts.keySet shouldBe op.operatorInfo.outputPorts.map(_.id).toSet
+    expectJvmExecutor(
+      physical,
+      "org.apache.texera.amber.operator.unneststring.UnnestStringOpExec"
+    ) should not be empty
+    assertDeclaredPorts(op, physical)
   }
 
   "UnnestStringOpDesc schema propagation" should
@@ -226,13 +215,7 @@ class UnnestStringOpDescSpec extends AnyFlatSpec with Matchers {
   }
 
   "UnnestStringOpDesc" should "round-trip its fields through the polymorphic base" in {
-    val restored =
-      objectMapper.readValue(
-        objectMapper.writeValueAsString(newDesc(";", "csv", "item")),
-        classOf[LogicalOp]
-      )
-    restored shouldBe a[UnnestStringOpDesc]
-    val u = restored.asInstanceOf[UnnestStringOpDesc]
+    val u = roundTrip(newDesc(";", "csv", "item"))
     u.delimiter shouldBe ";"
     u.attribute shouldBe "csv"
     u.resultAttribute shouldBe "item"

@@ -19,6 +19,8 @@
 
 package org.apache.texera.amber.operator.visualization.radarChart
 
+import org.apache.texera.amber.operator.visualization.StandaloneChartCode._
+import org.apache.texera.amber.operator.visualization.PythonCodeFragment._
 import com.fasterxml.jackson.annotation.{JsonProperty, JsonPropertyDescription}
 import com.kjetland.jackson.jsonSchema.annotations.{JsonSchemaInject, JsonSchemaTitle}
 import org.apache.texera.amber.operator.visualization.PlotlyStandaloneCode
@@ -32,7 +34,7 @@ import org.apache.texera.amber.pybuilder.PyStringTypes.EncodableString
 import org.apache.texera.amber.pybuilder.PythonTemplateBuilder
 import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.{
   PythonTemplateBuilderStringContext,
-  pyStringLiteral
+  join
 }
 
 import javax.validation.constraints.{NotEmpty, NotNull}
@@ -78,10 +80,16 @@ class RadarChartOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneCo
       OperatorGroupConstants.VISUALIZATION_SCIENTIFIC_GROUP
     )
 
+  private def valueColsList: PythonTemplateBuilder =
+    join(valueColumns.map(col => pyb"$col"), ", ")
+
   def manipulateTable(): PythonTemplateBuilder = {
     assert(nameColumn.nonEmpty, "Name Column cannot be empty")
     assert(valueColumns != null && valueColumns.nonEmpty, "Value Columns cannot be empty")
-    val valueColsList = valueColumns.map(col => pyb"""$col""").mkString(", ")
+    tableCode
+  }
+
+  private def tableCode: PythonTemplateBuilder =
     pyb"""
        |        required_cols = [$nameColumn, $valueColsList]
        |        table.dropna(subset=required_cols, inplace=True)
@@ -90,11 +98,13 @@ class RadarChartOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneCo
        |            table[col] = pd.to_numeric(table[col], errors='coerce')
        |        table.dropna(subset=value_cols, inplace=True)
        |"""
-  }
 
   def createPlotlyFigure(): PythonTemplateBuilder = {
     assert(valueColumns != null && valueColumns.nonEmpty, "Value Columns cannot be empty")
-    val valueColsList = valueColumns.map(col => pyb"""$col""").mkString(", ")
+    figureCode
+  }
+
+  private def figureCode: PythonTemplateBuilder =
     pyb"""
        |        fig = go.Figure()
        |        categories = [$valueColsList]
@@ -123,7 +133,6 @@ class RadarChartOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneCo
        |            margin=dict(t=40, b=40, l=40, r=40)
        |        )
        |"""
-  }
 
   override def generatePythonCode(): String = {
     val finalcode =
@@ -135,79 +144,32 @@ class RadarChartOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneCo
          |import pandas as pd
          |
          |class ProcessTableOperator(UDFTableOperator):
-         |    def render_error(self, error_msg):
-         |        return '''<h1>RadarChart is not available.</h1>
-         |                  <p>Reason is: {} </p>
-         |               '''.format(error_msg)
+         |${runtimeError("RadarChart is not available.")}
          |
          |    @overrides
          |    def process_table(self, table: Table, port: int) -> Iterator[Optional[TableLike]]:
-         |        if table.empty:
-         |           yield {'html-content': self.render_error("input table is empty.")}
-         |           return
+         |${emptyTableGuard("input table is empty.")}
          |        ${manipulateTable()}
-         |        if table.empty:
-         |           yield {'html-content': self.render_error("input table is empty after removing missing values.")}
-         |           return
+         |${emptyTableGuard("input table is empty after removing missing values.")}
          |        ${createPlotlyFigure()}
-         |        html = plotly.io.to_html(fig, include_plotlyjs='cdn', auto_play=False)
-         |        yield {'html-content': html}
+         |${plotlyHtmlYield()}
          |
          |"""
     finalcode.encode
   }
 
-  override def generateStandaloneCode(): String = {
-    val valueColsList = valueColumns.map(pyStringLiteral).mkString("[", ", ", "]")
-    val requiredCols =
-      (Seq(pyStringLiteral(nameColumn)) ++ valueColumns.map(pyStringLiteral))
-        .mkString("[", ", ", "]")
-    s"""def render_error(error_msg):
-       |    return '''<h1>RadarChart is not available.</h1>
-       |                  <p>Reason is: {} </p>
-       |               '''.format(error_msg)
+  override def generateStandaloneCode(): String =
+    s"""${standaloneError("RadarChart is not available.")}
        |
        |if in1df.empty:
-       |    with open(outputHtml, "w", encoding="utf-8") as output:
-       |        output.write(render_error("input table is empty."))
+       |${standaloneErrorPage("input table is empty.")}
        |else:
        |    table = in1df.copy()
-       |    required_cols = $requiredCols
-       |    table.dropna(subset=required_cols, inplace=True)
-       |    value_cols = $valueColsList
-       |    for col in value_cols:
-       |        table[col] = pd.to_numeric(table[col], errors='coerce')
-       |    table.dropna(subset=value_cols, inplace=True)
+       |${standaloneBody(tableCode, indent = 4)}
        |    if table.empty:
-       |        with open(outputHtml, "w", encoding="utf-8") as output:
-       |            output.write(render_error("input table is empty after removing missing values."))
+       |${standaloneErrorPage("input table is empty after removing missing values.", indent = 8)}
        |    else:
-       |        fig = go.Figure()
-       |        categories = $valueColsList
-       |        for idx, row in table.iterrows():
-       |            values = [row[col] for col in categories]
-       |            values.append(values[0])
-       |            categories_closed = categories + [categories[0]]
-       |            fig.add_trace(go.Scatterpolar(
-       |                r=values,
-       |                theta=categories_closed,
-       |                fill='toself',
-       |                name=str(row[${pyStringLiteral(nameColumn)}]),
-       |                opacity=$fillOpacity
-       |            ))
-       |        fig.update_layout(
-       |            polar=dict(
-       |                radialaxis=dict(
-       |                    visible=True,
-       |                    range=[0, None]
-       |                )
-       |            ),
-       |            showlegend=True,
-       |            margin=dict(t=40, b=40, l=40, r=40)
-       |        )
-       |        fig.write_json(outputJson)
-       |        fig.write_html(outputHtml)
-       |        print("Radar chart saved to " + outputHtml)""".stripMargin
-  }
+       |${standaloneBody(figureCode)}
+       |${standaloneFigure("Radar chart")}""".stripMargin
 
 }

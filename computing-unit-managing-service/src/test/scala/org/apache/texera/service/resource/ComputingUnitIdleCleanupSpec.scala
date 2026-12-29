@@ -20,7 +20,8 @@
 package org.apache.texera.service.resource
 
 import org.apache.texera.auth.SessionUser
-import org.apache.texera.dao.MockTexeraDB
+import org.apache.texera.dao.DatabaseFlatSpec
+import org.apache.texera.dao.TestRows.{newComputingUnit, newUser, newWorkflow, newWorkflowVersion}
 import org.apache.texera.dao.jooq.generated.Tables.{
   USER => USER_TABLE,
   WORKFLOW,
@@ -40,30 +41,18 @@ import org.apache.texera.dao.jooq.generated.tables.daos.{
   WorkflowVersionDao
 }
 import org.apache.texera.dao.jooq.generated.tables.pojos.{
-  User,
-  Workflow,
   WorkflowComputingUnit,
   WorkflowExecutions,
   WorkflowVersion
 }
-import org.apache.texera.service.resource.ComputingUnitManagingResource.TerminatedComputingUnitInfo
 import org.apache.texera.service.util.KubernetesClient
 import org.mockito.ArgumentMatchers.anyInt
 import org.mockito.Mockito.{doThrow, mock, never, verify, verifyNoInteractions}
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
-import org.scalatest.{BeforeAndAfterAll, BeforeAndAfterEach}
-
 import java.sql.Timestamp
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
-class ComputingUnitIdleCleanupSpec
-    extends AnyFlatSpec
-    with Matchers
-    with BeforeAndAfterAll
-    with BeforeAndAfterEach
-    with MockTexeraDB {
+class ComputingUnitIdleCleanupSpec extends DatabaseFlatSpec(cleanupAfterEach = true) {
 
   private val testUserId = 810000 + scala.util.Random.nextInt(10000)
   private val testWorkflowId = 820000 + scala.util.Random.nextInt(10000)
@@ -77,46 +66,21 @@ class ComputingUnitIdleCleanupSpec
   private var workflowExecutionsDao: WorkflowExecutionsDao = _
   private var testVersion: WorkflowVersion = _
 
-  override protected def beforeAll(): Unit =
-    initializeDBAndReplaceDSLContext()
-
-  override protected def beforeEach(): Unit = {
+  override protected def onBeforeEach(): Unit = {
     userDao = new UserDao(getDSLContext.configuration())
     workflowDao = new WorkflowDao(getDSLContext.configuration())
     workflowVersionDao = new WorkflowVersionDao(getDSLContext.configuration())
     workflowComputingUnitDao = new WorkflowComputingUnitDao(getDSLContext.configuration())
     workflowExecutionsDao = new WorkflowExecutionsDao(getDSLContext.configuration())
 
-    cleanupTestData()
+    userDao.insert(newUser("idle-cu-owner", testUserId))
 
-    val user = new User
-    user.setUid(testUserId)
-    user.setName("idle-cu-owner")
-    user.setEmail(s"idle-cu-${UUID.randomUUID()}@example.com")
-    userDao.insert(user)
-
-    val workflow = new Workflow
-    workflow.setWid(testWorkflowId)
-    workflow.setName("idle-cu-workflow")
-    workflow.setContent("{}")
-    workflow.setCreationTime(new Timestamp(now.getTime - TimeUnit.DAYS.toMillis(2)))
-    workflow.setLastModifiedTime(new Timestamp(now.getTime - TimeUnit.DAYS.toMillis(2)))
-    workflowDao.insert(workflow)
-
-    testVersion = new WorkflowVersion
-    testVersion.setWid(testWorkflowId)
-    testVersion.setContent("{}")
-    testVersion.setCreationTime(new Timestamp(now.getTime - TimeUnit.DAYS.toMillis(2)))
+    workflowDao.insert(newWorkflow("idle-cu-workflow", testWorkflowId))
+    testVersion = newWorkflowVersion(testWorkflowId)
     workflowVersionDao.insert(testVersion)
   }
 
-  override protected def afterEach(): Unit =
-    cleanupTestData()
-
-  override protected def afterAll(): Unit =
-    shutdownDB()
-
-  private def cleanupTestData(): Unit = {
+  override protected def cleanup(): Unit = {
     getDSLContext
       .deleteFrom(WORKFLOW_EXECUTIONS)
       .where(WORKFLOW_EXECUTIONS.UID.eq(testUserId))
@@ -142,11 +106,8 @@ class ComputingUnitIdleCleanupSpec
       creationMinutesBefore: Long = 120,
       terminated: Boolean = false
   ): WorkflowComputingUnit = {
-    val unit = new WorkflowComputingUnit
-    unit.setUid(testUserId)
-    unit.setName(name)
+    val unit = newComputingUnit(name, testUserId, unitType = unitType)
     unit.setCreationTime(timestampMinutesBefore(creationMinutesBefore))
-    unit.setType(unitType)
     unit.setUri("kubernetes://test")
     unit.setResource("{}")
     if (terminated) {
@@ -181,29 +142,12 @@ class ComputingUnitIdleCleanupSpec
   private def sessionUser(
       uid: Integer = testUserId,
       name: String = "idle-cu-owner"
-  ): SessionUser = {
-    val user = new User
-    user.setUid(uid)
-    user.setName(name)
-    new SessionUser(user)
-  }
+  ): SessionUser =
+    new SessionUser(newUser(name, uid))
 
   // The sweep drives the Kubernetes client through the same by-name seam ComputingUnitHelpers
   // uses, so a stub stands in for the production singleton.
   private def stubKubernetesClient(): KubernetesClient = mock(classOf[KubernetesClient])
-
-  "TerminatedComputingUnitInfo" should "carry the terminated unit and its owner" in {
-    val terminated = TerminatedComputingUnitInfo(
-      cuid = 1,
-      name = "plain-unit-info",
-      uid = testUserId,
-      username = Some("idle-cu-owner"),
-      reason = WorkflowComputingUnitTerminationReasonEnum.GARBAGE_COLLECTED
-    )
-    terminated.cuid shouldBe 1
-    terminated.username shouldBe Some("idle-cu-owner")
-    terminated.reason shouldBe WorkflowComputingUnitTerminationReasonEnum.GARBAGE_COLLECTED
-  }
 
   "terminateIdleKubernetesComputingUnits" should "garbage collect only inactive Kubernetes computing units past the timeout" in {
     val stale = insertComputingUnit("stale")

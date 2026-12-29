@@ -111,6 +111,18 @@ export class WorkflowExecutionHistoryComponent implements OnInit, AfterViewInit 
   public static readonly HEIGHT = 450;
   public static readonly BARCHARTSIZE = 600;
 
+  private static readonly EXECUTION_COMPARATORS: Record<
+    string,
+    (a: WorkflowExecutionsEntry, b: WorkflowExecutionsEntry) => number
+  > = {
+    "Name (ID)": (a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()),
+    Username: (a, b) => a.userName.toLowerCase().localeCompare(b.userName.toLowerCase()),
+    "Execution Start Time": (a, b) => (a.startingTime > b.startingTime ? 1 : b.startingTime > a.startingTime ? -1 : 0),
+    "Execution Completion Time": (a, b) =>
+      a.completionTime > b.completionTime ? 1 : b.completionTime > a.completionTime ? -1 : 0,
+    "Computing Unit ID": (a, b) => a.cuId - b.cuId,
+  };
+
   // Instance properties referencing the static ones
   public usernamePieChartId = WorkflowExecutionHistoryComponent.USERNAME_PIE_CHART_ID;
   public statusPieChartId = WorkflowExecutionHistoryComponent.STATUS_PIE_CHART_ID;
@@ -323,7 +335,6 @@ export class WorkflowExecutionHistoryComponent implements OnInit, AfterViewInit 
       .pipe(untilDestroyed(this))
       .subscribe(workflowExecutions => {
         this.allExecutionEntries = workflowExecutions;
-        this.dscSort("Execution Start Time");
         this.updatePaginatedExecutions();
       });
   }
@@ -367,20 +378,16 @@ export class WorkflowExecutionHistoryComponent implements OnInit, AfterViewInit 
   }
 
   setBookmarked(): void {
-    if (this.setOfExecution !== undefined) {
-      // isBookmarked: true if all the execution are bookmarked, false if there is one that is unbookmarked
-      const isBookmarked = !Array.from(this.setOfExecution).some(execution => {
-        return execution.bookmarked === null || !execution.bookmarked;
-      });
-      // update the bookmark locally
-      this.setOfExecution.forEach(execution => {
-        execution.bookmarked = !isBookmarked;
-      });
-      this.workflowExecutionsService
-        .groupSetIsBookmarked(this.wid, Array.from(this.setOfEid), isBookmarked)
-        .pipe(untilDestroyed(this))
-        .subscribe({});
-    }
+    // isBookmarked: true if all the execution are bookmarked, false if there is one that is unbookmarked
+    const isBookmarked = Array.from(this.setOfExecution).every(execution => execution.bookmarked);
+    // update the bookmark locally
+    this.setOfExecution.forEach(execution => {
+      execution.bookmarked = !isBookmarked;
+    });
+    this.workflowExecutionsService
+      .groupSetIsBookmarked(this.wid, Array.from(this.setOfEid), isBookmarked)
+      .pipe(untilDestroyed(this))
+      .subscribe({});
   }
 
   /* delete a single execution */
@@ -391,7 +398,7 @@ export class WorkflowExecutionHistoryComponent implements OnInit, AfterViewInit 
       .pipe(untilDestroyed(this))
       .subscribe({
         complete: () => {
-          this.allExecutionEntries?.splice(this.allExecutionEntries.indexOf(row), 1);
+          this.allExecutionEntries.splice(this.allExecutionEntries.indexOf(row), 1);
           this.handlePaginationAfterDeletingExecutions();
         },
       });
@@ -403,7 +410,7 @@ export class WorkflowExecutionHistoryComponent implements OnInit, AfterViewInit 
       .pipe(untilDestroyed(this))
       .subscribe({
         complete: () => {
-          this.allExecutionEntries = this.allExecutionEntries?.filter(
+          this.allExecutionEntries = this.allExecutionEntries.filter(
             execution => !Array.from(this.setOfExecution).includes(execution)
           );
           this.handlePaginationAfterDeletingExecutions();
@@ -415,12 +422,16 @@ export class WorkflowExecutionHistoryComponent implements OnInit, AfterViewInit 
 
   /* rename a single execution */
 
+  private stopEditingName(index: number): void {
+    this.workflowExecutionsIsEditingName = this.workflowExecutionsIsEditingName.filter(
+      entryIsEditingIndex => entryIsEditingIndex != index
+    );
+  }
+
   confirmUpdateWorkflowExecutionsCustomName(row: WorkflowExecutionsEntry, name: string, index: number): void {
     // if name doesn't change, no need to call API
     if (name === row.name) {
-      this.workflowExecutionsIsEditingName = this.workflowExecutionsIsEditingName.filter(
-        entryIsEditingIndex => entryIsEditingIndex != index
-      );
+      this.stopEditingName(index);
       return;
     }
 
@@ -441,72 +452,29 @@ export class WorkflowExecutionHistoryComponent implements OnInit, AfterViewInit 
         this.fuse.setCollection(this.paginatedExecutionEntries);
       })
       .add(() => {
-        this.workflowExecutionsIsEditingName = this.workflowExecutionsIsEditingName.filter(
-          entryIsEditingIndex => entryIsEditingIndex != index
-        );
+        this.stopEditingName(index);
       });
   }
 
-  /* sort executions by name/username/start time/update time
-   based in ascending alphabetical order */
+  /* sort executions by name/username/start time/update time */
 
-  ascSort(type: string): void {
-    if (type === "Name (ID)") {
-      this.workflowExecutionsDisplayedList = this.workflowExecutionsDisplayedList
-        ?.slice()
-        .sort((exe1, exe2) => exe1.name.toLowerCase().localeCompare(exe2.name.toLowerCase()));
-    } else if (type === "Username") {
-      this.workflowExecutionsDisplayedList = this.workflowExecutionsDisplayedList
-        ?.slice()
-        .sort((exe1, exe2) => exe1.userName.toLowerCase().localeCompare(exe2.userName.toLowerCase()));
-    } else if (type === "Execution Start Time") {
-      this.workflowExecutionsDisplayedList = this.workflowExecutionsDisplayedList
-        ?.slice()
-        .sort((exe1, exe2) =>
-          exe1.startingTime > exe2.startingTime ? 1 : exe2.startingTime > exe1.startingTime ? -1 : 0
-        );
-    } else if (type == "Execution Completion Time") {
-      this.workflowExecutionsDisplayedList = this.workflowExecutionsDisplayedList
-        ?.slice()
-        .sort((exe1, exe2) =>
-          exe1.completionTime > exe2.completionTime ? 1 : exe2.completionTime > exe1.completionTime ? -1 : 0
-        );
-    } else if (type === "Computing Unit ID") {
-      this.workflowExecutionsDisplayedList = this.workflowExecutionsDisplayedList
-        ?.slice()
-        .sort((a, b) => a.cuId - b.cuId);
+  private sortExecutions(type: string, ascending: boolean): void {
+    const comparators = WorkflowExecutionHistoryComponent.EXECUTION_COMPARATORS;
+    if (!Object.hasOwn(comparators, type)) {
+      return;
     }
+    const comparator = comparators[type];
+    this.workflowExecutionsDisplayedList = this.workflowExecutionsDisplayedList
+      ?.slice()
+      .sort((a, b) => (ascending ? comparator(a, b) : comparator(b, a)));
   }
 
-  /* sort executions by name/username/start time/update time
-   based in descending alphabetical order */
+  ascSort(type: string): void {
+    this.sortExecutions(type, true);
+  }
 
   dscSort(type: string): void {
-    if (type === "Name (ID)") {
-      this.workflowExecutionsDisplayedList = this.workflowExecutionsDisplayedList
-        ?.slice()
-        .sort((exe1, exe2) => exe2.name.toLowerCase().localeCompare(exe1.name.toLowerCase()));
-    } else if (type === "Username") {
-      this.workflowExecutionsDisplayedList = this.workflowExecutionsDisplayedList
-        ?.slice()
-        .sort((exe1, exe2) => exe2.userName.toLowerCase().localeCompare(exe1.userName.toLowerCase()));
-    } else if (type === "Execution Start Time") {
-      this.workflowExecutionsDisplayedList = this.workflowExecutionsDisplayedList
-        ?.slice()
-        .sort((exe1, exe2) =>
-          exe1.startingTime < exe2.startingTime ? 1 : exe2.startingTime < exe1.startingTime ? -1 : 0
-        );
-    } else if (type == "Execution Completion Time") {
-      this.workflowExecutionsDisplayedList = this.workflowExecutionsDisplayedList
-        ?.slice()
-        .sort((exe1, exe2) =>
-          exe1.completionTime < exe2.completionTime ? 1 : exe2.completionTime < exe1.completionTime ? -1 : 0
-        );
-    } else if (type === "Computing Unit ID") {
-      this.workflowExecutionsDisplayedList = this.workflowExecutionsDisplayedList
-        ?.slice()
-        .sort((a, b) => b.cuId - a.cuId);
-    }
+    this.sortExecutions(type, false);
   }
 
   /**
@@ -579,11 +547,9 @@ export class WorkflowExecutionHistoryComponent implements OnInit, AfterViewInit 
    * @param value true if we need to check all false if we need to uncheck all
    */
   onAllChecked(value: boolean): void {
-    if (this.paginatedExecutionEntries !== undefined) {
-      for (let execution of this.paginatedExecutionEntries) {
-        this.updateEidSet(execution.eId, value);
-        this.updateRowSet(execution, value);
-      }
+    for (let execution of this.paginatedExecutionEntries) {
+      this.updateEidSet(execution.eId, value);
+      this.updateRowSet(execution, value);
     }
     this.refreshCheckedStatus();
   }
@@ -603,13 +569,15 @@ export class WorkflowExecutionHistoryComponent implements OnInit, AfterViewInit 
    * Check the status of the all check
    */
   refreshCheckedStatus(): void {
-    if (this.paginatedExecutionEntries !== undefined) {
-      this.checked = this.paginatedExecutionEntries.length === this.setOfEid.size;
-    }
+    this.checked = this.paginatedExecutionEntries.length === this.setOfEid.size;
+  }
+
+  private tokenizeSearchQuery(value: string): string[] {
+    return value.trim().split(/ +(?=(?:(?:[^"]*"){2})*[^"]*$)/g);
   }
 
   public searchInputOnChange(value: string): void {
-    const searchConditionsSet = [...new Set(value.trim().split(/ +(?=(?:(?:[^"]*"){2})*[^"]*$)/g))];
+    const searchConditionsSet = [...new Set(this.tokenizeSearchQuery(value))];
     searchConditionsSet.forEach((condition, index) => {
       const preCondition = searchConditionsSet.slice(0, index);
       var executionSearchField = "";
@@ -620,9 +588,9 @@ export class WorkflowExecutionHistoryComponent implements OnInit, AfterViewInit 
         executionSearchValue = conditionArray[1];
       } else {
         executionSearchField = "executionName";
-        executionSearchValue = preCondition
-          ? value.slice(preCondition.map(c => c.length).reduce((a, b) => a + b, 0) + preCondition.length)
-          : value;
+        executionSearchValue = value.slice(
+          preCondition.map(c => c.length).reduce((a, b) => a + b, 0) + preCondition.length
+        );
       }
       const filteredExecutionInfo: string[] = [];
       this.paginatedExecutionEntries.forEach(executionEntry => {
@@ -681,7 +649,7 @@ export class WorkflowExecutionHistoryComponent implements OnInit, AfterViewInit 
       return;
     }
     let andPathQuery: Object[] = [];
-    const searchConditionsSet = new Set(this.executionSearchValue.trim().split(/ +(?=(?:(?:[^"]*"){2})*[^"]*$)/g));
+    const searchConditionsSet = new Set(this.tokenizeSearchQuery(this.executionSearchValue));
     searchConditionsSet.forEach(condition => {
       // field search
       if (condition.includes(":")) {
@@ -735,7 +703,7 @@ export class WorkflowExecutionHistoryComponent implements OnInit, AfterViewInit 
    */
   changePaginatedExecutions(): WorkflowExecutionsEntry[] {
     this.executionSearchValue = "";
-    return this.allExecutionEntries?.slice(
+    return this.allExecutionEntries.slice(
       (this.currentPageIndex - 1) * this.pageSize,
       this.currentPageIndex * this.pageSize
     );

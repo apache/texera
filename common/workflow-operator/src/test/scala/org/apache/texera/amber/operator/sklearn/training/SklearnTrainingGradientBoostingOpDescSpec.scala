@@ -19,16 +19,11 @@
 
 package org.apache.texera.amber.operator.sklearn.training
 
-import org.apache.texera.amber.operator.sklearn.SklearnModelOpDescBehaviors
+import org.apache.texera.amber.operator.sklearn.{SklearnModelCases, SklearnModelOpDescBehaviors}
 import org.scalatest.flatspec.AnyFlatSpec
 
 class SklearnTrainingGradientBoostingOpDescSpec
     extends AnyFlatSpec
     with SklearnModelOpDescBehaviors {
-  sklearnTrainer(
-    new SklearnTrainingGradientBoostingOpDesc,
-    "SklearnTrainingGradientBoosting",
-    "Training: Gradient Boosting",
-    "from sklearn.ensemble import GradientBoostingClassifier"
-  )
+  sklearnTrainer(SklearnModelCases.gradientBoosting.trainer, "SklearnTrainingGradientBoosting")
 }

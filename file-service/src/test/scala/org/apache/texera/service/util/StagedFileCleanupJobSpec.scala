@@ -19,20 +19,23 @@
 
 package org.apache.texera.service.util
 
-import io.lakefs.clients.sdk.ApiException
-import org.apache.texera.amber.core.storage.util.LakeFSStorageClient
+import org.apache.texera.amber.core.storage.util.{
+  Diff,
+  LakeFSStorageClient,
+  VersionedFileStorageException
+}
 import org.apache.texera.auth.SessionUser
 import org.apache.texera.dao.MockTexeraDB
+import org.apache.texera.dao.TestRows.{newDataset, newUser}
 import org.apache.texera.dao.jooq.generated.enums.UserRoleEnum
 import org.apache.texera.dao.jooq.generated.tables.DatasetUploadSession.DATASET_UPLOAD_SESSION
 import org.apache.texera.dao.jooq.generated.tables.DatasetUploadSessionPart.DATASET_UPLOAD_SESSION_PART
 import org.apache.texera.dao.jooq.generated.tables.daos.{DatasetDao, UserDao}
-import org.apache.texera.dao.jooq.generated.tables.pojos.{Dataset, User}
 import org.apache.texera.service.MockLakeFS
 import org.apache.texera.service.resource.DatasetResource
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
-import org.scalatest.{BeforeAndAfterAll, BeforeAndAfterEach}
+import org.scalatest.BeforeAndAfterEach
 
 import java.io.ByteArrayInputStream
 import java.net.URLEncoder
@@ -65,7 +68,6 @@ class StagedFileCleanupJobSpec
     with Matchers
     with MockTexeraDB
     with MockLakeFS
-    with BeforeAndAfterAll
     with BeforeAndAfterEach {
 
   // ---------------------------------------------------------------------------
@@ -81,27 +83,14 @@ class StagedFileCleanupJobSpec
     OffsetDateTime.now().plusHours(RetentionHours.toLong + 1L)
 
   // ---------------------------------------------------------------------------
-  // Fixtures (minimal copies of the DatasetResourceSpec idioms)
+  // Fixtures
   // ---------------------------------------------------------------------------
-  private val ownerUser: User = {
-    val user = new User
-    user.setName("cleanup_test_user")
-    user.setEmail("cleanup_test_user@test.com")
-    user.setRole(UserRoleEnum.ADMIN)
-    user
-  }
+  private val ownerUser = newUser("cleanup_test_user", role = UserRoleEnum.ADMIN)
 
   private val repoName: String = s"cleanup-ds-${System.nanoTime()}"
 
-  private val cleanupDataset: Dataset = {
-    val dataset = new Dataset
-    dataset.setName("cleanup-ds")
-    dataset.setRepositoryName(repoName)
-    dataset.setIsPublic(true)
-    dataset.setIsDownloadable(true)
-    dataset.setDescription("dataset for staged-file cleanup tests")
-    dataset
-  }
+  private val cleanupDataset =
+    newDataset("cleanup-ds", repositoryName = repoName, isPublic = true)
 
   /** Object committed once up-front; must survive every cleanup run (safety pin). */
   private val PinnedCommittedPath = "pinned/committed-pin.bin"
@@ -133,7 +122,7 @@ class StagedFileCleanupJobSpec
     if (!lakeFsReady) {
       try LakeFSStorageClient.initRepo(repoName)
       catch {
-        case e: ApiException if e.getCode == 409 => // already exists, fine
+        case e: VersionedFileStorageException if e.status == 409 => // already exists, fine
       }
       // Commit one object up-front: cleanup must NEVER touch committed objects.
       LakeFSStorageClient.writeFileToRepo(
@@ -141,7 +130,7 @@ class StagedFileCleanupJobSpec
         PinnedCommittedPath,
         new ByteArrayInputStream("pinned".getBytes(StandardCharsets.UTF_8))
       )
-      LakeFSStorageClient.createCommit(repoName, "main", "pin committed object")
+      LakeFSStorageClient.createCommit(repoName, "pin committed object")
       lakeFsReady = true
     }
 
@@ -150,7 +139,7 @@ class StagedFileCleanupJobSpec
     getDSLContext.deleteFrom(DATASET_UPLOAD_SESSION).execute()
     LakeFSStorageClient
       .retrieveUncommittedObjects(repoName)
-      .foreach(diff => LakeFSStorageClient.resetObjectUploadOrDeletion(repoName, diff.getPath))
+      .foreach(diff => LakeFSStorageClient.resetObjectUploadOrDeletion(repoName, diff.path))
   }
 
   override protected def afterAll(): Unit = {
@@ -227,10 +216,10 @@ class StagedFileCleanupJobSpec
     )
 
   private def uncommittedPaths(): List[String] =
-    LakeFSStorageClient.retrieveUncommittedObjects(repoName).map(_.getPath)
+    LakeFSStorageClient.retrieveUncommittedObjects(repoName).map(_.path)
 
   private def committedPaths(): List[String] =
-    LakeFSStorageClient.retrieveObjectsOfVersion(repoName, "main").map(_.getPath)
+    LakeFSStorageClient.retrieveObjectsOfVersion(repoName, "main").map(_.path)
 
   /** Inserts a session row whose LakeFS multipart does not exist (forces a per-item failure). */
   private def insertBogusSession(filePath: String): Unit =
@@ -452,7 +441,7 @@ class StagedFileCleanupJobSpec
     // Commit a new object in this test, alongside an expired staged object.
     val committedPath = uniquePath("committed-safe")
     stageObject(committedPath, content = "committed-bytes")
-    LakeFSStorageClient.createCommit(repoName, "main", "commit object that cleanup must keep")
+    LakeFSStorageClient.createCommit(repoName, "commit object that cleanup must keep")
 
     val expiredStaged = uniquePath("doomed-staged")
     stageObject(expiredStaged)
@@ -474,7 +463,7 @@ class StagedFileCleanupJobSpec
     val record = fetchSession(filePath)
     // Abort the multipart out-of-band; the DB row stays behind (simulates a crash between
     // LakeFS abort and row deletion, or a previous partially-failed cleanup round).
-    LakeFSStorageClient.abortPresignedMultipartUploads(
+    LakeFSStorageClient.abortMultipartUpload(
       repoName,
       filePath,
       record.getUploadId,
@@ -541,13 +530,8 @@ class StagedFileCleanupJobSpec
   it should "delete an orphan session whose dataset has a NULL repository_name, without error" in {
     // A second dataset with NO repository_name: such a did never appears in repoNameByDid,
     // so the cleanup hits the `case None` branch (no multipart abort) and still deletes the row.
-    val nullRepoDataset = new Dataset
-    nullRepoDataset.setName(s"null-repo-ds-${System.nanoTime()}")
+    val nullRepoDataset = newDataset("null-repo-ds", ownerUser.getUid, isPublic = true)
     nullRepoDataset.setRepositoryName(null)
-    nullRepoDataset.setIsPublic(true)
-    nullRepoDataset.setIsDownloadable(true)
-    nullRepoDataset.setDescription("dataset with no LakeFS repo for orphan-session test")
-    nullRepoDataset.setOwnerUid(ownerUser.getUid)
     val datasetDao = new DatasetDao(getDSLContext.configuration())
     datasetDao.insert(nullRepoDataset)
 
@@ -589,14 +573,14 @@ class StagedFileCleanupJobSpec
     // deletion surfaces as a Diff of type REMOVED, which has no object behind it.
     val committedThenDeleted = uniquePath("staged-deletion")
     stageObject(committedThenDeleted, content = "to-be-deleted")
-    LakeFSStorageClient.createCommit(repoName, "main", "commit object for staged-deletion test")
+    LakeFSStorageClient.createCommit(repoName, "commit object for staged-deletion test")
 
     // Stage the deletion (deleteObject targets the main branch but does not commit).
     LakeFSStorageClient.deleteObject(repoName, committedThenDeleted)
 
     // Sanity: the pending change is a REMOVED diff for this path.
     val uncommitted = LakeFSStorageClient.retrieveUncommittedObjects(repoName)
-    uncommitted.map(_.getPath) should contain(committedThenDeleted)
+    uncommitted.map(_.path) should contain(committedThenDeleted)
 
     val report = job.runCleanupOnce(farFuture)
 
@@ -606,7 +590,7 @@ class StagedFileCleanupJobSpec
     // The staged deletion is left intact (still pending, not reverted by cleanup).
     LakeFSStorageClient
       .retrieveUncommittedObjects(repoName)
-      .map(_.getPath) should contain(committedThenDeleted)
+      .map(_.path) should contain(committedThenDeleted)
   }
 
   // ===========================================================================
@@ -614,14 +598,10 @@ class StagedFileCleanupJobSpec
   // ===========================================================================
   it should "skip a dataset whose LakeFS repository does not exist, without error" in {
     // A dataset row whose repository was never created in LakeFS. retrieveUncommittedObjects
-    // throws ApiException 404, which the job catches and skips.
-    val ghostDataset = new Dataset
-    ghostDataset.setName(s"ghost-ds-${System.nanoTime()}")
-    ghostDataset.setRepositoryName(s"ghost-repo-${System.nanoTime()}")
-    ghostDataset.setIsPublic(true)
-    ghostDataset.setIsDownloadable(true)
-    ghostDataset.setDescription("dataset pointing at a non-existent LakeFS repo")
-    ghostDataset.setOwnerUid(ownerUser.getUid)
+    // is reported with status 404, which the job catches and skips.
+    val ghostRepo = s"ghost-repo-${System.nanoTime()}"
+    val ghostDataset =
+      newDataset("ghost-ds", ownerUser.getUid, repositoryName = ghostRepo, isPublic = true)
     val datasetDao = new DatasetDao(getDSLContext.configuration())
     datasetDao.insert(ghostDataset)
 
@@ -644,15 +624,15 @@ class StagedFileCleanupJobSpec
     // isObjectWrite), which must be treated as an object write and reset.
     val changedPath = uniquePath("staged-changed")
     stageObject(changedPath, content = "content-A")
-    LakeFSStorageClient.createCommit(repoName, "main", "commit content-A for CHANGED test")
+    LakeFSStorageClient.createCommit(repoName, "commit content-A for CHANGED test")
 
     stageObject(changedPath, content = "content-B-modified")
 
     // Sanity: the path is now uncommitted (a CHANGED diff, not ADDED, since it was committed).
     LakeFSStorageClient
       .retrieveUncommittedObjects(repoName)
-      .find(_.getPath == changedPath)
-      .map(_.getType) shouldEqual Some(io.lakefs.clients.sdk.model.Diff.TypeEnum.CHANGED)
+      .find(_.path == changedPath)
+      .map(_.diffType) shouldEqual Some(Diff.Changed)
 
     val report = job.runCleanupOnce(farFuture)
 
@@ -676,20 +656,15 @@ class StagedFileCleanupJobSpec
   it should "reset expired staged objects across multiple datasets, keyed per-dataset" in {
     // A second dataset with its own LakeFS repo, initialized like the suite's.
     val repo2 = s"cleanup-ds2-${System.nanoTime()}"
-    val dataset2 = new Dataset
-    dataset2.setName(s"cleanup-ds2-${System.nanoTime()}")
-    dataset2.setRepositoryName(repo2)
-    dataset2.setIsPublic(true)
-    dataset2.setIsDownloadable(true)
-    dataset2.setDescription("second dataset for multi-repo cleanup test")
-    dataset2.setOwnerUid(ownerUser.getUid)
+    val dataset2 =
+      newDataset("cleanup-ds2", ownerUser.getUid, repositoryName = repo2, isPublic = true)
     val datasetDao = new DatasetDao(getDSLContext.configuration())
     datasetDao.insert(dataset2)
 
     try {
       try LakeFSStorageClient.initRepo(repo2)
       catch {
-        case e: ApiException if e.getCode == 409 => // already exists, fine
+        case e: VersionedFileStorageException if e.status == 409 => // already exists, fine
       }
 
       val now = farFuture
@@ -727,7 +702,7 @@ class StagedFileCleanupJobSpec
       uncommittedPaths() should contain(sharedPath)
 
       // dataset2: both staged objects gone (the dataset1 active path did not protect them).
-      val repo2Uncommitted = LakeFSStorageClient.retrieveUncommittedObjects(repo2).map(_.getPath)
+      val repo2Uncommitted = LakeFSStorageClient.retrieveUncommittedObjects(repo2).map(_.path)
       repo2Uncommitted should not contain expired2
       repo2Uncommitted should not contain sharedPath
     } finally {
@@ -735,7 +710,7 @@ class StagedFileCleanupJobSpec
       // per-test clean-slate (which only resets the suite repo) isn't affected.
       datasetDao.deleteById(dataset2.getDid)
       try LakeFSStorageClient.deleteRepo(repo2)
-      catch { case _: ApiException => /* best-effort cleanup */ }
+      catch { case _: VersionedFileStorageException => /* best-effort cleanup */ }
     }
   }
 
@@ -796,7 +771,7 @@ class StagedFileCleanupJobSpec
         .execute()
       initSession(filePath)
       val healed = fetchSession(filePath)
-      LakeFSStorageClient.abortPresignedMultipartUploads(
+      LakeFSStorageClient.abortMultipartUpload(
         repoName,
         filePath,
         healed.getUploadId,

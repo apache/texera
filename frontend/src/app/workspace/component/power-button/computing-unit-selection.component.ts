@@ -36,7 +36,6 @@ import { WorkflowExecutionsService } from "../../../dashboard/service/user/workf
 import { ExecuteWorkflowService } from "../../service/execute-workflow/execute-workflow.service";
 import { WorkflowExecutionsEntry } from "../../../dashboard/type/workflow-executions-entry";
 import { ExecutionState } from "../../types/execute-workflow.interface";
-import { ShareAccessComponent } from "../../../dashboard/component/user/share-access/share-access.component";
 import { GuiConfigService } from "../../../common/service/gui-config.service";
 import { ComputingUnitActionsService } from "../../../common/service/computing-unit/computing-unit-actions/computing-unit-actions.service";
 import {
@@ -148,6 +147,8 @@ export class ComputingUnitSelectionComponent implements OnInit {
   // which can take 30–60s on the first request after a server restart.
   systemPackagesLoading = false;
   pveModalVisible = false;
+  // The unit the dialog was opened for. selectedComputingUnit is reset by every status poll.
+  pveComputingUnit: DashboardWorkflowComputingUnit | null = null;
 
   // Saved PVE specs (name + packages) the user defined in the Python Venv
   // dashboard. Fetched whenever the CU PVE modal opens so the user can pick
@@ -1082,7 +1083,7 @@ export class ComputingUnitSelectionComponent implements OnInit {
   }
 
   getPVEs(): void {
-    const cuId = this.selectedComputingUnit!.computingUnit.cuid;
+    const cuId = this.pveComputingUnit!.computingUnit.cuid;
     this.systemPackagesLoading = true;
 
     this.workflowPveService
@@ -1181,7 +1182,7 @@ export class ComputingUnitSelectionComponent implements OnInit {
     packages: string[] = [],
     onDone?: () => void
   ): void {
-    const cuId = this.selectedComputingUnit!.computingUnit.cuid;
+    const cuId = this.pveComputingUnit!.computingUnit.cuid;
     const env = this.pves[index];
     const trimmedName = env.name.trim();
 
@@ -1256,11 +1257,11 @@ export class ComputingUnitSelectionComponent implements OnInit {
     const env = this.pves[index];
 
     this.workflowPveService
-      .getUserPackages(this.selectedComputingUnit!.computingUnit.cuid, env.name)
+      .getUserPackages(this.pveComputingUnit!.computingUnit.cuid, env.name)
       .pipe(untilDestroyed(this))
       .subscribe({
         next: pkgs => {
-          env.userPackages = env.userPackages = this.parsePackageRows(pkgs);
+          env.userPackages = this.parsePackageRows(pkgs);
           this.cdr.detectChanges();
         },
         error: (e: unknown) => console.error("Failed to refresh user packages", e),
@@ -1313,8 +1314,6 @@ export class ComputingUnitSelectionComponent implements OnInit {
 
     const userPackageNames = new Set(env.userPackages.map(pkg => pkg.name.trim().toLowerCase()));
 
-    const skippedMessages: string[] = [];
-
     const packageArray =
       env.newPackages
         ?.filter(pkg => pkg.name?.trim())
@@ -1334,13 +1333,6 @@ export class ComputingUnitSelectionComponent implements OnInit {
           return true;
         })
         .map(pkg => `${pkg.name.trim()}${pkg.versionOp}${(pkg.version ?? "").trim()}`) ?? [];
-
-    if (skippedMessages.length > 0) {
-      this.pves[index].pipOutput = `${this.pves[index].pipOutput ?? ""}` + skippedMessages.join("\n") + "\n";
-
-      this.updatePrettyPipOutput(index);
-      this.scrollToBottomOfPipModal(index);
-    }
 
     if (packageArray.length === 0) {
       this.pves[index].newPackages = [];
@@ -1367,7 +1359,7 @@ export class ComputingUnitSelectionComponent implements OnInit {
   }
 
   private deleteUserPackages(index: number, onDone?: () => void): void {
-    const cuId = this.selectedComputingUnit!.computingUnit.cuid;
+    const cuId = this.pveComputingUnit!.computingUnit.cuid;
     const pveName = this.pves[index].name.trim();
     const packagesToDelete = [...this.pves[index].deletingPackages];
 

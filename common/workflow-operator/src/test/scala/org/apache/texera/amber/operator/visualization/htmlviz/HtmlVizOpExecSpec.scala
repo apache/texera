@@ -22,9 +22,8 @@ package org.apache.texera.amber.operator.visualization.htmlviz
 import org.apache.texera.amber.core.tuple._
 import org.apache.texera.amber.core.workflow.PortIdentity
 import org.apache.texera.amber.util.JSONUtils.objectMapper
-import org.scalatest.BeforeAndAfter
 import org.scalatest.flatspec.AnyFlatSpec
-class HtmlVizOpExecSpec extends AnyFlatSpec with BeforeAndAfter {
+class HtmlVizOpExecSpec extends AnyFlatSpec {
   val schema = new Schema(
     new Attribute("field1", AttributeType.STRING),
     new Attribute("field2", AttributeType.STRING)
@@ -35,10 +34,7 @@ class HtmlVizOpExecSpec extends AnyFlatSpec with BeforeAndAfter {
     opDesc.getExternalOutputSchemas(Map(PortIdentity() -> schema)).values.head
 
   def tuple(): Tuple =
-    Tuple
-      .builder(schema)
-      .addSequentially(Array("hello", "<html></html>"))
-      .build()
+    Tuple(schema, Array[Any]("hello", "<html></html>"))
 
   it should "process a target field" in {
     opDesc.htmlContentAttrName = "field1"

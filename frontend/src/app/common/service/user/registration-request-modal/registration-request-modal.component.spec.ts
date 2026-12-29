@@ -17,31 +17,20 @@
  * under the License.
  */
 
-import { ViewContainerRef } from "@angular/core";
-import { ComponentFixture, TestBed } from "@angular/core/testing";
-import { NZ_MODAL_DATA } from "ng-zorro-antd/modal";
 import { RegistrationRequestModalComponent } from "./registration-request-modal.component";
-import { commonTestProviders } from "../../../testing/test-utils";
+import { modalFixtureFor, expectRequestModalTitle, typeIntoRequestField } from "../user-access-test-fixtures";
 
 describe("RegistrationRequestModalComponent", () => {
-  async function createFixture(
-    data: { uid: number; email: string; name: string } | undefined
-  ): Promise<ComponentFixture<RegistrationRequestModalComponent>> {
-    await TestBed.configureTestingModule({
-      imports: [RegistrationRequestModalComponent],
-      providers: [{ provide: NZ_MODAL_DATA, useValue: data }, ...commonTestProviders],
-    }).compileComponents();
-    return TestBed.createComponent(RegistrationRequestModalComponent);
-  }
+  const createFixture = modalFixtureFor(RegistrationRequestModalComponent);
 
   it("should create and render the template", async () => {
-    const fixture = await createFixture({ uid: 1, email: "a@b.com", name: "Alice" });
+    const fixture = await createFixture({ email: "a@b.com", name: "Alice" });
     fixture.detectChanges();
     expect(fixture.componentInstance).toBeTruthy();
   });
 
   it("populates name and email from the modal data", async () => {
-    const component = (await createFixture({ uid: 1, email: "a@b.com", name: "Alice" })).componentInstance;
+    const component = (await createFixture({ email: "a@b.com", name: "Alice" })).componentInstance;
     expect(component.name).toBe("Alice");
     expect(component.email).toBe("a@b.com");
   });
@@ -53,34 +42,20 @@ describe("RegistrationRequestModalComponent", () => {
   });
 
   it("getValues trims the affiliation and reason", async () => {
-    const component = (await createFixture({ uid: 1, email: "", name: "" })).componentInstance;
+    const component = (await createFixture({ email: "", name: "" })).componentInstance;
     component.affiliation = "  UC Irvine  ";
     component.reason = "  needs access  ";
     expect(component.getValues()).toEqual({ affiliation: "UC Irvine", reason: "needs access" });
   });
 
   it("getValues returns empty strings when affiliation and reason are unset", async () => {
-    const component = (await createFixture({ uid: 1, email: "", name: "" })).componentInstance;
+    const component = (await createFixture({ email: "", name: "" })).componentInstance;
     expect(component.getValues()).toEqual({ affiliation: "", reason: "" });
   });
 
-  // `modalTitle` is an <ng-template> handed to nz-modal as its title, so nothing
-  // renders it during a plain component render — instantiate it explicitly.
   it("renders the modal-title template with the label and the logo", async () => {
-    const fixture = await createFixture({ uid: 1, email: "a@b.com", name: "Alice" });
-    fixture.detectChanges();
-
-    const view = fixture.debugElement.injector
-      .get(ViewContainerRef)
-      .createEmbeddedView(fixture.componentInstance.modalTitle);
-    view.detectChanges();
-
-    const root = view.rootNodes.find((n: HTMLElement) => n.classList?.contains("registration-modal-title"));
-    expect(root).toBeTruthy();
-    expect(root.querySelector("span")?.textContent?.trim()).toBe("Request access");
-    const logo = root.querySelector("img.registration-modal-logo") as HTMLImageElement;
-    expect(logo.getAttribute("src")).toBe("assets/logos/full_logo_small.png");
-    expect(logo.getAttribute("alt")).toBe("Texera logo");
+    const fixture = await createFixture({ email: "a@b.com", name: "Alice" });
+    expectRequestModalTitle(fixture, "registration-modal", "Request access");
   });
 
   /**
@@ -91,26 +66,14 @@ describe("RegistrationRequestModalComponent", () => {
    */
   describe("rendered form", () => {
     /** The four inputs in template order: name, email, affiliation, reason. */
-    async function renderForm(): Promise<{
-      fixture: ComponentFixture<RegistrationRequestModalComponent>;
-      name: HTMLInputElement;
-      email: HTMLInputElement;
-      affiliation: HTMLInputElement;
-      reason: HTMLTextAreaElement;
-    }> {
-      const fixture = await createFixture({ uid: 1, email: "a@b.com", name: "Alice" });
+    async function renderForm() {
+      const fixture = await createFixture({ email: "a@b.com", name: "Alice" });
       fixture.detectChanges();
       const [name, email, affiliation] = Array.from(
         fixture.nativeElement.querySelectorAll("input[nz-input]")
       ) as HTMLInputElement[];
       const reason = fixture.nativeElement.querySelector("textarea[nz-input]") as HTMLTextAreaElement;
       return { fixture, name, email, affiliation, reason };
-    }
-
-    /** Types `text` into `element` the way a user would. */
-    function type(element: HTMLInputElement | HTMLTextAreaElement, text: string): void {
-      element.value = text;
-      element.dispatchEvent(new Event("input"));
     }
 
     it("shows the signed-in identity read-only and leaves the request fields open", async () => {
@@ -132,8 +95,8 @@ describe("RegistrationRequestModalComponent", () => {
       const { fixture, affiliation, reason } = await renderForm();
 
       // Distinct values, so a swapped binding cannot pass.
-      type(affiliation, "  UC Irvine  ");
-      type(reason, "  research collaboration  ");
+      typeIntoRequestField(affiliation, "  UC Irvine  ");
+      typeIntoRequestField(reason, "  research collaboration  ");
       fixture.detectChanges();
 
       expect(fixture.componentInstance.getValues()).toEqual({

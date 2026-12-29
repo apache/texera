@@ -52,6 +52,9 @@ import {
   R_MAPPING_PROMPT,
   R_SCRIPT_WORKFLOW_PROMPT,
   R_SCRIPT_MAPPING_PROMPT,
+  R_EXAMPLE_OF_MULTIPLE_UDF_CONVERSION_FOLDER,
+  R_FOLDER_WORKFLOW_PROMPT,
+  R_FOLDER_MAPPING_PROMPT,
 } from "./migration-prompts-r";
 import { GuiConfigService } from "../../../common/service/gui-config.service";
 import { WorkflowUtilService } from "../workflow-graph/util/workflow-util.service";
@@ -107,8 +110,6 @@ describe("NotebookMigrationLLM", () => {
     const stubConfig = {
       env: {
         pythonNotebookMigrationEnabled: enabled,
-        defaultDataTransferBatchSize: 400,
-        defaultExecutionMode: "PIPELINED",
       },
     } as unknown as GuiConfigService;
 
@@ -132,10 +133,6 @@ describe("NotebookMigrationLLM", () => {
     opIdCounter = 0;
     // Default: resolve empty so an unarmed call never reaches the real transport.
     callModelSpy = vi.spyOn(NotebookMigrationLLM.prototype as any, "callModel").mockResolvedValue({ text: "" });
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
   });
 
   describe("convertNotebookToWorkflow", () => {
@@ -236,7 +233,6 @@ describe("NotebookMigrationLLM", () => {
       // The dangling edge is dropped rather than producing an undefined endpoint.
       expect(workflowJSON.links).toEqual([]);
       expect(warn).toHaveBeenCalledWith(expect.stringContaining("UDFX"));
-      warn.mockRestore();
     });
 
     it("skips a mapping entry whose cell list is not an array, keeping the rest of the conversion", async () => {
@@ -269,7 +265,6 @@ describe("NotebookMigrationLLM", () => {
       expect(workflowNotebookMapping.operator_to_cell).toEqual({ "PythonUDFV2-0": ["CELL1"] });
       expect(workflowNotebookMapping.cell_to_operator).toEqual({ CELL1: ["PythonUDFV2-0"] });
       expect(warn).toHaveBeenCalledWith(expect.stringContaining("UDFTYPO"));
-      warn.mockRestore();
     });
 
     it("handles empty code, edges, and outputs", async () => {
@@ -459,6 +454,34 @@ describe("NotebookMigrationLLM", () => {
       expect(mappingPrompt).toBe(R_SCRIPT_MAPPING_PROMPT);
     });
 
+    it("sends the R folder prelude and prompts", async () => {
+      mockResponses(workflowResponse, JSON.stringify({ UDF1: [[2, 2]] }));
+      const folder = buildFolderDocument([{ path: "main.R", source: "x <- 1" }], { rootName: "proj", language: "r" });
+
+      await makeLLM().convertFolderToWorkflow(folder, "r");
+
+      expect(contentsFor("system")).toEqual(
+        documentation.map(doc =>
+          doc === R_EXAMPLE_OF_MULTIPLE_UDF_CONVERSION ? R_EXAMPLE_OF_MULTIPLE_UDF_CONVERSION_FOLDER : doc
+        )
+      );
+      const [workflowPrompt, mappingPrompt] = contentsFor("user");
+      expect(workflowPrompt.startsWith(`${R_FOLDER_WORKFLOW_PROMPT}\nproj/\n  main.R\n\nHere is the code:\n`)).toBe(
+        true
+      );
+      expect(mappingPrompt).toBe(R_FOLDER_MAPPING_PROMPT);
+    });
+
+    it("builds RUDF operators and an R notebook from a folder", async () => {
+      mockResponses(workflowResponse, JSON.stringify({ UDF1: [[2, 2]] }));
+      const folder = buildFolderDocument([{ path: "main.R", source: "x <- 1" }], { language: "r" });
+
+      const { workflowJSON, notebook } = await makeLLM().convertFolderToWorkflow(folder, "r");
+
+      expect(workflowJSON.operators.map((op: any) => op.operatorType)).toEqual(["RUDF", "RUDF"]);
+      expect(notebook.metadata?.["kernelspec"]?.name).toBe("ir");
+    });
+
     it("builds Table API RUDF operators", async () => {
       mockResponses(workflowResponse, JSON.stringify({ UDF1: ["CELL1"] }));
 
@@ -499,6 +522,9 @@ describe("NotebookMigrationLLM", () => {
         "R notebook migration is disabled"
       );
       await expect(llm.convertScriptToWorkflow("x <- 1", "r")).rejects.toThrow("R notebook migration is disabled");
+      await expect(llm.convertFolderToWorkflow(buildFolderDocument([], { language: "r" }), "r")).rejects.toThrow(
+        "R notebook migration is disabled"
+      );
       expect(callModelSpy).not.toHaveBeenCalled();
     });
 
@@ -572,7 +598,6 @@ describe("NotebookMigrationLLM", () => {
       expect(tokenSpy).toHaveBeenCalled();
       // The session is now usable: verifyConnection reaches the (stubbed) transport.
       await expect(llm.verifyConnection()).resolves.toBe(true);
-      tokenSpy.mockRestore();
     });
   });
 
@@ -602,7 +627,6 @@ describe("NotebookMigrationLLM", () => {
 
       await expect(llm.verifyConnection()).resolves.toBe(false);
       expect(error).toHaveBeenCalledWith("API key verification failed:", expect.any(Error));
-      error.mockRestore();
     });
   });
 
@@ -638,59 +662,45 @@ describe("NotebookMigrationLLM", () => {
   describe("request timeout", () => {
     it("rejects a stalled model call once the timeout elapses so the caller can recover", async () => {
       vi.useFakeTimers();
-      try {
-        // A request that never settles: only the timeout can end it.
-        callModelSpy.mockReturnValue(new Promise<{ text: string }>(() => {}));
-        const pending = makeLLM().convertNotebookToWorkflow({ cells: [codeCell("AAA", "a = 1")] });
-        // Reject with a typed error carrying the configured minutes, so callers can message precisely.
-        const captured = pending.catch(error => error);
-        // stubConfig sets pythonNotebookMigrationTimeoutMinutes to 10.
-        await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
-        const error = await captured;
-        expect(error).toBeInstanceOf(LlmRequestTimeoutError);
-        expect(error.minutes).toBe(10);
-      } finally {
-        vi.useRealTimers();
-      }
+      // A request that never settles: only the timeout can end it.
+      callModelSpy.mockReturnValue(new Promise<{ text: string }>(() => {}));
+      const pending = makeLLM().convertNotebookToWorkflow({ cells: [codeCell("AAA", "a = 1")] });
+      // Reject with a typed error carrying the configured minutes, so callers can message precisely.
+      const captured = pending.catch(error => error);
+      // stubConfig sets pythonNotebookMigrationTimeoutMinutes to 10.
+      await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
+      const error = await captured;
+      expect(error).toBeInstanceOf(LlmRequestTimeoutError);
+      expect(error.minutes).toBe(10);
     });
 
     it("does not reject a call that resolves before the timeout", async () => {
       vi.useFakeTimers();
-      try {
-        mockResponses(
-          JSON.stringify({ code: { UDF1: "code1" }, edges: [], outputs: { UDF1: ["a"] } }),
-          JSON.stringify({ UDF1: ["AAA"] })
-        );
-        const result = await makeLLM().convertNotebookToWorkflow({ cells: [codeCell("AAA", "a = 1")] });
-        expect(JSON.parse(result).workflowJSON.operators).toHaveLength(1);
-      } finally {
-        vi.useRealTimers();
-      }
+      mockResponses(
+        JSON.stringify({ code: { UDF1: "code1" }, edges: [], outputs: { UDF1: ["a"] } }),
+        JSON.stringify({ UDF1: ["AAA"] })
+      );
+      const result = await makeLLM().convertNotebookToWorkflow({ cells: [codeCell("AAA", "a = 1")] });
+      expect(JSON.parse(result).workflowJSON.operators).toHaveLength(1);
     });
 
     it("falls back to the default timeout when the configured value is non-positive", async () => {
       vi.useFakeTimers();
-      try {
-        const stubConfig = {
-          env: {
-            pythonNotebookMigrationEnabled: true,
-            pythonNotebookMigrationTimeoutMinutes: 0,
-            defaultDataTransferBatchSize: 400,
-            defaultExecutionMode: "PIPELINED",
-          },
-        } as unknown as GuiConfigService;
-        const util = { getNewOperatorPredicate: vi.fn() } as unknown as WorkflowUtilService;
-        const llm = new NotebookMigrationLLM(stubConfig, util);
-        llm.initialize("gpt-5-mini", "test-token");
+      const stubConfig = {
+        env: {
+          pythonNotebookMigrationEnabled: true,
+          pythonNotebookMigrationTimeoutMinutes: 0,
+        },
+      } as unknown as GuiConfigService;
+      const util = { getNewOperatorPredicate: vi.fn() } as unknown as WorkflowUtilService;
+      const llm = new NotebookMigrationLLM(stubConfig, util);
+      llm.initialize("gpt-5-mini", "test-token");
 
-        callModelSpy.mockReturnValue(new Promise<{ text: string }>(() => {}));
-        const pending = llm.convertNotebookToWorkflow({ cells: [codeCell("AAA", "a = 1")] });
-        const assertion = expect(pending).rejects.toThrow(/timed out/);
-        await vi.advanceTimersByTimeAsync(DEFAULT_LLM_REQUEST_TIMEOUT_MINUTES * 60 * 1000);
-        await assertion;
-      } finally {
-        vi.useRealTimers();
-      }
+      callModelSpy.mockReturnValue(new Promise<{ text: string }>(() => {}));
+      const pending = llm.convertNotebookToWorkflow({ cells: [codeCell("AAA", "a = 1")] });
+      const assertion = expect(pending).rejects.toThrow(/timed out/);
+      await vi.advanceTimersByTimeAsync(DEFAULT_LLM_REQUEST_TIMEOUT_MINUTES * 60 * 1000);
+      await assertion;
     });
   });
 

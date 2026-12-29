@@ -199,11 +199,6 @@ describe("CodeEditorComponent", () => {
   let attachToYCodeSpy: ReturnType<typeof vi.fn>;
 
   beforeEach(async () => {
-    // The component persists the dialog geometry per operator id in
-    // localStorage and restores it in ngAfterViewInit, so a test that resizes
-    // the container would otherwise leak that geometry into every later
-    // fixture built from the same predicate.
-    localStorage.clear();
     uiParametersParseErrors = new Subject();
     notificationServiceMock = { error: vi.fn() };
     aiEnabled$ = new BehaviorSubject<string>("OpenAI");

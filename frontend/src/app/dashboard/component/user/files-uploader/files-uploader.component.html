@@ -20,20 +20,16 @@
 <div class="file-uploader">
   <nz-alert
     *ngIf="showUploadAlert && fileUploadingFinished"
-    class="file-uploader-banner"
     [nzType]="fileUploadBannerType"
     nzMessage="{{fileUploadBannerMessage}}"
     nzShowIcon
     nzCloseable
     (nzOnClose)="hideBanner()">
   </nz-alert>
-  <ngx-file-drop
-    dropZoneLabel="Drop files here"
-    (onFileDrop)="fileDropped($event)">
+  <ngx-file-drop (onFileDrop)="fileDropped($event)">
     <ng-template ngx-file-drop-content-tmp>
       <div class="file-drop-description">
         <p>Drag & drop file/folder to upload</p>
-        <!--                <p class="file-drop-hint">Consider zipping large directories for faster uploads</p>-->
         <p>or</p>
         <div class="upload-buttons">
           <button

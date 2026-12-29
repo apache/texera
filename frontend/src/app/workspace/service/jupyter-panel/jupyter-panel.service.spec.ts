@@ -112,25 +112,9 @@ describe("JupyterPanelService", () => {
 
   afterEach(() => {
     httpMock.verify();
-    // Several specs below silence console.error/warn to keep the failure paths
-    // quiet; console is a shared global, so put the originals back.
-    vi.restoreAllMocks();
   });
 
   // Panel visibility
-  it("should open panel and hide it after deleting the notebook", () => {
-    let state: boolean | null = null;
-
-    service.jupyterNotebookPanelVisible$.subscribe(v => (state = v));
-
-    (service as any).jupyterNotebookPanelVisible.next(true);
-    expect(state).toBe(true);
-
-    service.deleteJupyterNotebook();
-    expect(mockNotebook.deleteNotebookAndMapping).toHaveBeenCalledWith(1);
-    expect(state).toBe(false);
-  });
-
   it("deleteJupyterNotebook clears local state and unhighlights on success", () => {
     let visible: boolean | null = null;
     let exists: boolean | null = null;
@@ -418,6 +402,15 @@ describe("JupyterPanelService", () => {
     expect(mockWorkflow.unhighlightLinks).toHaveBeenCalledWith("L1");
     expect(mockWorkflow.highlightOperators).not.toHaveBeenCalled();
     expect(mockWorkflow.highlightLinks).not.toHaveBeenCalled();
+  });
+
+  it("stops listening for notebook messages when its injector is destroyed", () => {
+    const removeListener = vi.spyOn(window, "removeEventListener");
+
+    TestBed.resetTestingModule();
+
+    // window outlives the service, so a listener left behind would keep it reachable
+    expect(removeListener).toHaveBeenCalledWith("message", (service as any).handleNotebookMessage);
   });
 
   // handleNotebookMessage must only act on cellClicked messages that come from

@@ -32,8 +32,12 @@ export default defineConfig({
     globals: true,
     // Wrap `it`/`test` so each spec body runs inside an Angular ProxyZone,
     // which Angular's `fakeAsync` requires. Karma+Jasmine installed this
-    // implicitly; the @angular/build:unit-test path doesn't.
-    setupFiles: ["src/test-zone-setup.ts"],
+    // implicitly; the @angular/build:unit-test path doesn't. Then drop
+    // jsdom's selector cache between tests: the builder runs a worker's spec
+    // files against one document (`isolate: false`), and the cache otherwise
+    // keeps every finished fixture's TestBed graph alive until the worker exits.
+    // Last, undo each test's spies, fake timers, stubbed globals and storage.
+    setupFiles: ["src/test-zone-setup.ts", "src/jsdom-selector-cache-setup.ts", "src/test-cleanup-setup.ts"],
     // Headroom over Vitest's defaults (5s test / 10s hook) for the shared
     // macos-latest runners, whose wall time swings ~2x run to run: the same
     // test that takes ~400ms on ubuntu has been observed at 11s+ in a
@@ -52,7 +56,9 @@ export default defineConfig({
     // outright, killing the worker mid-run (#7975). 3 GB leaves ~4x headroom
     // over the heaviest spec measured (712 MB) while keeping the leg's two
     // concurrent forks inside the image's memory.
-    execArgv: ["--max-old-space-size=3072"],
+    // Node 25 and later also bring a `localStorage` of their own, which fails
+    // without a file to store to and which Vitest would keep instead of jsdom's.
+    execArgv: ["--max-old-space-size=3072", "--no-experimental-webstorage"],
     // Per-spec exclusions live in `angular.json` (the unit-test builder
     // applies them at the discovery stage, before Vitest's own filter,
     // which is what the Vitest team recommends — see the Vite warning

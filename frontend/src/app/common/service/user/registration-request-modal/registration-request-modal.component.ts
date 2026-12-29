@@ -17,7 +17,7 @@
  * under the License.
  */
 
-import { Component, Inject, Input, TemplateRef, ViewChild } from "@angular/core";
+import { Component, Inject, TemplateRef, ViewChild } from "@angular/core";
 import { NZ_MODAL_DATA } from "ng-zorro-antd/modal";
 import { NzSpaceCompactItemDirective } from "ng-zorro-antd/space";
 import { NzInputDirective } from "ng-zorro-antd/input";
@@ -41,15 +41,15 @@ export class RegistrationRequestModalComponent {
   @ViewChild("modalTitle", { static: true })
   modalTitle!: TemplateRef<any>;
 
-  constructor(@Inject(NZ_MODAL_DATA) public data: { uid: number; email: string; name: string }) {
+  constructor(@Inject(NZ_MODAL_DATA) public data: { email: string; name: string }) {
     this.name = data?.name ?? "";
     this.email = data?.email ?? "";
   }
 
   getValues() {
     return {
-      affiliation: (this.affiliation ?? "").trim(),
-      reason: (this.reason ?? "").trim(),
+      affiliation: this.affiliation.trim(),
+      reason: this.reason.trim(),
     };
   }
 }

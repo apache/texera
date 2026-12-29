@@ -17,14 +17,12 @@
 
 {
   "root": true,
-  "ignorePatterns": ["projects/**/*"],
   "overrides": [
     {
       "files": ["*.ts"],
       "parser": "@typescript-eslint/parser",
       "parserOptions": {
-        "project": ["tsconfig.json"],
-        "createDefaultProgram": true
+        "project": ["tsconfig.json"]
       },
       "extends": [
         "plugin:@angular-eslint/recommended",
@@ -95,14 +93,6 @@
     {
       "files": ["*.html"],
       "extends": ["plugin:@angular-eslint/template/recommended"],
-      "rules": {
-        "@angular-eslint/template/prefer-control-flow": "off"
-      }
-    },
-    {
-      "files": ["*.html"],
-      "excludedFiles": ["*inline-template-*.component.html"],
-      "extends": [],
       "rules": {
         "@angular-eslint/template/prefer-control-flow": "off"
       }

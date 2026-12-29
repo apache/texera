@@ -24,10 +24,8 @@ import org.scalatest.flatspec.AnyFlatSpec
 class SklearnBernoulliNaiveBayesOpDescSpec extends AnyFlatSpec with SklearnModelOpDescBehaviors {
 
   sklearnClassifier(
-    new SklearnBernoulliNaiveBayesOpDesc,
+    SklearnModelCases.bernoulliNaiveBayes.classifier,
     "SklearnBernoulliNaiveBayes",
-    "Bernoulli Naive Bayes",
-    "from sklearn.naive_bayes import BernoulliNB",
     estimatorTestName = "import and instantiate the BernoulliNB estimator"
   )
 

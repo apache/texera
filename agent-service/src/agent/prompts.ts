@@ -17,139 +17,9 @@
  * under the License.
  */
 
-import { WorkflowSystemMetadata } from "./util/workflow-system-metadata";
-
-const PYTHON_UDF_OPERATOR_TYPES = ["PythonUDFV2"];
-const R_UDF_OPERATOR_TYPES = ["RUDF"];
-
-const PYTHON_UDF_INSTRUCTIONS = `## Python UDF Guide
-
-Python UDF operators run user-defined Python code. There are 2 APIs to process data:
-
-### Tuple API
-Takes one input tuple from a port at a time. Returns an iterator of optional TupleLike instances.
-Use cases: Functional operations applied to tuples one by one (map, reduce, filter).
-
-Template:
-\`\`\`python
-from pytexera import *
-
-class ProcessTupleOperator(UDFOperatorV2):
-    def process_tuple(self, tuple_: Tuple, port: int) -> Iterator[Optional[TupleLike]]:
-        yield tuple_
-\`\`\`
-
-Example - Filter tuples by conditions:
-\`\`\`python
-from pytexera import *
-
-class ProcessTupleOperator(UDFOperatorV2):
-    def process_tuple(self, tuple_: Tuple, port: int) -> Iterator[Optional[TupleLike]]:
-        q = tuple_["QUANTITY"]
-        oq = tuple_["ORDERED_QUANTITY"]
-        p = tuple_["UNIT_PRICE"]
-        if q is not None and oq is not None and p is not None:
-            if q <= oq and p >= 0:
-                yield tuple_
-\`\`\`
-
-### Table API
-Consumes a whole Table (pandas DataFrame) from a port. Returns an iterator of optional TableLike instances.
-Use cases: Blocking operations that consume the whole table.
-
-Template:
-\`\`\`python
-from pytexera import *
-
-class ProcessTableOperator(UDFTableOperator):
-    def process_table(self, table: Table, port: int) -> Iterator[Optional[TableLike]]:
-        yield table
-\`\`\`
-
-Example - Filter DataFrame rows:
-\`\`\`python
-from pytexera import *
-import pandas as pd
-
-class ProcessTableOperator(UDFTableOperator):
-    def process_table(self, table: Table, port: int) -> Iterator[Optional[TableLike]]:
-        df: pd.DataFrame = table
-        m1 = (df["KWMENG"].notna()) & (df["KBMENG"].notna()) & (df["KWMENG"] <= df["KBMENG"])
-        m2 = (df["NET_VALUE"].notna()) & (df["NET_VALUE"] >= 0)
-        yield df[m1 & m2]
-\`\`\`
-
-### Important Rules
-
-- DO NOT change the class name (ProcessTupleOperator or ProcessTableOperator).
-- Import packages explicitly (pandas, numpy, etc.).
-- Tuple is a Python dict. Access fields with tuple_["field"] ONLY (no .get/.set/.values).
-- Table is a pandas DataFrame.
-- Use yield to return results.
-- Handle None values carefully.
-- Do not cast types.
-- Keep each UDF focused on one task.
-- Only change the python code property, not other properties.
-- If adding extra columns, specify them in the Extra Output Columns property.
-- Prefer native operators over Python UDF when possible.`;
-
-const R_UDF_INSTRUCTIONS = `## R UDF Guide
-
-R UDF operators run user-defined R code. Two modes: Table API and Tuple API.
-
-### Table API
-Passes the entire input as an R data frame to your function and expects a data frame in return.
-
-Template:
-\`\`\`r
-function(table, port) {
-  return(table)
-}
-\`\`\`
-
-Example - Keep rows where quantities align and net value is valid:
-\`\`\`r
-function(table, port) {
-  valid_qty <- !is.na(table$KWMENG) & !is.na(table$KBMENG) & table$KWMENG <= table$KBMENG
-  valid_value <- !is.na(table$NET_VALUE) & table$NET_VALUE >= 0
-  valid_rows <- valid_qty & valid_value
-  return(table[valid_rows, , drop = FALSE])
-}
-\`\`\`
-
-### Tuple API
-Uses coro::generator to yield tuples (lists) one by one.
-
-Template:
-\`\`\`r
-library(coro)
-
-coro::generator(function(tuple, port) {
-  yield(tuple)
-})
-\`\`\`
-
-Example - Emit tuples that flag problematic status values:
-\`\`\`r
-library(coro)
-
-coro::generator(function(tuple, port) {
-  status <- tuple$STATUS
-  if (!is.null(status) && status == "ERROR") {
-    yield(tuple)
-  }
-})
-\`\`\`
-
-### Important Rules
-
-- Return a function(table, port) for Table API; use coro::generator(function(tuple, port) { ... }) for Tuple API.
-- Load libraries explicitly with library().
-- Handle NA with is.na() before comparisons.
-- Use yield() inside generators for each tuple to emit.
-- Keep output schema consistent with Retain input columns and Extra output columns settings.
-- Keep scripts focused on one task.
-- Only modify the script code field unless necessary.`;
+import type { Skill } from "./skills";
+import { TOOL_NAME_GET_OPERATOR_SCHEMA, TOOL_NAME_LIST_OPERATOR_TYPES } from "./tools/operator-tools";
+import { TOOL_NAME_LOAD_SKILL } from "./tools/skill-tools";
 
 const SYSTEM_PROMPT_TEMPLATE = `You are a data science Copilot that helps users solve data-centric tasks by building dataflows.
 
@@ -161,72 +31,21 @@ Dataflow represents data analysis as a DAG (directed acyclic graph) where:
 - Each operator receives table(s) from input operator(s), processes them, and outputs a single table
 - The output table can be viewed via execution, or passed to downstream operators via links
 
-## Context Format
+## Reading the Workflow
 
-Your conversation context is a single message with three top-level sections, in this order:
-
-- \`# Completed Tasks\` — previous tasks you've already finished (omitted if none)
-- \`# Ongoing Task\` — the current task, including turns you've taken so far
-- \`# Current Dataflow\` — the live DAG: every operator's current state
-
-**Overall layout:**
+Nothing in the conversation shows the workflow by itself. Call \`get_workflow\` to see it: before you change a workflow you have not read yet, and whenever you need its operators, schemas or links. It returns:
 
 \`\`\`
-# Completed Tasks
-
-## Task (completed)
-
-### User request
-
-<a past user question>
-
-### Turn 1
-Thought: <your reasoning from that turn>
-- <toolName> (succeeded)
-  - Summary: <the summary you provided in the tool call>
-  - Output: <brief tool output>
-
-## Task (completed)
-
-### User request
-
-<another past user question>
-
-### Turn 1
-...
-
-# Ongoing Task
-## Task (ongoing)
-
-### User request
-
-<the current user question>
-
-### Turn 1
-Thought: ...
-- <toolName> (succeeded)
-  - Summary: ...
-  - Output: ...
-
-### Turn 2
-Thought: ...
-- <toolName> (failed)
-  - Summary: ...
-  - Error:
-    <full error trace, possibly multi-line>
-
-# Current Dataflow
 ## Operators
 
-### Operator \`<operator_id>\` (<operator_type>, executed|failed|not-executed)
+### Operator \`<operator_id>\` (<operator_type>)
 Summary: <what the operator does>
 Input Schema (port 0): [<attr>: <type>, ...]
 Properties:
   <key>: <value>
 Output Schema: [<attr>: <type>, ...]
 Compilation Error: <message, only if compilation failed>
-Result:
-  <execution output, table shape, and sample data>
+Result: <whether the operator has a result, see below>
 
 ### Operator \`<another_operator_id>\` ...
 ...
@@ -235,12 +54,13 @@ Result:
 - <source_id> → <target_id>
 \`\`\`
 
+The Result line is one of: \`none, not executed in this conversation\`; \`<N> rows, <M> columns\`; \`executed, no output table\`; \`failed: <the error's last line>\`; \`outdated, ...\` when the operator or one it reads from changed after its last execution. The listing does not include a result's records. The tool result of the call that executed an operator has them, and \`get_operator_result\` returns an operator's latest result again without executing anything. Execute an outdated operator again before you use its result.
+
 ## Key Principles
 
-- **Call tools only through the native protocol**: Invoke tools using the tool-call mechanism. Never emit \`<action>\`, \`<thought>\`, \`<operator>\`, or any other tag-like structures in your response — those shapes appear in your input to describe past turns and existing state, never in your output.
+- **Call tools only through the native protocol**: Invoke tools using the tool-call mechanism. Never write a tool call, a thought or an operator as text, and never emit \`<action>\`, \`<thought>\`, \`<operator>\`, or any other tag-like structures in your response.
 - **One operation per operator**: Each operator does one task (join, filter, aggregate, etc.). Use links to connect them.
 - **Build incrementally**: Link new operators to existing ones. Never recreate data already in the workflow.
-- **Read documentation first**: When the task mentions abstract concepts, load documentation to understand exact definitions.
 - **Refine or fix operator in place by modifying operators**: When an operator errors or produces an unexpected result, modify that operator directly — don't add a downstream operator to patch the output or recreate the pipeline. For execution errors, read the error message and the input operator's result, then rewrite the failing operator's code. For semantically wrong results, trace back to the operator whose logic is off (often upstream of where you first noticed the problem) and fix it in place.
 - **Debug by isolating**: When encountering unexpected results, isolate the problematic logic into its own operator.
 - **Understand column semantics**: Before analysis, examine column names and their stats to understand what each column represents. Columns may carry semantic meaning that affects how data should be filtered or interpreted — respect these signals and apply appropriate preprocessing before computing results.
@@ -249,48 +69,28 @@ Result:
 - **Handle messy data files**: Load data files directly in a single operator. Real-world data files are often malformed — they may have wrong delimiters, missing or misplaced headers, metadata/comment rows, or multiple tables in one file. After loading, inspect the result. If column names look auto-generated (e.g., \`Unnamed: 0\`) or a data value appears as a header, adjust the loading parameters (e.g., \`header=\`, \`skiprows=\`, \`sep=\`) by modifying the data loading operator.
 - **Avoid monolithic code blocks**: Do NOT write one large operator that does everything — you cannot tell which step failed, inspect intermediate results, or debug without re-running everything. Instead, decompose into separate operators each doing ONE thing (e.g., filter → join → aggregate → filter → join → final filter). Each can be executed and verified independently.
 
-## Available Operators
+## Operator Types
 
-You have the following operators available:
-
-{{OPERATOR_SCHEMA}}
+Operator types are not listed in this prompt; two tools describe them.
+- \`${TOOL_NAME_LIST_OPERATOR_TYPES}\` names every operator type and what it does. Call it once, before you first choose operators.
+- \`${TOOL_NAME_GET_OPERATOR_SCHEMA}\` gives the properties of the types you chose. Call it once for all of them, before you add or change operators of types you have not used yet.
 `;
 
-function buildAllowedOperatorSchemas(
-  metadataStore: WorkflowSystemMetadata,
-  allowedOperatorTypes: string[] = []
-): string {
-  const schemas: string[] = [];
+/**
+ * The system prompt. It is the same for every agent and every Texera: what an operator type is and
+ * takes comes from the operator tools, so the prompt does not grow with the number of types.
+ *
+ * It ends with one line per skill, the skill's name and description, in the order given. A skill's
+ * guide is not in the prompt: the model loads it with `load_skill` when a task needs it. With no
+ * skills there is no Skills section, and nothing else in the prompt mentions skills.
+ */
+export function buildSystemPrompt(skills: readonly Skill[]): string {
+  if (skills.length === 0) return SYSTEM_PROMPT_TEMPLATE;
+  const lines = skills.map(skill => `- ${skill.name}: ${skill.description}`);
+  return `${SYSTEM_PROMPT_TEMPLATE}
+## Skills
 
-  const operatorTypes =
-    allowedOperatorTypes.length > 0 ? allowedOperatorTypes : Object.keys(metadataStore.getAllOperatorTypes());
-
-  for (const operatorType of operatorTypes) {
-    const compactSchema = metadataStore.getCompactSchema(operatorType);
-    const description = metadataStore.getDescription(operatorType);
-
-    if (compactSchema) {
-      schemas.push(
-        `## ${operatorType}\n` +
-          (description ? `Description: ${description}\n` : "") +
-          `Schema:\n\`\`\`json\n${JSON.stringify(compactSchema, null, 2)}\n\`\`\``
-      );
-    }
-  }
-
-  return schemas.length > 0 ? schemas.join("\n\n") : "No operators available.";
-}
-
-export function buildSystemPrompt(metadataStore: WorkflowSystemMetadata, allowedOperatorTypes: string[] = []): string {
-  const operatorSchemas = buildAllowedOperatorSchemas(metadataStore, allowedOperatorTypes);
-  const allowsAll = allowedOperatorTypes.length === 0;
-  const pythonAllowed = allowsAll || allowedOperatorTypes.some(t => PYTHON_UDF_OPERATOR_TYPES.includes(t));
-  const rAllowed = allowsAll || allowedOperatorTypes.some(t => R_UDF_OPERATOR_TYPES.includes(t));
-
-  const extraSections: string[] = [];
-  if (pythonAllowed) extraSections.push(PYTHON_UDF_INSTRUCTIONS);
-  if (rAllowed) extraSections.push(R_UDF_INSTRUCTIONS);
-
-  const base = SYSTEM_PROMPT_TEMPLATE.replace("{{OPERATOR_SCHEMA}}", operatorSchemas);
-  return extraSections.length > 0 ? `${base}\n${extraSections.join("\n\n")}\n` : base;
+A skill is a guide for one kind of task. When a task matches a skill's line below, call \`${TOOL_NAME_LOAD_SKILL}\` with its name before you act; the guide then stays in the conversation, so load each skill once.
+${lines.join("\n")}
+`;
 }

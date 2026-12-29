@@ -37,8 +37,8 @@ import scala.reflect.ClassTag
   * model_name/model output schema, the estimator import in the generated code, and
   * a JSON round-trip through the polymorphic `LogicalOp` base.
   *
-  * Each spec passes its JSON `operatorType`, model name and sklearn import as
-  * literals rather than reading them back from the descriptor, so a renamed
+  * Each spec supplies the persisted JSON `operatorType` and a test fixture
+  * whose expected name and import are independent of production, so a renamed
   * model or a changed import still fails that model's own spec. The
   * `operatorType` is what saved workflows persist, so it is pinned on its own
   * rather than derived from the class name: a class can be renamed while it
@@ -46,23 +46,21 @@ import scala.reflect.ClassTag
   * `<Descriptor>[.<member>] should ...` form, so a model's spec reports the same
   * names as before.
   *
-  * `newDesc` is by-name: every test builds its own descriptor.
+  * Each test builds a fresh descriptor from its model fixture.
   */
 trait SklearnModelOpDescBehaviors extends AnyFlatSpecLike with Matchers {
 
   /** Registers the shared tests for a classifier descriptor. */
   protected def sklearnClassifier[T <: SklearnClassifierOpDesc: ClassTag](
-      newDesc: => T,
+      model: SklearnModelCases.Model[T],
       operatorType: String,
-      modelName: String,
-      estimatorImport: String,
       estimatorTestName: String = "import the configured sklearn estimator"
   ): Unit =
     sklearnModel(
-      newDesc,
+      model.create(),
       operatorType,
-      modelName,
-      estimatorImport,
+      model.name,
+      model.importStatement,
       estimatorTestName,
       operatorInfoTestName =
         "advertise the model name, Sklearn group, and the training/testing port shape",
@@ -72,16 +70,14 @@ trait SklearnModelOpDescBehaviors extends AnyFlatSpecLike with Matchers {
 
   /** Registers the shared tests for a training-only descriptor. */
   protected def sklearnTrainer[T <: SklearnTrainingOpDesc: ClassTag](
-      newDesc: => T,
-      operatorType: String,
-      modelName: String,
-      estimatorImport: String
+      model: SklearnModelCases.Model[T],
+      operatorType: String
   ): Unit =
     sklearnModel(
-      newDesc,
+      model.create(),
       operatorType,
-      modelName,
-      estimatorImport,
+      model.name,
+      model.importStatement,
       estimatorTestName = "import the configured sklearn estimator",
       operatorInfoTestName =
         "advertise the model name, Sklearn Training group, and the single training port",

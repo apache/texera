@@ -19,20 +19,13 @@
 
 package org.apache.texera.amber.operator.visualization.dumbbellPlot
 
-import org.apache.texera.amber.core.tuple.{AttributeType, Schema}
 import org.apache.texera.amber.operator.LogicalOp
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
+import org.apache.texera.amber.operator.GeneratedCodeAssertionChecks
 
-import java.nio.charset.StandardCharsets
-import java.util.Base64
-
-class DumbbellPlotOpDescSpec extends AnyFlatSpec with Matchers {
-
-  private def b64(s: String): String =
-    Base64.getEncoder.encodeToString(s.getBytes(StandardCharsets.UTF_8))
+class DumbbellPlotOpDescSpec extends AnyFlatSpec with GeneratedCodeAssertionChecks {
 
   "DumbbellPlotOpDesc.operatorInfo" should
     "advertise the name and Basic visualization group" in {
@@ -56,18 +49,11 @@ class DumbbellPlotOpDescSpec extends AnyFlatSpec with Matchers {
   "DumbbellPlotOpDesc.getOutputSchemas" should
     "produce a single html-content STRING column keyed by the declared output port" in {
     val op = new DumbbellPlotOpDesc
-    op.getOutputSchemas(Map.empty) shouldBe Map(
-      op.operatorInfo.outputPorts.head.id -> Schema().add("html-content", AttributeType.STRING)
-    )
+    assertHtmlOutputSchema(op)
   }
 
   "DumbbellPlotOpDesc.generatePythonCode" should "emit a Plotly Scatter (dumbbell) figure" in {
     val d = new DumbbellPlotOpDesc
-    d.categoryColumnName = "entity"
-    d.measurementColumnName = "metric"
-    d.comparedColumnName = "phase"
-    d.dumbbellStartValue = "before"
-    d.dumbbellEndValue = "after"
     val code = d.generatePythonCode()
     code should include("class ProcessTableOperator(UDFTableOperator)")
     code should include("go.Scatter(")
@@ -78,8 +64,6 @@ class DumbbellPlotOpDescSpec extends AnyFlatSpec with Matchers {
     d.categoryColumnName = "entity"
     d.measurementColumnName = "metric"
     d.comparedColumnName = "phase"
-    d.dumbbellStartValue = "before"
-    d.dumbbellEndValue = "after"
     val code = d.generatePythonCode()
 
     // Without this, an empty cell in the compared column reaches `sorted` as None
@@ -113,11 +97,8 @@ class DumbbellPlotOpDescSpec extends AnyFlatSpec with Matchers {
     dot2.dotValue = "q2"
     d.dots = java.util.Arrays.asList(dot1, dot2)
     val withDots = d.addPlotlyDots().plain
-    // both configured dots must be emitted: the rendered list has two comma-separated
-    // (base64-encoded) entries, e.g. dotColumnNames = [<enc-q1>,<enc-q2>]
     val dotsLine = withDots.linesIterator.find(_.contains("dotColumnNames = [")).getOrElse("")
-    dotsLine should not include "dotColumnNames = []"
-    dotsLine.split(",") should have length 2
+    dotsLine.trim shouldBe "dotColumnNames = [q1,q2]"
 
     (new DumbbellPlotOpDesc).addPlotlyDots().plain should include("dotColumnNames = []")
   }

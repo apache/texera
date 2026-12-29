@@ -36,13 +36,18 @@ spec:
     metadata:
       labels:
         app: {{ .Release.Name }}-mounter
+      {{- $annotations := include "texera.annotations" (dict "root" $ "annotations" .Values.mounter.podAnnotations) }}
+      {{- if $annotations }}
+      annotations:
+        {{- $annotations | nindent 8 }}
+      {{- end }}
     spec:
       serviceAccountName: {{ .Values.mounter.serviceAccountName }}
       tolerations:
         - operator: "Exists"
       containers:
         - name: mounter
-          image: {{ .Values.texera.imageRegistry }}/{{ .Values.mounter.imageName }}:{{ .Values.texera.imageTag }}
+          image: {{ include "texera.image" (dict "root" $ "name" .Values.mounter.imageName) }}
           imagePullPolicy: {{ .Values.mounter.imagePullPolicy }}
           securityContext:
             privileged: true

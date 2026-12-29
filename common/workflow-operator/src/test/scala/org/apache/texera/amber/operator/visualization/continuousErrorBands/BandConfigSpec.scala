@@ -22,26 +22,16 @@ package org.apache.texera.amber.operator.visualization.continuousErrorBands
 import com.fasterxml.jackson.annotation.JsonProperty
 import javax.validation.constraints.NotNull
 import org.apache.texera.amber.operator.metadata.annotations.AutofillAttributeName
-import org.apache.texera.amber.operator.visualization.lineChart.LineConfig
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.scalatest.flatspec.AnyFlatSpec
 
 class BandConfigSpec extends AnyFlatSpec {
 
   // ---------------------------------------------------------------------------
-  // Inheritance
-  // ---------------------------------------------------------------------------
-
-  "BandConfig" should "extend LineConfig (compile-time enforced)" in {
-    val lc: LineConfig = new BandConfig
-    assert(lc != null)
-  }
-
-  // ---------------------------------------------------------------------------
   // Defaults
   // ---------------------------------------------------------------------------
 
-  it should "default yUpper, yLower, and fillColor to the empty string" in {
+  "BandConfig" should "default yUpper, yLower, and fillColor to the empty string" in {
     val c = new BandConfig
     assert(c.yUpper == "")
     assert(c.yLower == "")

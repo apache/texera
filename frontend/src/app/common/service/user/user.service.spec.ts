@@ -25,7 +25,7 @@ import { AuthService } from "./auth.service";
 import { StubAuthService } from "./stub-auth.service";
 import { MOCK_USER } from "./stub-user.service";
 import { skip } from "rxjs/operators";
-import { firstValueFrom, of, Subject, throwError } from "rxjs";
+import { firstValueFrom, Observable, of, Subject, throwError } from "rxjs";
 import { commonTestProviders } from "../../testing/test-utils";
 import { HttpClientTestingModule } from "@angular/common/http/testing";
 import { GuiConfigService } from "../gui-config.service";
@@ -36,7 +36,6 @@ describe("UserService", () => {
   let config: GuiConfigService;
 
   beforeEach(() => {
-    AuthService.removeAccessToken();
     TestBed.configureTestingModule({
       imports: [HttpClientTestingModule],
       providers: [UserService, { provide: AuthService, useClass: StubAuthService }, ...commonTestProviders],
@@ -54,37 +53,25 @@ describe("UserService", () => {
     expect(service).toBeTruthy();
   });
 
-  it("should login after register user", () => {
+  function expectSessionAfter(request: () => Observable<unknown>, signedIn: boolean): void {
     expect((service as any).currentUser).toBeFalsy();
     service
       .userChanged()
       .pipe(skip(1))
-      .subscribe(user => expect(user).toBeTruthy());
-    service.register("test", "test@example.com", "password").subscribe(() => {
-      expect((service as any).currentUser).toBeTruthy();
-    });
+      .subscribe(user => expect(Boolean(user)).toBe(signedIn));
+    request().subscribe(() => expect(Boolean((service as any).currentUser)).toBe(signedIn));
+  }
+
+  it("should login after register user", () => {
+    expectSessionAfter(() => service.register("test", "test@example.com", "password"), true);
   });
 
   it("should login after login user", () => {
-    expect((service as any).currentUser).toBeFalsy();
-    service
-      .userChanged()
-      .pipe(skip(1))
-      .subscribe(user => expect(user).toBeTruthy());
-    service.login("test", "password").subscribe(() => {
-      expect((service as any).currentUser).toBeTruthy();
-    });
+    expectSessionAfter(() => service.login("test", "password"), true);
   });
 
   it("should not login after register failed", () => {
-    expect((service as any).currentUser).toBeFalsy();
-    service
-      .userChanged()
-      .pipe(skip(1))
-      .subscribe(user => expect(user).toBeFalsy());
-    service.register("existing_user", "existing_user@example.com", "password").subscribe(() => {
-      expect((service as any).currentUser).toBeFalsy();
-    });
+    expectSessionAfter(() => service.register("existing_user", "existing_user@example.com", "password"), false);
   });
 
   // Where verification is on the first call creates nothing, so nobody may be signed in off the
@@ -135,14 +122,7 @@ describe("UserService", () => {
   });
 
   it("should not login after login failed", () => {
-    expect((service as any).currentUser).toBeFalsy();
-    service
-      .userChanged()
-      .pipe(skip(1))
-      .subscribe(user => expect(user).toBeFalsy());
-    service.login("test", "wrong_password").subscribe(() => {
-      expect((service as any).currentUser).toBeFalsy();
-    });
+    expectSessionAfter(() => service.login("test", "wrong_password"), false);
   });
 
   it("should log out when called log out function", fakeAsync(() => {
@@ -165,7 +145,7 @@ describe("UserService", () => {
   // ─── post-login config fetch coordination ─────────────────────────────────
 
   it("loads the authenticated config when a fresh login succeeds", async () => {
-    // /config/gui and /config/user-system are @RolesAllowed; their values must
+    // /config/gui and /config/amber are @RolesAllowed; their values must
     // be in memory before any post-login component reads config.env, otherwise
     // the dashboard renders against undefined flags.
     const spy = vi.spyOn(config, "loadPostLogin");
@@ -188,7 +168,7 @@ describe("UserService", () => {
     // Subscribers to userChanged (header, sidebar, routing guards) drive the
     // initial dashboard render. If userChanged fires before loadPostLogin
     // resolves, those subscribers see env without the authenticated fields and
-    // mis-render (e.g. copilot button missing, inviteOnly check skipped).
+    // mis-render (e.g. copilot button missing).
     const gate = new Subject<unknown>();
     vi.spyOn(config, "loadPostLogin").mockReturnValue(gate.asObservable() as any);
 

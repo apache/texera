@@ -259,47 +259,39 @@ describe("UiUdfParametersSyncService", () => {
       throw sharedCodeError;
     });
 
-    try {
-      service.syncStructureFromCode(operatorId);
+    service.syncStructureFromCode(operatorId);
 
-      expect(parserServiceMock.parse).not.toHaveBeenCalled();
-      expect(consoleWarnSpy).toHaveBeenCalledWith(
-        "Unable to read UDF code from shared operator properties.",
-        sharedCodeError
-      );
-    } finally {
-      consoleWarnSpy.mockRestore();
-    }
+    expect(parserServiceMock.parse).not.toHaveBeenCalled();
+    expect(consoleWarnSpy).toHaveBeenCalledWith(
+      "Unable to read UDF code from shared operator properties.",
+      sharedCodeError
+    );
   });
 
   it("should debounce YText changes and clean up the observer", () => {
     vitest.useFakeTimers();
-    try {
-      const sharedCodeText = sharedText('self.UiParameter("count", AttributeType.INT)');
-      parserServiceMock.parse.mockReturnValue([parameter("count", "integer")]);
+    const sharedCodeText = sharedText('self.UiParameter("count", AttributeType.INT)');
+    parserServiceMock.parse.mockReturnValue([parameter("count", "integer")]);
 
-      const parametersChangedObserver = observeParameterChanges();
-      const cleanup = service.attachToYCode(operatorId, sharedCodeText);
+    const parametersChangedObserver = observeParameterChanges();
+    const cleanup = service.attachToYCode(operatorId, sharedCodeText);
 
-      expect(parserServiceMock.parse).toHaveBeenCalledOnce();
-      expect(parametersChangedObserver).toHaveBeenCalledOnce();
+    expect(parserServiceMock.parse).toHaveBeenCalledOnce();
+    expect(parametersChangedObserver).toHaveBeenCalledOnce();
 
-      sharedCodeText.insert(sharedCodeText.length, "\n# changed");
-      vitest.advanceTimersByTime(199);
-      expect(parserServiceMock.parse).toHaveBeenCalledOnce();
+    sharedCodeText.insert(sharedCodeText.length, "\n# changed");
+    vitest.advanceTimersByTime(199);
+    expect(parserServiceMock.parse).toHaveBeenCalledOnce();
 
-      vitest.advanceTimersByTime(1);
-      expect(parserServiceMock.parse).toHaveBeenCalledTimes(2);
-      expect(parametersChangedObserver).toHaveBeenCalledTimes(2);
+    vitest.advanceTimersByTime(1);
+    expect(parserServiceMock.parse).toHaveBeenCalledTimes(2);
+    expect(parametersChangedObserver).toHaveBeenCalledTimes(2);
 
-      cleanup();
-      sharedCodeText.insert(sharedCodeText.length, "\n# after cleanup");
-      vitest.advanceTimersByTime(200);
-      expect(parserServiceMock.parse).toHaveBeenCalledTimes(2);
-      expect(parametersChangedObserver).toHaveBeenCalledTimes(2);
-    } finally {
-      vitest.useRealTimers();
-    }
+    cleanup();
+    sharedCodeText.insert(sharedCodeText.length, "\n# after cleanup");
+    vitest.advanceTimersByTime(200);
+    expect(parserServiceMock.parse).toHaveBeenCalledTimes(2);
+    expect(parametersChangedObserver).toHaveBeenCalledTimes(2);
   });
 
   it("should insert the computed parameter edit into shared code and re-sync the structure", () => {
@@ -324,17 +316,13 @@ describe("UiUdfParametersSyncService", () => {
   });
 
   it("should throw without editing when shared code is unavailable", () => {
-    const consoleWarnSpy = vitest.spyOn(console, "warn").mockImplementation(() => undefined);
+    vitest.spyOn(console, "warn").mockImplementation(() => undefined);
     graphMock.getSharedOperatorType.mockImplementation(() => {
       throw new Error("missing shared operator");
     });
 
-    try {
-      expect(() => service.addParameter(operatorId, "count", "integer")).toThrow(UiUdfParametersEditError);
-      expect(parserServiceMock.computeParameterInsertion).not.toHaveBeenCalled();
-    } finally {
-      consoleWarnSpy.mockRestore();
-    }
+    expect(() => service.addParameter(operatorId, "count", "integer")).toThrow(UiUdfParametersEditError);
+    expect(parserServiceMock.computeParameterInsertion).not.toHaveBeenCalled();
   });
 
   function observeParameterChanges(): Mock {

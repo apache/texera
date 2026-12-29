@@ -50,7 +50,6 @@ export class CoeditorPresenceService {
   private coeditorOperatorHighlights = new Map<string, readonly string[]>();
   private coeditorOperatorPropertyChanged = new Map<string, string | undefined>();
   private coeditorEditingCode = new Map<string, boolean>();
-  private coeditorStates = new Map<string, CoeditorState>();
   private currentlyEditingTimers = new Map<string, ReturnType<typeof setInterval>>();
 
   constructor(private workflowActionService: WorkflowActionService) {
@@ -154,7 +153,6 @@ export class CoeditorPresenceService {
     const coeditor = coeditorState.user;
     if (!this.hasCoeditor(coeditor.clientId) && coeditor.clientId) {
       this.coeditors.push(coeditor);
-      this.coeditorStates.set(coeditor.clientId, coeditorState);
       this.updateCoeditorState(coeditor.clientId, coeditorState);
     }
   }
@@ -178,7 +176,6 @@ export class CoeditorPresenceService {
         this.coeditors.splice(i);
       }
     }
-    this.coeditorStates.delete(clientId);
     if (this.shadowingModeEnabled && this.shadowingCoeditor?.clientId === clientId) {
       this.stopShadowing();
     }
@@ -209,32 +206,12 @@ export class CoeditorPresenceService {
       JointUIService.getJointUserPointerName(coeditorState.user)
     );
     const userColor = coeditorState.user.color;
-    if (existingPointer) {
-      if (coeditorState.isActive) {
-        if (coeditorState.userCursor !== existingPointer.position()) {
-          existingPointer.remove();
-          if (userColor) {
-            const newPoint = JointUIService.getJointUserPointerCell(
-              coeditorState.user,
-              coeditorState.userCursor,
-              userColor
-            );
-            this.jointGraph.addCell(newPoint);
-            this.jointGraphWrapper.getMainJointPaper().findViewByModel(newPoint.id).setInteractivity(false);
-          }
-        }
-      } else existingPointer.remove();
-    } else {
-      if (coeditorState.isActive && userColor) {
-        // create new user point (directly updating the point would cause unknown errors)
-        const newPoint = JointUIService.getJointUserPointerCell(
-          coeditorState.user,
-          coeditorState.userCursor,
-          userColor
-        );
-        this.jointGraph.addCell(newPoint);
-        this.jointGraphWrapper.getMainJointPaper().findViewByModel(newPoint.id).setInteractivity(false);
-      }
+    // Replaced rather than moved: directly updating the point would cause unknown errors.
+    existingPointer?.remove();
+    if (coeditorState.isActive && userColor) {
+      const newPoint = JointUIService.getJointUserPointerCell(coeditorState.user, coeditorState.userCursor, userColor);
+      this.jointGraph.addCell(newPoint);
+      this.jointGraphWrapper.getMainJointPaper().findViewByModel(newPoint.id).setInteractivity(false);
     }
   }
 
@@ -275,7 +252,7 @@ export class CoeditorPresenceService {
         previousIntervalId &&
         this.workflowActionService.getTexeraGraph().hasOperator(previousEditing)
       ) {
-        this.jointGraphWrapper.removeCurrentEditing(coeditorState.user, previousEditing, previousIntervalId);
+        this.jointGraphWrapper.removeCurrentEditing(previousEditing, previousIntervalId);
         this.coeditorCurrentlyEditing.delete(clientId);
         this.currentlyEditingTimers.delete(clientId);
         if (this.shadowingModeEnabled && this.shadowingCoeditor?.clientId === coeditorState.user.clientId) {
@@ -304,7 +281,7 @@ export class CoeditorPresenceService {
         this.jointGraphWrapper.setPropertyChanged(coeditorState.user, currentChanged);
         setTimeout(() => {
           this.coeditorOperatorPropertyChanged.delete(clientId);
-          this.jointGraphWrapper.removePropertyChanged(coeditorState.user, currentChanged);
+          this.jointGraphWrapper.removePropertyChanged(currentChanged);
         }, 2000);
       }
     }

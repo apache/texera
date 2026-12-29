@@ -33,7 +33,6 @@ import { ValueRuleSet } from "../../workspace/types/custom-json-schema.interface
 import { Component } from "@angular/core";
 import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { By } from "@angular/platform-browser";
-import { NoopAnimationsModule } from "@angular/platform-browser/animations";
 import { AbstractControl, FormGroup, ReactiveFormsModule } from "@angular/forms";
 import { FormlyNgZorroAntdModule } from "@ngx-formly/ng-zorro-antd";
 import { TEXERA_FORMLY_CONFIG } from "./formly-config";
@@ -79,14 +78,10 @@ describe("createShouldHideFieldFunc", () => {
   const fieldWithModel = (model: any): FormlyFieldConfig => ({ parent: { model } }) as FormlyFieldConfig;
 
   it("returns false when the parent model is missing", () => {
-    const debugSpy = vi.spyOn(console, "debug").mockImplementation(() => {});
-    try {
-      const hide = createShouldHideFieldFunc("target", "equals", "x", false);
-      expect(hide(undefined)).toBe(false);
-      expect(hide({} as FormlyFieldConfig)).toBe(false);
-    } finally {
-      debugSpy.mockRestore();
-    }
+    vi.spyOn(console, "debug").mockImplementation(() => {});
+    const hide = createShouldHideFieldFunc("target", "equals", "x", false);
+    expect(hide(undefined)).toBe(false);
+    expect(hide({} as FormlyFieldConfig)).toBe(false);
   });
 
   it("returns hideOnNull when the target value is null/undefined", () => {
@@ -167,10 +162,6 @@ describe("setChildTypeDependency", () => {
 describe("createOutputFormChangeEventStream", () => {
   beforeEach(() => {
     vi.useFakeTimers();
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
   });
 
   it("debounces bursts, emitting only the latest value once the debounce window elapses", () => {
@@ -429,7 +420,7 @@ describe("valueRules", () => {
       setValueRules(valueField, rules);
 
       await TestBed.configureTestingModule({
-        imports: [RowHost, NoopAnimationsModule, FormlyModule.forRoot(TEXERA_FORMLY_CONFIG), FormlyNgZorroAntdModule],
+        imports: [RowHost, FormlyModule.forRoot(TEXERA_FORMLY_CONFIG), FormlyNgZorroAntdModule],
       }).compileComponents();
 
       fixture = TestBed.createComponent(RowHost);

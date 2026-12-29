@@ -27,64 +27,53 @@ import { WorkflowComputingUnitManagingService } from "../../../../common/service
 import { ComputingUnitActionsService } from "../../../../common/service/computing-unit/computing-unit-actions/computing-unit-actions.service";
 import {
   DashboardWorkflowComputingUnit,
-  WorkflowComputingUnit,
   WorkflowComputingUnitResourceLimit,
 } from "../../../../common/type/workflow-computing-unit";
 import { ComputingUnitState } from "../../../../common/type/computing-unit-connection.interface";
 import { commonTestImports, commonTestProviders } from "../../../../common/testing/test-utils";
 import { UserService } from "../../../../common/service/user/user.service";
 import { StubUserService } from "../../../../common/service/user/stub-user.service";
+import {
+  ComputingUnitFixtureOverrides,
+  NAN_COMPUTING_UNIT_RESOURCE,
+  makeDashboardComputingUnit,
+  makeLocalComputingUnit,
+} from "../../../../common/testing/computing-unit-test-fixtures";
 
-function makeUnit(over: Partial<DashboardWorkflowComputingUnit> = {}): DashboardWorkflowComputingUnit {
-  return {
+function makeUnit(over: ComputingUnitFixtureOverrides = {}): DashboardWorkflowComputingUnit {
+  return makeDashboardComputingUnit({
+    ownerName: "alice",
+    ...over,
     computingUnit: {
-      cuid: 1,
-      uid: 100,
       name: "cu",
       creationTime: 1_700_000_000_000,
-      terminateTime: undefined,
       type: "kubernetes",
-      uri: "uri",
+      ...(over.computingUnit ?? {}),
       resource: {
         cpuLimit: "2",
         memoryLimit: "4Gi",
-        gpuLimit: "0",
         jvmMemorySize: "2G",
         shmSize: "64Mi",
-        nodeAddresses: [],
+        ...(over.computingUnit?.resource ?? {}),
       },
     },
-    status: "Running",
-    metrics: { cpuUsage: "NaN", memoryUsage: "NaN" },
-    isOwner: false,
-    accessPrivilege: "WRITE",
-    ownerAvatar: "",
-    ownerName: "alice",
-    ...over,
-  };
+  });
 }
 
 // Overrides fields of the nested `computingUnit`, so a test need not respread it.
-function withCu(over: Partial<WorkflowComputingUnit>): Partial<DashboardWorkflowComputingUnit> {
-  return { computingUnit: { ...makeUnit().computingUnit, ...over } };
+function withCu(over: ComputingUnitFixtureOverrides["computingUnit"]): ComputingUnitFixtureOverrides {
+  return { computingUnit: over };
 }
 
-// The all-placeholder resource a local unit carries.
-const NAN_RESOURCE: WorkflowComputingUnitResourceLimit = {
-  cpuLimit: "NaN",
-  memoryLimit: "NaN",
-  gpuLimit: "NaN",
-  jvmMemorySize: "NaN",
-  shmSize: "NaN",
-  nodeAddresses: [],
-};
-
-function withResource(over: Partial<WorkflowComputingUnitResourceLimit>): Partial<DashboardWorkflowComputingUnit> {
-  return withCu({ resource: { ...makeUnit().computingUnit.resource, ...over } });
+function withResource(over: Partial<WorkflowComputingUnitResourceLimit>): ComputingUnitFixtureOverrides {
+  return withCu({ resource: over });
 }
 
 function localUnit(cuid = 1): DashboardWorkflowComputingUnit {
-  return makeUnit(withCu({ cuid, type: "local", resource: NAN_RESOURCE }));
+  return makeLocalComputingUnit(cuid, {
+    ownerName: "alice",
+    computingUnit: { name: "cu", creationTime: 1_700_000_000_000 },
+  });
 }
 
 describe("AdminComputingUnitComponent", () => {
@@ -105,11 +94,6 @@ describe("AdminComputingUnitComponent", () => {
     vi.spyOn(service, "listAllComputingUnits").mockReturnValue(of([]));
     // Never answers, so the capacity panel stays hidden and adds no alert here.
     vi.spyOn(service, "getClusterCapacity").mockReturnValue(NEVER);
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-    fixture.destroy();
   });
 
   // `nz-table` adds a hidden measure row, so match on the owner cell every data row has.
@@ -160,7 +144,6 @@ describe("AdminComputingUnitComponent", () => {
       vi.useFakeTimers();
       vi.spyOn(TestBed.inject(NzMessageService), "error").mockReturnValue({} as any);
     });
-    afterEach(() => vi.useRealTimers());
 
     const failWith = (message: string) => throwError(() => new HttpErrorResponse({ error: { message }, status: 500 }));
     const shownError = () => TestBed.inject(NzMessageService).error;
@@ -473,7 +456,7 @@ describe("AdminComputingUnitComponent", () => {
     });
 
     it("falls back to a dash when a non-local unit reports no usable spec", () => {
-      const blank = makeUnit(withCu({ resource: { ...NAN_RESOURCE, memoryLimit: "" } }));
+      const blank = makeUnit(withCu({ resource: { ...NAN_COMPUTING_UNIT_RESOURCE, memoryLimit: "" } }));
       expect(component.resourceSummary(blank)).toBe("—");
     });
 

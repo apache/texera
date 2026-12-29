@@ -84,23 +84,18 @@ class TestNetworkReceiver:
 
     class MockFlightMetadataReader:
         """
-        MockFlightMetadataReader is a mocked FlightMetadataReader class to ultimately
-        mock a credit value to be returned from Scala server to Python client
+        MockFlightMetadataReader is a mocked FlightMetadataReader class whose read()
+        returns at once, so that ProxyClient.send_data does not wait for an ack
         """
 
-        class MockBuffer:
-            def to_pybytes(self):
-                dummy_credit = 31
-                return dummy_credit.to_bytes(8, "little")
-
         def read(self):
-            return self.MockBuffer()
+            return None
 
     @pytest.fixture
     def network_sender_thread(self, input_queue):
         network_sender = NetworkSender(input_queue, host="localhost", port=5555)
 
-        # mocking do_put, read, to_pybytes to return fake credit values
+        # mocking do_put, read to skip waiting for an ack
         def mock_do_put(
             self,
             FlightDescriptor_descriptor,

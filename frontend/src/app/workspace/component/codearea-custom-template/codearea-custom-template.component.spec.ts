@@ -58,10 +58,9 @@ describe("CodeareaCustomTemplateComponent", () => {
 
   /**
    * The component's whole job is to keep one shared, per-operator "is the editor open" flag in
-   * sync across three inputs: this component's own open/close, the same operator's editor opened
-   * by a co-editor, and the component being torn down while the editor is still up. The flag lives
-   * in CodeEditorService keyed by operator id, so a mix-up there silently reopens (or fails to
-   * reopen) the wrong operator's editor.
+   * sync across two inputs: this component's own open/close, and the same operator's editor opened
+   * by a co-editor. The flag lives in CodeEditorService keyed by operator id, so a mix-up there
+   * silently reopens (or fails to reopen) the wrong operator's editor.
    *
    * `openEditor` is driven directly rather than through the template button: it calls
    * `codeEditorService.vc.createComponent`, and `vc` is a ViewContainerRef the real workspace
@@ -255,13 +254,13 @@ describe("CodeareaCustomTemplateComponent", () => {
       expect(remoteComponent.isEditorOpen).toBe(false);
     });
 
-    it("persists the open flag on destroy so a reopened panel restores it", () => {
+    it("keeps the open flag when the panel is destroyed, so a reopened panel restores it", () => {
       component.openEditor();
 
-      component.ngOnDestroy();
+      fixture.destroy();
 
-      // ngOnDestroy writes the CURRENT flag rather than a hardcoded false, so a component torn
-      // down with its editor still up comes back open.
+      // Tearing the panel down leaves the flag alone, so one torn down with its editor still up
+      // comes back open.
       expect(publishedEditorState(highlightedOperatorId())).toBe(true);
     });
 

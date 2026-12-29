@@ -21,14 +21,15 @@ package org.apache.texera.service.util
 
 import io.lakefs.clients.sdk.ApiException
 import jakarta.ws.rs._
+import org.apache.texera.amber.core.storage.util.VersionedFileStorageException
 import org.apache.texera.service.util.LakeFSExceptionHandler.withLakeFSErrorHandling
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 class LakeFSExceptionHandlerSpec extends AnyFlatSpec with Matchers {
 
-  private def lakeFSError(code: Int): ApiException =
-    new ApiException(code, s"lakefs returned $code")
+  private def lakeFSError(code: Int): VersionedFileStorageException =
+    new VersionedFileStorageException(code, s"lakefs returned $code")
 
   // typed as Unit (not Nothing) so the no-context overload resolves unambiguously
   private def failingCall(code: Int): Unit = throw lakeFSError(code)
@@ -102,11 +103,12 @@ class LakeFSExceptionHandlerSpec extends AnyFlatSpec with Matchers {
   }
 
   it should "still map the status code when LakeFS provides a response body" in {
-    val withBody = new ApiException(
+    val lakeFSFailure = new ApiException(
       404,
       java.util.Collections.emptyMap[String, java.util.List[String]](),
       """{"message":"object not found"}"""
     )
+    val withBody = new VersionedFileStorageException(404, lakeFSFailure.getMessage, lakeFSFailure)
     val thrown = intercept[NotFoundException] {
       withLakeFSErrorHandling("reading file 'a.csv'")(throw withBody)
     }

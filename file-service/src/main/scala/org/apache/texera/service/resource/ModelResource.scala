@@ -25,9 +25,12 @@ import jakarta.annotation.security.{PermitAll, RolesAllowed}
 import jakarta.ws.rs._
 import jakarta.ws.rs.core._
 import org.apache.texera.amber.core.storage.ResourceType
-import org.apache.texera.amber.core.storage.util.LakeFSStorageClient
+import org.apache.texera.amber.core.storage.util.{
+  Diff,
+  VersionedFileStorageClient,
+  VersionedFileStorageException
+}
 import org.apache.texera.auth.SessionUser
-import org.apache.texera.common.config.StorageConfig
 import org.apache.texera.dao.SqlServer
 import org.apache.texera.dao.SqlServer.withTransaction
 import org.apache.texera.dao.jooq.generated.enums.PrivilegeEnum
@@ -36,13 +39,12 @@ import org.apache.texera.dao.jooq.generated.tables.ModelVersion.MODEL_VERSION
 import org.apache.texera.dao.jooq.generated.tables.User.USER
 import org.apache.texera.dao.jooq.generated.tables.daos.{ModelDao, ModelUserAccessDao}
 import org.apache.texera.dao.jooq.generated.tables.pojos.{Model, ModelUserAccess, ModelVersion}
-import org.apache.texera.service.`type`.{Diff, ExistingUploadFilesRequest, LakeFSFileNode}
+import org.apache.texera.service.`type`.{ExistingUploadFilesRequest, LakeFSFileNode}
 import org.apache.texera.service.resource.ResourceTables.{Model => MODEL_RESOURCE}
 import org.apache.texera.service.resource.ModelAccessResource._
 import org.apache.texera.service.resource.ModelResource.{context, _}
 import org.apache.texera.service.util.CoverImageUtils
 import org.apache.texera.service.util.CoverImageUtils.CoverImageRequest
-import org.apache.texera.service.util.S3StorageClient
 import org.apache.texera.service.util.LakeFSExceptionHandler.withLakeFSErrorHandling
 import org.jooq.{DSLContext, EnumType}
 
@@ -185,9 +187,11 @@ object ModelResource {
 
 @Produces(Array(MediaType.APPLICATION_JSON))
 @Path("/model")
-class ModelResource extends LazyLogging {
+class ModelResource extends LazyLogging with ResourceUploadSupport {
   private val ERR_USER_HAS_NO_ACCESS_TO_MODEL_MESSAGE = "User has no access to this model"
   private val ERR_MODEL_VERSION_NOT_FOUND_MESSAGE = "The version of the model not found"
+
+  override protected def resourceStorage = ResourceStorage.Model
 
   /**
     * Helper function to get the model from DB with additional information including
@@ -208,11 +212,13 @@ class ModelResource extends LazyLogging {
 
     DashboardModel(
       targetModel,
-      getOwner(ctx, mid).getEmail,
+      getOwnerEmail(ctx, mid),
       userAccessPrivilege,
       isOwner,
       withLakeFSErrorHandling(s"retrieving the size of model '${targetModel.getName}'") {
-        LakeFSStorageClient.retrieveRepositorySize(targetModel.getRepositoryName)
+        VersionedFileStorageClient
+          .getInstance()
+          .retrieveRepositorySize(targetModel.getRepositoryName)
       }
     )
   }
@@ -261,15 +267,15 @@ class ModelResource extends LazyLogging {
           .fetchOne()
       }
 
-      // Initialize the repository in LakeFS
+      // Initialize the repository in the versioned file storage
       val repositoryName = s"model-${createdModel.getMid}"
       try {
         withLakeFSErrorHandling(s"creating the repository of model '${model.getName}'") {
-          LakeFSStorageClient.initRepo(repositoryName)
+          VersionedFileStorageClient.getInstance().initRepo(repositoryName)
         }
       } catch {
         case e: Exception =>
-          // roll back the model record so a failed LakeFS init leaves no orphan row
+          // roll back the model record so a failed repository init leaves no orphan row
           ctx
             .deleteFrom(MODEL)
             .where(MODEL.MID.eq(createdModel.getMid))
@@ -283,24 +289,26 @@ class ModelResource extends LazyLogging {
           }
       }
 
-      // update repository name of the created model
-      createdModel.setRepositoryName(repositoryName)
-      createdModel.update()
+      VersionedFileStorageClient.getInstance().withRepoRollback(repositoryName) {
+        // update repository name of the created model
+        createdModel.setRepositoryName(repositoryName)
+        createdModel.update()
 
-      // Insert the requester as the WRITE access user for this model
-      val modelUserAccess = new ModelUserAccess()
-      modelUserAccess.setMid(createdModel.getMid)
-      modelUserAccess.setUid(uid)
-      modelUserAccess.setPrivilege(PrivilegeEnum.WRITE)
-      modelUserAccessDao.insert(modelUserAccess)
+        // Insert the requester as the WRITE access user for this model
+        val modelUserAccess = new ModelUserAccess()
+        modelUserAccess.setMid(createdModel.getMid)
+        modelUserAccess.setUid(uid)
+        modelUserAccess.setPrivilege(PrivilegeEnum.WRITE)
+        modelUserAccessDao.insert(modelUserAccess)
 
-      DashboardModel(
-        createdModel.into(classOf[Model]),
-        user.getEmail,
-        PrivilegeEnum.WRITE,
-        isOwner = true,
-        0
-      )
+        DashboardModel(
+          createdModel.into(classOf[Model]),
+          user.getEmail,
+          PrivilegeEnum.WRITE,
+          isOwner = true,
+          0
+        )
+      }
     }
   }
 
@@ -317,13 +325,7 @@ class ModelResource extends LazyLogging {
         throw new ForbiddenException(ERR_USER_HAS_NO_ACCESS_TO_MODEL_MESSAGE)
       }
       withLakeFSErrorHandling(s"deleting the repository of model '${model.getName}'") {
-        LakeFSStorageClient.deleteRepo(model.getRepositoryName)
-      }
-      // delete the directory on S3
-      if (
-        S3StorageClient.directoryExists(StorageConfig.lakefsBucketName, model.getRepositoryName)
-      ) {
-        S3StorageClient.deleteDirectory(StorageConfig.lakefsBucketName, model.getRepositoryName)
+        VersionedFileStorageClient.getInstance().deleteRepo(model.getRepositoryName)
       }
 
       // delete the model from the DB
@@ -486,11 +488,18 @@ class ModelResource extends LazyLogging {
     }
   }
 
+  /**
+    * Models the caller was granted, and with `includePublic` also every public model.
+    *
+    * Your Work lists granted models only; a picker choosing a model to read, such as a UDF's
+    * `Resource.MODEL` parameter, passes `includePublic=true`, as `/dataset/list` does always.
+    */
   @GET
   @RolesAllowed(Array("REGULAR", "ADMIN"))
   @Path("/list")
   def listModels(
-      @Auth user: SessionUser
+      @Auth user: SessionUser,
+      @QueryParam("includePublic") @DefaultValue("false") includePublic: Boolean = false
   ): List[DashboardModel] = {
     val uid = user.getUid
     withTransaction(context)(ctx => {
@@ -500,7 +509,7 @@ class ModelResource extends LazyLogging {
         uid,
         classOf[Model],
         (model: Model) => model.getMid,
-        includePublic = false
+        includePublic = includePublic
       )(
         fromGrant = (model, ownerEmail, privilege, isOwner) =>
           Some(
@@ -646,37 +655,19 @@ class ModelResource extends LazyLogging {
   // Presigned downloads
   // ===========================================================================
 
-  /**
-    * Resolves a presign request against the model tables and wraps the signed URL.
-    * The resolution itself is shared with datasets; only the descriptor differs.
-    */
-  /** Size of a model's LakeFS repository, or 0 if LakeFS cannot answer. */
+  /** Size of a model's repository, or 0 if the storage cannot answer. */
   private def repositorySizeOrZero(model: Model): Long = {
     try {
-      LakeFSStorageClient.retrieveRepositorySize(model.getRepositoryName)
+      VersionedFileStorageClient.getInstance().retrieveRepositorySize(model.getRepositoryName)
     } catch {
-      case e: io.lakefs.clients.sdk.ApiException =>
+      case e: VersionedFileStorageException =>
         logger.error(
-          s"LakeFS ApiException for model repository '${model.getRepositoryName}': ${e.getMessage}",
+          s"Storage error for model repository '${model.getRepositoryName}': ${e.getMessage}",
           e
         )
         0L
     }
   }
-
-  private def generatePresignedResponse(
-      encodedUrl: String,
-      repositoryName: String,
-      commitHash: String,
-      uid: Integer
-  ): Response =
-    ResourceUploadService.presignedUrlResponse(
-      ResourceStorage.Model,
-      encodedUrl,
-      repositoryName,
-      commitHash,
-      uid
-    )
 
   @GET
   @RolesAllowed(Array("REGULAR", "ADMIN"))
@@ -745,9 +736,11 @@ class ModelResource extends LazyLogging {
       val modelName = model.getName
       val repositoryName = model.getRepositoryName
 
-      // Check if there are any changes in LakeFS before creating a new version
+      // Check if there are any staged changes before creating a new version
       val diffs = withLakeFSErrorHandling {
-        LakeFSStorageClient.retrieveUncommittedObjects(repoName = repositoryName)
+        VersionedFileStorageClient
+          .getInstance()
+          .retrieveUncommittedObjects(repoName = repositoryName)
       }
 
       if (diffs.isEmpty) {
@@ -780,28 +773,23 @@ class ModelResource extends LazyLogging {
         )
       }
 
-      // Create a commit in LakeFS
-      val commit = withLakeFSErrorHandling {
-        LakeFSStorageClient.createCommit(
-          repoName = repositoryName,
-          branch = "main",
-          commitMessage = s"Created model version: $newVersionName"
-        )
-      }
-
-      if (commit == null || commit.getId == null) {
-        throw new WebApplicationException(
-          "Failed to create commit in LakeFS. Version creation aborted.",
-          Response.Status.INTERNAL_SERVER_ERROR
-        )
-      }
+      // Commit the staged changes. `call =` names the overload that takes no operation label:
+      // the block is a String, which would otherwise be read as that label.
+      val versionHash = withLakeFSErrorHandling(call =
+        VersionedFileStorageClient
+          .getInstance()
+          .createCommit(
+            repoName = repositoryName,
+            commitMessage = s"Created model version: $newVersionName"
+          )
+      )
 
       // Create a new model version entry in the database
       val modelVersion = new ModelVersion()
       modelVersion.setMid(mid)
       modelVersion.setCreatorUid(uid)
       modelVersion.setName(newVersionName)
-      modelVersion.setVersionHash(commit.getId) // Store LakeFS version hash
+      modelVersion.setVersionHash(versionHash)
 
       val insertedVersion = ctx
         .insertInto(MODEL_VERSION)
@@ -812,7 +800,9 @@ class ModelResource extends LazyLogging {
 
       // Retrieve committed file structure
       val fileNodes = withLakeFSErrorHandling {
-        LakeFSStorageClient.retrieveObjectsOfVersion(repositoryName, commit.getId)
+        VersionedFileStorageClient
+          .getInstance()
+          .retrieveObjectsOfVersion(repositoryName, versionHash)
       }
 
       DashboardModelVersion(
@@ -820,7 +810,7 @@ class ModelResource extends LazyLogging {
         LakeFSFileNode
           .fromLakeFSRepositoryCommittedObjects(
             ResourceType.Model,
-            Map((getOwner(ctx, mid).getEmail, modelName, newVersionName) -> fileNodes)
+            Map((getOwnerEmail(ctx, mid), modelName, newVersionName) -> fileNodes)
           )
       )
     }
@@ -1024,7 +1014,7 @@ class ModelResource extends LazyLogging {
 
       val document = CoverImageUtils.openCoverOrBadRequest(
         ResourceType.Model,
-        getOwner(ctx, mid).getEmail,
+        getOwnerEmail(ctx, mid),
         model.getName,
         normalized
       )
@@ -1051,7 +1041,7 @@ class ModelResource extends LazyLogging {
       )
 
       val document = CoverImageUtils
-        .openCover(ResourceType.Model, getOwner(ctx, mid).getEmail, model.getName, coverImage)
+        .openCover(ResourceType.Model, getOwnerEmail(ctx, mid), model.getName, coverImage)
         .getOrElse(throw new NotFoundException("No cover image"))
 
       Response
@@ -1079,7 +1069,7 @@ class ModelResource extends LazyLogging {
         case None => Response.ok(Map("url" -> null)).build()
         case Some(coverImage) =>
           val url = CoverImageUtils
-            .openCover(ResourceType.Model, getOwner(ctx, mid).getEmail, model.getName, coverImage)
+            .openCover(ResourceType.Model, getOwnerEmail(ctx, mid), model.getName, coverImage)
             .map(CoverImageUtils.presignedUrl(_, coverImage))
           Response.ok(Map("url" -> url.orNull)).build()
       }
@@ -1140,7 +1130,7 @@ class ModelResource extends LazyLogging {
     ResourceUploadService
       .versionRootFileNodes(
         ResourceType.Model,
-        getOwner(ctx, mid).getEmail,
+        getOwnerEmail(ctx, mid),
         model.getName,
         modelVersion.getName,
         model.getRepositoryName,
@@ -1183,30 +1173,4 @@ class ModelResource extends LazyLogging {
     model
   }
 
-  private def listMultipartUploads(mid: Integer, requesterUid: Int): Response =
-    ResourceUploadService.listUploads(ResourceStorage.Model, mid, requesterUid)
-
-  private def initMultipartUpload(
-      mid: Integer,
-      encodedFilePath: String,
-      fileSizeBytes: Optional[java.lang.Long],
-      partSizeBytes: Optional[java.lang.Long],
-      restart: Optional[java.lang.Boolean],
-      uid: Integer
-  ): Response =
-    ResourceUploadService.initUpload(
-      ResourceStorage.Model,
-      mid,
-      encodedFilePath,
-      fileSizeBytes,
-      partSizeBytes,
-      restart,
-      uid
-    )
-
-  private def finishMultipartUpload(mid: Integer, encodedFilePath: String, uid: Int): Response =
-    ResourceUploadService.finishUpload(ResourceStorage.Model, mid, encodedFilePath, uid)
-
-  private def abortMultipartUpload(mid: Integer, encodedFilePath: String, uid: Int): Response =
-    ResourceUploadService.abortUpload(ResourceStorage.Model, mid, encodedFilePath, uid)
 }

@@ -19,6 +19,8 @@
 
 package org.apache.texera.amber.operator.visualization.waterfallChart
 
+import org.apache.texera.amber.operator.visualization.StandaloneChartCode._
+import org.apache.texera.amber.operator.visualization.PythonCodeFragment._
 import com.fasterxml.jackson.annotation.{JsonProperty, JsonPropertyDescription}
 import com.kjetland.jackson.jsonSchema.annotations.{JsonSchemaInject, JsonSchemaTitle}
 import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.PythonTemplateBuilderStringContext
@@ -28,7 +30,6 @@ import org.apache.texera.amber.operator.visualization.PythonVisualizationOpDesc
 import org.apache.texera.amber.operator.metadata.annotations.AutofillAttributeName
 import org.apache.texera.amber.operator.metadata.{OperatorGroupConstants, OperatorInfo}
 import org.apache.texera.amber.pybuilder.PythonTemplateBuilder
-import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.pyStringLiteral
 
 import javax.validation.constraints.NotNull
 
@@ -67,6 +68,10 @@ class WaterfallChartOpDesc extends PythonVisualizationOpDesc with PlotlyStandalo
   def createPlotlyFigure(): PythonTemplateBuilder = {
     assert(xColumn.nonEmpty, "X Axis Values cannot be empty")
     assert(yColumn.nonEmpty, "Y Axis Values cannot be empty")
+    figureCode
+  }
+
+  private def figureCode: PythonTemplateBuilder =
     pyb"""
        |        x_values = list(table[$xColumn])
        |        y_values = list(table[$yColumn])
@@ -87,7 +92,6 @@ class WaterfallChartOpDesc extends PythonVisualizationOpDesc with PlotlyStandalo
        |
        |        fig.update_layout(showlegend=True, waterfallgap=0.3, xaxis_type="category")
        |"""
-  }
 
   override def generatePythonCode(): String = {
     val finalCode =
@@ -100,52 +104,25 @@ class WaterfallChartOpDesc extends PythonVisualizationOpDesc with PlotlyStandalo
          |class ProcessTableOperator(UDFTableOperator):
          |
          |    # Generate custom error message as html string
-         |    def render_error(self, error_msg) -> str:
-         |        return '''<h1>Waterfall chart is not available.</h1>
-         |                  <p>Reason is: {} </p>
-         |               '''.format(error_msg)
+         |${runtimeError("Waterfall chart is not available.", typed = true)}
          |
          |    @overrides
          |    def process_table(self, table: Table, port: int) -> Iterator[Optional[TableLike]]:
-         |        if table.empty:
-         |            yield {'html-content': self.render_error("input table is empty.")}
-         |            return
+         |${emptyTableGuard("input table is empty.", bodyIndent = 4)}
          |        ${createPlotlyFigure()}
-         |        html = plotly.io.to_html(fig, include_plotlyjs='cdn', auto_play=False)
-         |        yield {'html-content': html}
+         |${plotlyHtmlYield()}
          |"""
     finalCode.encode
   }
 
-  override def generateStandaloneCode(): String = {
-    s"""def render_error(error_msg) -> str:
-       |    return '''<h1>Waterfall chart is not available.</h1>
-       |                  <p>Reason is: {} </p>
-       |               '''.format(error_msg)
+  override def generateStandaloneCode(): String =
+    s"""${standaloneError("Waterfall chart is not available.", typed = true)}
        |
        |if in1df.empty:
-       |    with open(outputHtml, "w", encoding="utf-8") as output:
-       |        output.write(render_error("input table is empty."))
+       |${standaloneErrorPage("input table is empty.")}
        |else:
        |    table = in1df
-       |    x_values = list(table[${pyStringLiteral(xColumn)}])
-       |    y_values = list(table[${pyStringLiteral(yColumn)}])
-       |    total = sum(y_values)
-       |
-       |    fig = go.Figure(go.Waterfall(
-       |        name="Waterfall", orientation="v",
-       |        measure=["relative"] * len(y_values) + ["total"],
-       |        x=x_values + ["Total"],
-       |        y=y_values + [0],
-       |        textposition="outside",
-       |        text=[f"{v:+}" for v in y_values] + [f"{total}"],
-       |        connector={"line": {"color": "rgb(63, 63, 63)"}}
-       |    ))
-       |
-       |    fig.update_layout(showlegend=True, waterfallgap=0.3, xaxis_type="category")
-       |    fig.write_json(outputJson)
-       |    fig.write_html(outputHtml)
-       |    print("Waterfall chart saved to " + outputHtml)""".stripMargin
-  }
+       |${standaloneBody(figureCode, indent = 4)}
+       |${standaloneFigure("Waterfall chart", indent = 4)}""".stripMargin
 
 }

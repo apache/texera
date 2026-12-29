@@ -21,34 +21,15 @@ package org.apache.texera.service.util
 
 import org.apache.texera.amber.core.tuple.LargeBinary
 import org.apache.texera.common.tags.NonParallelTest
-import org.scalatest.{BeforeAndAfterAll, BeforeAndAfterEach}
 import org.scalatest.funsuite.AnyFunSuite
 
 import java.io.{ByteArrayInputStream, IOException}
 import scala.util.Random
 
 @NonParallelTest
-class LargeBinaryInputStreamSpec
-    extends AnyFunSuite
-    with S3StorageTestBase
-    with BeforeAndAfterAll
-    with BeforeAndAfterEach {
+class LargeBinaryInputStreamSpec extends AnyFunSuite with S3BucketTestBase {
 
-  private val testBucketName = "test-large-binary-input-stream"
-
-  override def beforeAll(): Unit = {
-    super.beforeAll()
-    S3StorageClient.createBucketIfNotExist(testBucketName)
-  }
-
-  override def afterAll(): Unit = {
-    try {
-      S3StorageClient.deleteDirectory(testBucketName, "")
-    } catch {
-      case _: Exception => // Ignore cleanup errors
-    }
-    super.afterAll()
-  }
+  protected val testBucketName = "test-large-binary-input-stream"
 
   // Helper methods
   private def createTestObject(key: String, data: Array[Byte]): LargeBinary = {
@@ -72,8 +53,8 @@ class LargeBinaryInputStreamSpec
   }
 
   private def assertThrowsIOExceptionWhenClosed(operation: LargeBinaryInputStream => Unit): Unit = {
-    val largeBinary = createTestObject(s"test/closed-${Random.nextInt()}.txt", "data")
-    val stream = new LargeBinaryInputStream(largeBinary)
+    val stream =
+      new LargeBinaryInputStream(createTestObject(s"test/closed-${Random.nextInt()}.txt", "data"))
     stream.close()
     val exception = intercept[IOException](operation(stream))
     assert(exception.getMessage.contains("Stream is closed"))
@@ -87,15 +68,9 @@ class LargeBinaryInputStreamSpec
     assert(exception.getMessage.contains("LargeBinary cannot be null"))
   }
 
-  test("constructor should accept valid LargeBinary") {
-    val largeBinary = createTestObject("test/valid.txt", "test data")
-    withStream(largeBinary) { _ => }
-  }
-
   // read() Tests
   test("read() should read single bytes correctly") {
-    val largeBinary = createTestObject("test/single-byte.txt", "Hello")
-    withStream(largeBinary) { stream =>
+    withStream(createTestObject("test/single-byte.txt", "Hello")) { stream =>
       assert(stream.read() == 'H'.toByte)
       assert(stream.read() == 'e'.toByte)
       assert(stream.read() == 'l'.toByte)
@@ -106,8 +81,7 @@ class LargeBinaryInputStreamSpec
   }
 
   test("read() should return -1 for empty object") {
-    val largeBinary = createTestObject("test/empty.txt", "")
-    withStream(largeBinary) { stream =>
+    withStream(createTestObject("test/empty.txt", "")) { stream =>
       assert(stream.read() == -1)
     }
   }
@@ -115,8 +89,7 @@ class LargeBinaryInputStreamSpec
   // read(byte[], int, int) Tests
   test("read(byte[], int, int) should read data into buffer") {
     val testData = "Hello, World!"
-    val largeBinary = createTestObject("test/buffer-read.txt", testData)
-    withStream(largeBinary) { stream =>
+    withStream(createTestObject("test/buffer-read.txt", testData)) { stream =>
       val buffer = new Array[Byte](testData.length)
       val bytesRead = stream.read(buffer, 0, buffer.length)
       assert(bytesRead == testData.length)
@@ -143,8 +116,7 @@ class LargeBinaryInputStreamSpec
   }
 
   test("read(byte[], int, int) should return -1 at EOF") {
-    val largeBinary = createTestObject("test/eof.txt", "test")
-    withStream(largeBinary) { stream =>
+    withStream(createTestObject("test/eof.txt", "test")) { stream =>
       val buffer = new Array[Byte](10)
       stream.read(buffer, 0, 10)
       assert(stream.read(buffer, 0, 10) == -1)
@@ -154,16 +126,14 @@ class LargeBinaryInputStreamSpec
   // readAllBytes() Tests
   test("readAllBytes() should read entire object") {
     val testData = "Hello, World! This is a test."
-    val largeBinary = createTestObject("test/read-all.txt", testData)
-    withStream(largeBinary) { stream =>
+    withStream(createTestObject("test/read-all.txt", testData)) { stream =>
       assert(new String(stream.readAllBytes()) == testData)
     }
   }
 
   test("readAllBytes() should handle large objects") {
     val largeData = generateRandomData(1024 * 1024) // 1MB
-    val largeBinary = createTestObject("test/large.bin", largeData)
-    withStream(largeBinary) { stream =>
+    withStream(createTestObject("test/large.bin", largeData)) { stream =>
       val bytes = stream.readAllBytes()
       assert(bytes.length == largeData.length)
       assert(bytes.sameElements(largeData))
@@ -171,8 +141,7 @@ class LargeBinaryInputStreamSpec
   }
 
   test("readAllBytes() should return empty array for empty object") {
-    val largeBinary = createTestObject("test/empty-all.txt", "")
-    withStream(largeBinary) { stream =>
+    withStream(createTestObject("test/empty-all.txt", "")) { stream =>
       assert(stream.readAllBytes().length == 0)
     }
   }
@@ -180,8 +149,7 @@ class LargeBinaryInputStreamSpec
   // readNBytes() Tests
   test("readNBytes() should read exactly N bytes") {
     val testData = "Hello, World! This is a test."
-    val largeBinary = createTestObject("test/read-n.txt", testData)
-    withStream(largeBinary) { stream =>
+    withStream(createTestObject("test/read-n.txt", testData)) { stream =>
       val bytes = stream.readNBytes(5)
       assert(bytes.length == 5)
       assert(new String(bytes) == "Hello")
@@ -205,8 +173,7 @@ class LargeBinaryInputStreamSpec
 
   // skip() Tests
   test("skip() should skip bytes correctly") {
-    val largeBinary = createTestObject("test/skip.txt", "Hello, World!")
-    withStream(largeBinary) { stream =>
+    withStream(createTestObject("test/skip.txt", "Hello, World!")) { stream =>
       assert(stream.skip(7) == 7)
       assert(stream.read() == 'W'.toByte)
     }
@@ -227,36 +194,16 @@ class LargeBinaryInputStreamSpec
 
   // available() Tests
   test("available() should return non-negative value") {
-    val largeBinary = createTestObject("test/available.txt", "Hello, World!")
-    withStream(largeBinary) { stream =>
+    withStream(createTestObject("test/available.txt", "Hello, World!")) { stream =>
       assert(stream.available() >= 0)
     }
   }
 
   // close() Tests
   test("close() should be idempotent") {
-    val largeBinary = createTestObject("test/close-idempotent.txt", "data")
-    val stream = new LargeBinaryInputStream(largeBinary)
+    val stream = new LargeBinaryInputStream(createTestObject("test/close-idempotent.txt", "data"))
     stream.close()
     stream.close() // Should not throw
-    stream.close() // Should not throw
-  }
-
-  test("close() should prevent further operations") {
-    val largeBinary = createTestObject("test/close-prevents.txt", "data")
-    val stream = new LargeBinaryInputStream(largeBinary)
-    stream.close()
-
-    intercept[IOException] { stream.read() }
-    intercept[IOException] { stream.readAllBytes() }
-    intercept[IOException] { stream.readNBytes(10) }
-    intercept[IOException] { stream.skip(10) }
-    intercept[IOException] { stream.available() }
-  }
-
-  test("close() should work without reading (lazy initialization)") {
-    val largeBinary = createTestObject("test/close-lazy.txt", "data")
-    val stream = new LargeBinaryInputStream(largeBinary)
     stream.close() // Should not throw
   }
 
@@ -273,44 +220,18 @@ class LargeBinaryInputStreamSpec
   }
 
   // mark/reset Tests
-  test("markSupported() should delegate to underlying stream") {
-    val largeBinary = createTestObject("test/mark.txt", "data")
-    withStream(largeBinary) { stream =>
-      val supported = stream.markSupported()
-      assert(!supported || supported) // Just verify it's callable
-    }
-  }
-
-  test("mark() and reset() should delegate to underlying stream") {
-    val largeBinary = createTestObject("test/mark-reset.txt", "data")
-    withStream(largeBinary) { stream =>
-      if (stream.markSupported()) {
-        stream.mark(100)
-        stream.read()
-        stream.reset()
-      }
-    // If not supported, methods should still be callable
-    }
-  }
-
-  // Lazy initialization Tests
-  test("lazy initialization should not download until first read") {
-    val largeBinary = createTestObject("test/lazy-init.txt", "data")
-    val stream = new LargeBinaryInputStream(largeBinary)
-    // Creating the stream should not trigger download
-    // Reading should trigger download
-    try {
-      assert(stream.read() == 'd'.toByte)
-    } finally {
-      stream.close()
+  test("mark and reset should be unsupported, as they are on the S3 response stream") {
+    withStream(createTestObject("test/mark.txt", "data")) { stream =>
+      assert(!stream.markSupported())
+      stream.mark(100)
+      intercept[IOException] { stream.reset() }
     }
   }
 
   // Integration Tests
   test("should handle chunked reading of large objects") {
     val largeData = generateRandomData(10 * 1024) // 10KB
-    val largeBinary = createTestObject("test/chunked.bin", largeData)
-    withStream(largeBinary) { stream =>
+    withStream(createTestObject("test/chunked.bin", largeData)) { stream =>
       val buffer = new Array[Byte](1024)
       val output = new java.io.ByteArrayOutputStream()
       var bytesRead = 0
@@ -346,8 +267,7 @@ class LargeBinaryInputStreamSpec
 
   test("should preserve binary data integrity") {
     val binaryData = Array[Byte](0, 1, 2, 127, -128, -1, 50, 100)
-    val largeBinary = createTestObject("test/binary.bin", binaryData)
-    withStream(largeBinary) { stream =>
+    withStream(createTestObject("test/binary.bin", binaryData)) { stream =>
       assert(stream.readAllBytes().sameElements(binaryData))
     }
   }

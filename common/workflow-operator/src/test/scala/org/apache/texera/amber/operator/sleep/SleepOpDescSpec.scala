@@ -19,16 +19,10 @@
 
 package org.apache.texera.amber.operator.sleep
 
-import org.apache.texera.amber.core.executor.OpExecWithClassName
-import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
+import org.apache.texera.amber.operator.OperatorDescSpec
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
-import org.scalatest.flatspec.AnyFlatSpec
-import org.scalatest.matchers.should.Matchers
 
-class SleepOpDescSpec extends AnyFlatSpec with Matchers {
-
-  private val workflowId = WorkflowIdentity(1L)
-  private val executionId = ExecutionIdentity(1L)
+class SleepOpDescSpec extends OperatorDescSpec {
 
   "SleepOpDesc.operatorInfo" should "advertise the user-friendly name and Control group" in {
     val info = (new SleepOpDesc).operatorInfo
@@ -48,7 +42,6 @@ class SleepOpDescSpec extends AnyFlatSpec with Matchers {
     // sleep path serially so the delay is observable as a back-pressure
     // signal upstream. The descriptor pins both flags explicitly.
     val op = new SleepOpDesc
-    op.sleepTime = 5
     val physical = op.getPhysicalOp(workflowId, executionId)
     physical.parallelizable shouldBe false
     physical.suggestedWorkerNum shouldBe Some(1)
@@ -60,20 +53,15 @@ class SleepOpDescSpec extends AnyFlatSpec with Matchers {
     // Pattern-match on OpExecWithClassName instead of substring-matching the
     // toString output, which is brittle to scalapb formatting changes.
     val op = new SleepOpDesc
-    op.sleepTime = 1
     val physical = op.getPhysicalOp(workflowId, executionId)
-    physical.opExecInitInfo match {
-      case OpExecWithClassName(className, descString) =>
-        className shouldBe "org.apache.texera.amber.operator.sleep.SleepOpExec"
-        descString should not be empty
-      case other =>
-        fail(s"expected OpExecWithClassName, got $other")
-    }
+    expectJvmExecutor(
+      physical,
+      "org.apache.texera.amber.operator.sleep.SleepOpExec"
+    ) should not be empty
   }
 
   it should "carry forward the operatorInfo input/output ports onto the PhysicalOp" in {
     val op = new SleepOpDesc
-    op.sleepTime = 1
     val physical = op.getPhysicalOp(workflowId, executionId)
     physical.inputPorts.size shouldBe op.operatorInfo.inputPorts.size
     physical.outputPorts.size shouldBe op.operatorInfo.outputPorts.size

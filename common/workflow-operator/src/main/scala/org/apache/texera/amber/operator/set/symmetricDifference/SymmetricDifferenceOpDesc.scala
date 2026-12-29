@@ -20,7 +20,6 @@
 package org.apache.texera.amber.operator.set.symmetricDifference
 
 import com.google.common.base.Preconditions
-import org.apache.texera.amber.core.executor.OpExecWithClassName
 import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
 import org.apache.texera.amber.core.workflow._
 import org.apache.texera.amber.operator.metadata.{OperatorGroupConstants, OperatorInfo}
@@ -32,17 +31,7 @@ class SymmetricDifferenceOpDesc extends LogicalOp with StandaloneCodeGenerator {
       executionId: ExecutionIdentity
   ): PhysicalOp = {
 
-    PhysicalOp
-      .oneToOnePhysicalOp(
-        workflowId,
-        executionId,
-        operatorIdentifier,
-        OpExecWithClassName(
-          "org.apache.texera.amber.operator.set.symmetricDifference.SymmetricDifferenceOpExec"
-        )
-      )
-      .withInputPorts(operatorInfo.inputPorts)
-      .withOutputPorts(operatorInfo.outputPorts)
+    executorPhysicalOp(workflowId, executionId, classOf[SymmetricDifferenceOpExec], descString = "")
       .withPartitionRequirement(List(Option(HashPartition()), Option(HashPartition())))
       .withDerivePartition(_ => HashPartition(List()))
       .withPropagateSchema(SchemaPropagationFunc(inputSchemas => {

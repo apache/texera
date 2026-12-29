@@ -21,27 +21,15 @@ package org.apache.texera.amber.engine.architecture.worker.promisehandlers
 
 import com.twitter.util.{Await, Duration}
 import org.apache.texera.amber.core.WorkflowRuntimeException
-import org.apache.texera.amber.core.executor.OperatorExecutor
-import org.apache.texera.amber.core.tuple.{Tuple, TupleLike}
 import org.apache.texera.amber.core.virtualidentity.ActorVirtualIdentity
-import org.apache.texera.amber.engine.architecture.rpc.controlcommands.{
-  AsyncRPCContext,
-  EmptyRequest
-}
-import org.apache.texera.amber.engine.architecture.worker.WorkflowWorker.{
-  DPInputQueueElement,
-  MainThreadDelegateMessage
-}
+import org.apache.texera.amber.engine.architecture.RpcHandlerFixture
+import org.apache.texera.amber.engine.architecture.RpcHandlerFixture.{PlainExecutor, captureOutput}
+import org.apache.texera.amber.engine.architecture.rpc.controlcommands.EmptyRequest
 import org.apache.texera.amber.engine.architecture.worker.statistics.WorkerState.UNINITIALIZED
-import org.apache.texera.amber.engine.architecture.worker.{
-  DataProcessor,
-  DataProcessorRPCHandlerInitializer
-}
+import org.apache.texera.amber.engine.architecture.worker.DataProcessorRPCHandlerInitializer
 import org.apache.texera.amber.engine.common.ambermessage.WorkflowFIFOMessage
-import org.apache.texera.amber.engine.common.virtualidentity.util.COORDINATOR
 import org.scalatest.flatspec.AnyFlatSpec
 
-import java.util.concurrent.LinkedBlockingQueue
 import scala.collection.mutable.ArrayBuffer
 
 /**
@@ -59,33 +47,17 @@ import scala.collection.mutable.ArrayBuffer
   * The harness is the bare `DataProcessor` of the other worker handler specs — no ActorSystem, and
   * no operator ever runs, because the handler must reject before doing any work.
   */
-class StartHandlerSpec extends AnyFlatSpec {
+class StartHandlerSpec extends AnyFlatSpec with RpcHandlerFixture.Worker {
 
-  import StartHandlerSpec._
-
-  private val workerId = ActorVirtualIdentity("Worker:WF1-filter-main-2")
-  private val rpcContext = AsyncRPCContext(COORDINATOR, workerId)
+  protected val workerId = ActorVirtualIdentity("Worker:WF1-filter-main-2")
   private val awaitTimeout = Duration.fromSeconds(5)
 
   /**
     * A worker of a mid-workflow operator: not a source, and with no input port bound to
     * materialized storage, so it has no way to start itself.
     */
-  private def newHandler()
-      : (DataProcessorRPCHandlerInitializer, ArrayBuffer[WorkflowFIFOMessage]) = {
-    val sent = ArrayBuffer[WorkflowFIFOMessage]()
-    val outputHandler: Either[MainThreadDelegateMessage, WorkflowFIFOMessage] => Unit = {
-      case Right(m) => sent += m
-      case _        => ()
-    }
-    val dp = new DataProcessor(
-      workerId,
-      outputHandler,
-      new LinkedBlockingQueue[DPInputQueueElement]()
-    )
-    dp.executor = new NonSourceExecutor
-    (new DataProcessorRPCHandlerInitializer(dp), sent)
-  }
+  private def newHandler(): (DataProcessorRPCHandlerInitializer, ArrayBuffer[WorkflowFIFOMessage]) =
+    captureOutput(output => bareHandler(new PlainExecutor, output))
 
   behavior of "StartHandler"
 
@@ -116,13 +88,5 @@ class StartHandlerSpec extends AnyFlatSpec {
     assert(handler.dp.stateManager.getCurrentState == UNINITIALIZED)
     assert(handler.dp.inputManager.getAllPorts.isEmpty)
     assert(sent.isEmpty)
-  }
-}
-
-object StartHandlerSpec {
-
-  /** Not a `SourceOperatorExecutor`, so the handler's source branch cannot apply. */
-  class NonSourceExecutor extends OperatorExecutor {
-    override def processTuple(tuple: Tuple, port: Int): Iterator[TupleLike] = Iterator.empty
   }
 }

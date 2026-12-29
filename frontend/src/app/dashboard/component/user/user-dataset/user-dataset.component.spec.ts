@@ -37,7 +37,7 @@ import { commonTestImports, commonTestProviders } from "../../../../common/testi
 
 import { UserDatasetComponent } from "./user-dataset.component";
 import { USER_DATASET } from "../../../../app-routing.constant";
-import { UserDatasetVersionCreatorComponent } from "./user-dataset-explorer/user-dataset-version-creator/user-dataset-version-creator.component";
+import { UserDatasetCreatorComponent } from "./user-dataset-creator/user-dataset-creator.component";
 import { SortMethod } from "../../../type/sort-method";
 import { User } from "../../../../common/type/user";
 
@@ -168,8 +168,8 @@ describe("UserDatasetComponent", () => {
     });
   });
 
-  describe("search filterScope variants", () => {
-    it('defaults to "private": passes isLogin through, includePublic = false', async () => {
+  describe("search visibility", () => {
+    it("passes isLogin through and leaves public datasets out", async () => {
       component.isLogin = true;
       component.sortMethod = SortMethod.EditTimeDesc;
       await component.search();
@@ -191,29 +191,9 @@ describe("UserDatasetComponent", () => {
       );
     });
 
-    it('"public": forces isLogin = false, includePublic = true', async () => {
-      component.isLogin = true;
-      await component.search(false, "public");
-      await capturedLoadMoreFn!(0, 20);
-
-      const args = searchServiceMock.executeSearch.mock.calls[0];
-      expect(args[6]).toBe(false); // isLogin
-      expect(args[7]).toBe(true); // includePublic
-    });
-
-    it('"all": passes isLogin through, includePublic = true', async () => {
-      component.isLogin = true;
-      await component.search(false, "all");
-      await capturedLoadMoreFn!(0, 20);
-
-      const args = searchServiceMock.executeSearch.mock.calls[0];
-      expect(args[6]).toBe(true);
-      expect(args[7]).toBe(true);
-    });
-
-    it('"private" with isLogin = false: passes false through, includePublic = false', async () => {
+    it("passes a signed-out isLogin through and still leaves public datasets out", async () => {
       component.isLogin = false;
-      await component.search(false, "private");
+      await component.search();
       await capturedLoadMoreFn!(0, 20);
 
       const args = searchServiceMock.executeSearch.mock.calls[0];
@@ -278,15 +258,14 @@ describe("UserDatasetComponent", () => {
   });
 
   describe("onClickOpenDatasetAddComponent", () => {
-    it("opens UserDatasetVersionCreatorComponent with isCreatingVersion: false", () => {
+    it("opens UserDatasetCreatorComponent", () => {
       modalServiceMock.create.mockReturnValue({ afterClose: of(null) });
 
       component.onClickOpenDatasetAddComponent();
 
       expect(modalServiceMock.create).toHaveBeenCalledTimes(1);
       const config = modalServiceMock.create.mock.calls[0][0];
-      expect(config.nzContent).toBe(UserDatasetVersionCreatorComponent);
-      expect(config.nzData).toEqual({ isCreatingVersion: false });
+      expect(config.nzContent).toBe(UserDatasetCreatorComponent);
       expect(config.nzFooter).toBeNull();
     });
 
@@ -337,8 +316,6 @@ describe("UserDatasetComponent", () => {
   describe("view mode toggle", () => {
     const VIEW_MODE_KEY = "texera.userDataset.viewMode";
 
-    afterEach(() => localStorage.removeItem(VIEW_MODE_KEY));
-
     it("setViewType updates viewType, persists it, and is a no-op when unchanged", () => {
       // viewType defaults to "card", so switching to "list" is the real change
       component.setViewType("list");
@@ -372,7 +349,6 @@ describe("UserDatasetComponent", () => {
     };
 
     it("defaults viewType to card when nothing is stored", () => {
-      localStorage.removeItem(VIEW_MODE_KEY);
       expect(makeFreshComponent().viewType).toBe("card");
     });
 
@@ -484,19 +460,12 @@ describe("UserDatasetComponent", () => {
  * These tests mount it for real: the view toggle, the sort wiring and the bindings handed to the
  * results list all live only in the template.
  */
-/** Mirrors UserDatasetComponent's private static VIEW_MODE_STORAGE_KEY. */
-const VIEW_MODE_STORAGE_KEY = "texera.userDataset.viewMode";
-
 describe("UserDatasetComponent rendering", () => {
   let fixture: ComponentFixture<UserDatasetComponent>;
   let component: UserDatasetComponent;
   let searchSpy: ReturnType<typeof vi.fn>;
 
   beforeEach(async () => {
-    // viewType is seeded from localStorage at construction, so a view chosen by an earlier test
-    // would leak into this one. Only this component's key is removed, so nothing else in the
-    // shared jsdom store is disturbed.
-    localStorage.removeItem(VIEW_MODE_STORAGE_KEY);
     searchSpy = vi.fn(() => of({ entries: [], more: false, hasMismatch: false }));
     await TestBed.configureTestingModule({
       imports: [UserDatasetComponent, ...commonTestImports],
@@ -519,13 +488,6 @@ describe("UserDatasetComponent rendering", () => {
     fixture = TestBed.createComponent(UserDatasetComponent);
     component = fixture.componentInstance;
     fixture.detectChanges();
-  });
-
-  afterEach(() => {
-    // Also on the way out: the persistence test leaves a chosen view behind, and this key is
-    // shared with the suite above.
-    localStorage.removeItem(VIEW_MODE_STORAGE_KEY);
-    vi.restoreAllMocks();
   });
 
   /**
@@ -686,9 +648,6 @@ describe("UserDatasetComponent card view", () => {
     });
 
   beforeEach(async () => {
-    // viewType is seeded from localStorage at construction and the card template only renders
-    // in card view, so a "list" left behind by another suite would empty this one out.
-    localStorage.removeItem(VIEW_MODE_STORAGE_KEY);
     deleteDatasetsSpy = vi.fn(() => of({} as Response));
     await TestBed.configureTestingModule({
       imports: [UserDatasetComponent, ...commonTestImports],
@@ -724,11 +683,6 @@ describe("UserDatasetComponent card view", () => {
     fixture.detectChanges();
     await component.search(true);
     fixture.detectChanges();
-  });
-
-  afterEach(() => {
-    localStorage.removeItem(VIEW_MODE_STORAGE_KEY);
-    vi.restoreAllMocks();
   });
 
   const cards = () => fixture.debugElement.queryAll(By.directive(CardItemComponent));

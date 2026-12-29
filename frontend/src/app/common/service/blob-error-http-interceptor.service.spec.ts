@@ -53,10 +53,6 @@ describe("BlobErrorHttpInterceptor", () => {
     interceptor = new BlobErrorHttpInterceptor();
   });
 
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
   it("passes a successful response through unchanged", async () => {
     const response = new HttpResponse({ body: "ok", status: 200 });
     expect(await run(handlerReturning(of(response)))).toBe(response);

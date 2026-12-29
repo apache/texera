@@ -22,7 +22,7 @@ import { By } from "@angular/platform-browser";
 import { NoopAnimationsModule } from "@angular/platform-browser/animations";
 
 import { FiltersInstructionsComponent } from "./filters-instructions.component";
-import { NzPopoverDirective, NzPopoverModule } from "ng-zorro-antd/popover";
+import { NzPopoverDirective } from "ng-zorro-antd/popover";
 
 describe("FiltersInstructionsComponent", () => {
   let component: FiltersInstructionsComponent;
@@ -37,7 +37,7 @@ describe("FiltersInstructionsComponent", () => {
     await TestBed.configureTestingModule({
       // NoopAnimationsModule keeps the popover's zoom transition out of the test, so
       // the panel is in the DOM as soon as it opens and gone as soon as it closes.
-      imports: [FiltersInstructionsComponent, NzPopoverModule, NoopAnimationsModule],
+      imports: [FiltersInstructionsComponent, NoopAnimationsModule],
     }).compileComponents();
   });
 

@@ -19,16 +19,14 @@
 
 package org.apache.texera.amber.operator
 
-import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
+import org.apache.texera.amber.core.virtualidentity.PhysicalOpIdentity
 import org.apache.texera.amber.core.workflow.{InputPort, OutputPort}
 import org.apache.texera.amber.operator.distinct.DistinctOpDesc
+import org.apache.texera.amber.operator.limit.{LimitOpDesc, LimitOpExec}
 import org.apache.texera.amber.operator.metadata.{OperatorGroupConstants, OperatorInfo}
-import org.scalatest.flatspec.AnyFlatSpec
+import org.apache.texera.amber.util.JSONUtils.objectMapper
 
-class LogicalOpSpec extends AnyFlatSpec {
-
-  private val workflowId = WorkflowIdentity(1L)
-  private val executionId = ExecutionIdentity(1L)
+class LogicalOpSpec extends OperatorDescSpec {
 
   // a minimal subtype that leaves getPhysicalOp unoverridden to hit the base `???` default
   private class BareLogicalOp extends LogicalOp {
@@ -44,6 +42,16 @@ class LogicalOpSpec extends AnyFlatSpec {
 
   "LogicalOp.getPhysicalOp" should "throw NotImplementedError when a subtype does not override it" in {
     assertThrows[NotImplementedError](new BareLogicalOp().getPhysicalOp(workflowId, executionId))
+  }
+
+  "LogicalOp.executorPhysicalOp" should "take the id, settings and ports from the operator" in {
+    val op = new LimitOpDesc
+    op.limit = 3
+    val physical = op.getPhysicalOp(workflowId, executionId)
+    physical.id shouldBe PhysicalOpIdentity(op.operatorIdentifier, "main")
+    val settings = expectJvmExecutor(physical, classOf[LimitOpExec].getName)
+    settings shouldBe objectMapper.writeValueAsString(op)
+    assertDeclaredPorts(op, physical)
   }
 
   "LogicalOp.hashCode/equals" should "be reflection-based over the operator's fields" in {

@@ -19,15 +19,7 @@
 
 import { HttpErrorResponse } from "@angular/common/http";
 import { Component, NgZone, OnInit } from "@angular/core";
-import {
-  AbstractControl,
-  FormBuilder,
-  FormControl,
-  FormGroup,
-  ReactiveFormsModule,
-  ValidationErrors,
-  Validators,
-} from "@angular/forms";
+import { FormBuilder, FormControl, FormGroup, ReactiveFormsModule } from "@angular/forms";
 import { ActivatedRoute, Router } from "@angular/router";
 import { catchError, filter } from "rxjs/operators";
 import { EMPTY, throwError } from "rxjs";
@@ -38,6 +30,7 @@ import { AppleAuthService } from "../../../common/service/user/apple-auth.servic
 import { NotificationService } from "../../../common/service/notification/notification.service";
 import { GuiConfigService } from "../../../common/service/gui-config.service";
 import { USER_WORKFLOW } from "../../../app-routing.constant";
+import { Role } from "../../../common/type/user";
 import { NzIconDirective } from "ng-zorro-antd/icon";
 import { NzTabComponent, NzTabsComponent } from "ng-zorro-antd/tabs";
 import { NzInputDirective, NzInputGroupComponent, NzInputGroupWhitSuffixOrPrefixDirective } from "ng-zorro-antd/input";
@@ -58,9 +51,12 @@ function reasonFor(e: unknown): string | undefined {
   return (e as HttpErrorResponse)?.error?.message ?? (e as Error)?.message;
 }
 
-/** Reported by every path that ends with an account existing. */
-const ACCOUNT_CREATED =
+/** Reported when a sign-up leaves the account waiting for an admin's approval (invite-only). */
+const ACCOUNT_PENDING =
   "Your account has been created. Please contact the Texera administrator to activate your account.";
+
+/** Reported when a sign-up has already signed the user in. */
+const ACCOUNT_READY = "Your account has been created.";
 
 type LoginMode = "signin" | "signup";
 
@@ -116,12 +112,12 @@ export class TexeraLoginComponent implements OnInit {
     protected config: GuiConfigService
   ) {
     this.form = this.formBuilder.group({
-      username: new FormControl("", [Validators.required]),
+      username: new FormControl(""),
       // Registration requires an email; sign-in does not, so the control is only
       // validated and submitted in sign-up mode.
-      email: new FormControl("", [Validators.email]),
-      password: new FormControl("", [Validators.required, Validators.minLength(6)]),
-      confirm: new FormControl("", [this.confirmationValidator]),
+      email: new FormControl(""),
+      password: new FormControl(""),
+      confirm: new FormControl(""),
       // Carries the mailed code. Only collected, and only required, where
       // `user-sys.email-verification` is on.
       code: new FormControl(""),
@@ -222,8 +218,6 @@ export class TexeraLoginComponent implements OnInit {
     this.errorMessage = undefined;
     // Switching tabs abandons a half-finished signup; the code that was mailed expires on its own.
     this.form.controls.code.setValue("");
-    // The confirm-password rule only applies in sign-up mode, so re-evaluate it on every switch.
-    this.form.controls.confirm.updateValueAndValidity();
   }
 
   public togglePasswordVisibility(): void {
@@ -292,9 +286,11 @@ export class TexeraLoginComponent implements OnInit {
       .subscribe(({ verificationRequired }) => {
         // The button is only rendered where the config says verification is on. If the server
         // disagrees, `register` has just created the account outright and there is no code coming.
-        this.notificationService.success(
-          verificationRequired ? `A verification code has been sent to ${fields.email}.` : ACCOUNT_CREATED
-        );
+        if (verificationRequired) {
+          this.notificationService.success(`A verification code has been sent to ${fields.email}.`);
+        } else {
+          this.finishSignup();
+        }
       });
   }
 
@@ -326,7 +322,7 @@ export class TexeraLoginComponent implements OnInit {
           }),
           untilDestroyed(this)
         )
-        .subscribe(() => this.notificationService.success(ACCOUNT_CREATED));
+        .subscribe(() => this.finishSignup());
       return;
     }
 
@@ -339,7 +335,23 @@ export class TexeraLoginComponent implements OnInit {
         }),
         untilDestroyed(this)
       )
-      .subscribe(() => this.notificationService.success(ACCOUNT_CREATED));
+      .subscribe(() => this.finishSignup());
+  }
+
+  /**
+   * Close a sign-up that created the account. Registering signs the user in, so an account that can
+   * already be used (invite-only off) goes where a sign-in would. An account waiting for an admin is
+   * INACTIVE, which signs the session straight back out, so the user stays here and is told to wait.
+   * The role is checked as well, so an INACTIVE session is never sent to the dashboard.
+   */
+  private finishSignup(): void {
+    const user = this.userService.getCurrentUser();
+    if (user !== undefined && user.role !== Role.INACTIVE) {
+      this.notificationService.success(ACCOUNT_READY);
+      this.navigateAfterLogin();
+    } else {
+      this.notificationService.success(ACCOUNT_PENDING);
+    }
   }
 
   /**
@@ -372,14 +384,6 @@ export class TexeraLoginComponent implements OnInit {
   private navigateAfterLogin(): void {
     this.router.navigateByUrl(this.route.snapshot.queryParams["returnUrl"] || USER_WORKFLOW);
   }
-
-  // Confirm-password matches password; only enforced in sign-up mode.
-  private confirmationValidator = (control: AbstractControl): ValidationErrors | null => {
-    if (this.mode === "signup" && this.form && control.value !== this.form.controls.password.value) {
-      return { confirm: true };
-    }
-    return null;
-  };
 
   /**
    * Hand the browser to ORCID's consent screen. Unlike Google — whose SDK runs the whole

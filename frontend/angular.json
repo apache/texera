@@ -30,13 +30,11 @@
             ],
             "styles": [
               "node_modules/jointjs/css/layout.css",
-              "node_modules/jointjs/css/themes/material.css",
               "node_modules/jointjs/css/themes/default.css",
               "node_modules/ng-zorro-antd/ng-zorro-antd.min.css",
               "node_modules/ng-zorro-antd/resizable/style/index.min.css",
               "src/styles.scss"
             ],
-            "scripts": ["./node_modules/marked/lib/marked.umd.js"],
             "customWebpackConfig": {
               "path": "./custom-webpack.config.js"
             },
@@ -73,13 +71,8 @@
                   "with": "src/environments/version.prod.ts"
                 }
               ]
-            },
-            "test": {
-              "tsConfig": "src/tsconfig.test.json",
-              "main": "src/main.test.ts"
             }
-          },
-          "defaultConfiguration": ""
+          }
         },
         "serve": {
           "builder": "@angular-builders/custom-webpack:dev-server",
@@ -96,7 +89,7 @@
         "test": {
           "builder": "@angular/build:unit-test",
           "options": {
-            "buildTarget": "gui:build:test",
+            "buildTarget": "gui:build",
             "runner": "vitest",
             "runnerConfig": "vitest.config.ts",
             "tsConfig": "src/tsconfig.spec.json",
@@ -110,7 +103,7 @@
         "test-browser": {
           "builder": "@angular/build:unit-test",
           "options": {
-            "buildTarget": "gui:build:test",
+            "buildTarget": "gui:build",
             "runner": "vitest",
             "runnerConfig": "vitest.browser.config.ts",
             "tsConfig": "src/tsconfig.spec.json",

@@ -19,8 +19,8 @@
 
 import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { By } from "@angular/platform-browser";
-import { NoopAnimationsModule } from "@angular/platform-browser/animations";
 import { CloudServerOutline, DeleteOutline, FileAddOutline } from "@ant-design/icons-angular/icons";
+import { provideNzNoAnimation } from "ng-zorro-antd/core/animation";
 import { NzIconModule } from "ng-zorro-antd/icon";
 import { NzModalService } from "ng-zorro-antd/modal";
 import { NEVER, Subject, of, throwError } from "rxjs";
@@ -48,7 +48,6 @@ describe("UserWarehouseComponent", () => {
     info: ReturnType<typeof vi.fn>;
     warning: ReturnType<typeof vi.fn>;
   };
-  let consoleErrorSpy: ReturnType<typeof vi.spyOn>;
 
   const warehouse = (whid: number, name: string): DashboardWarehouse => ({
     whid,
@@ -72,15 +71,15 @@ describe("UserWarehouseComponent", () => {
       info: vi.fn(),
       warning: vi.fn(),
     };
-    consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
 
     await TestBed.configureTestingModule({
-      imports: [
-        UserWarehouseComponent,
-        NoopAnimationsModule,
-        NzIconModule.forChild([FileAddOutline, CloudServerOutline, DeleteOutline]),
-      ],
+      imports: [UserWarehouseComponent, NzIconModule.forChild([FileAddOutline, CloudServerOutline, DeleteOutline])],
       providers: [
+        // The child create modal renders an <nz-modal>. ng-zorro's modal waits for an animationend that
+        // jsdom never fires, so a closed modal would never be detached; the no-animation mode closes it
+        // at once.
+        provideNzNoAnimation(),
         NzModalService,
         { provide: WarehouseService, useValue: warehouseServiceSpy as unknown as WarehouseService },
         { provide: NotificationService, useValue: notificationSpy as unknown as NotificationService },
@@ -90,11 +89,6 @@ describe("UserWarehouseComponent", () => {
 
     fixture = TestBed.createComponent(UserWarehouseComponent);
     component = fixture.componentInstance;
-  });
-
-  afterEach(() => {
-    consoleErrorSpy?.mockRestore();
-    fixture?.destroy();
   });
 
   it("shows the disabled notice when the deployment reports the feature off", () => {

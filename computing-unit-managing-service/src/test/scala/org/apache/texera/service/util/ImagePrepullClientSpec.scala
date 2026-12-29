@@ -95,6 +95,12 @@ class ImagePrepullClientSpec extends AnyFlatSpec with Matchers {
     pause.getResources.getLimits.asScala.keySet should contain allOf ("cpu", "memory")
   }
 
+  // The pool namespace may enable Linkerd for its pods; a proxy here would only take quota.
+  it should "opt out of Linkerd injection" in {
+    val annotations = prepullDaemonSet(7, PinnedRef).getSpec.getTemplate.getMetadata.getAnnotations
+    annotations.asScala.get("linkerd.io/inject").value shouldBe "disabled"
+  }
+
   // Reconciling runs on every read of the image list, so a failure that will not clear
   // was retried on every page load, for every ready image.
   "isCoolingDown" should "hold back a reference that just failed" in {

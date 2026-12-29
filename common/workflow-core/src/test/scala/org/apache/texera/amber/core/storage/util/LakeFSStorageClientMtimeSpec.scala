@@ -25,7 +25,6 @@ import com.dimafeng.testcontainers.{
   MultipleContainers,
   PostgreSQLContainer
 }
-import io.lakefs.clients.sdk.ApiException
 import org.apache.texera.common.config.StorageConfig
 import org.apache.texera.common.tags.NonParallelTest
 import org.apache.texera.service.util.RustFSContainer
@@ -57,11 +56,7 @@ import java.nio.charset.StandardCharsets
   * whichever suite ran second talk to the other one's server.
   */
 @NonParallelTest
-class LakeFSStorageClientMtimeSpec
-    extends AnyFlatSpec
-    with Matchers
-    with ForAllTestContainer
-    with org.scalatest.BeforeAndAfterAll {
+class LakeFSStorageClientMtimeSpec extends AnyFlatSpec with Matchers with ForAllTestContainer {
 
   // Shared network so LakeFS can reach Postgres and RustFS by their in-network aliases while
   // the test reaches LakeFS/RustFS via mapped host ports.
@@ -95,7 +90,7 @@ class LakeFSStorageClientMtimeSpec
   objectStore.container.withNetwork(network)
 
   private val lakefs: GenericContainer = GenericContainer(
-    dockerImage = "treeverse/lakefs:1.51",
+    dockerImage = "treeverse/lakefs:1.80",
     exposedPorts = Seq(8000),
     env = Map(
       "LAKEFS_DATABASE_TYPE" -> "postgres",
@@ -190,13 +185,13 @@ class LakeFSStorageClientMtimeSpec
     mtime should be >= before
   }
 
-  it should "throw a 404 ApiException for an object that does not exist" in {
+  it should "report an object that does not exist with status 404" in {
     val repoName = uniqueRepo()
     LakeFSStorageClient.initRepo(repoName)
 
-    val ex = intercept[ApiException] {
+    val ex = intercept[VersionedFileStorageException] {
       LakeFSStorageClient.getStagedObjectMtime(repoName, "data/missing.bin")
     }
-    ex.getCode shouldEqual 404
+    ex.status shouldEqual 404
   }
 }

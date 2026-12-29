@@ -21,11 +21,8 @@ import { Component } from "@angular/core";
 import { FieldArrayType, FormlyFieldConfig, FormlyModule } from "@ngx-formly/core";
 import { CdkDragDrop, moveItemInArray, CdkDropList, CdkDrag, CdkDragHandle } from "@angular/cdk/drag-drop";
 import { NgFor } from "@angular/common";
-import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patch";
-import { NzIconDirective } from "ng-zorro-antd/icon";
+import { iconImports, buttonWaveImports } from "../../component/ng-zorro-imports";
 import { NzSpaceCompactItemDirective } from "ng-zorro-antd/space";
-import { NzButtonComponent } from "ng-zorro-antd/button";
-import { NzWaveDirective } from "ng-zorro-antd/core/wave";
 
 @Component({
   selector: "texera-formly-repeat-section-dnd",
@@ -36,12 +33,10 @@ import { NzWaveDirective } from "ng-zorro-antd/core/wave";
     NgFor,
     CdkDrag,
     CdkDragHandle,
-    ɵNzTransitionPatchDirective,
-    NzIconDirective,
+    ...iconImports,
     FormlyModule,
     NzSpaceCompactItemDirective,
-    NzButtonComponent,
-    NzWaveDirective,
+    ...buttonWaveImports,
   ],
 })
 export class FormlyRepeatDndComponent extends FieldArrayType {

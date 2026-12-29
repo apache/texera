@@ -24,9 +24,9 @@ import io.dropwizard.testing.junit5.ResourceExtension
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.apache.texera.auth.{JwtAuth, JwtAuthFilter, SessionUser, UnauthorizedExceptionMapper}
 import org.apache.texera.dao.MockTexeraDB
-import org.apache.texera.dao.jooq.generated.enums.UserRoleEnum
+import org.apache.texera.dao.TestRows.{newDataset, newDatasetVersion, newUser}
 import org.apache.texera.dao.jooq.generated.tables.daos.{DatasetDao, DatasetVersionDao, UserDao}
-import org.apache.texera.dao.jooq.generated.tables.pojos.{Dataset, DatasetVersion, User}
+import org.apache.texera.dao.jooq.generated.tables.pojos.User
 import org.glassfish.jersey.server.filter.RolesAllowedDynamicFeature
 import org.scalatest.TestSuite
 
@@ -37,17 +37,8 @@ import org.scalatest.TestSuite
   */
 trait LoggedInResourceFixture extends MockTexeraDB { this: TestSuite =>
 
-  private def userNamed(uid: Int, name: String): User = {
-    val user = new User
-    user.setUid(Integer.valueOf(uid))
-    user.setName(name)
-    user.setEmail(s"$name@test.com")
-    user.setRole(UserRoleEnum.REGULAR)
-    user
-  }
-
-  protected val owner: User = userNamed(1, "owner")
-  protected val otherUser: User = userNamed(2, "other_user")
+  protected val owner: User = newUser("owner", uid = 1)
+  protected val otherUser: User = newUser("other_user", uid = 2)
 
   protected val privateDatasetRepositoryName = "private-dataset-repository"
   protected val privateDatasetVersionHash = "5f0c7a1be2d94c3fa6b87d10e4c9a2b35d6e7f80"
@@ -75,21 +66,10 @@ trait LoggedInResourceFixture extends MockTexeraDB { this: TestSuite =>
     userDao.insert(owner)
     userDao.insert(otherUser)
 
-    val dataset = new Dataset
-    dataset.setDid(Integer.valueOf(1))
-    dataset.setName("private_dataset")
-    dataset.setRepositoryName(privateDatasetRepositoryName)
-    dataset.setDescription("private dataset for test")
-    dataset.setIsPublic(false)
-    dataset.setOwnerUid(owner.getUid)
+    val dataset =
+      newDataset("private_dataset", owner.getUid, did = 1, privateDatasetRepositoryName)
     new DatasetDao(configuration).insert(dataset)
-
-    val version = new DatasetVersion
-    version.setDid(dataset.getDid)
-    version.setDvid(Integer.valueOf(1))
-    version.setName("v1")
-    version.setCreatorUid(owner.getUid)
-    version.setVersionHash(privateDatasetVersionHash)
-    new DatasetVersionDao(configuration).insert(version)
+    new DatasetVersionDao(configuration)
+      .insert(newDatasetVersion(dataset, privateDatasetVersionHash))
   }
 }

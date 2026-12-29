@@ -93,21 +93,17 @@ describe("StagedObjectsListComponent", () => {
   // request per file.
   it("coalesces bursts of change events into one refetch per audit window", () => {
     vi.useFakeTimers();
-    try {
-      component.resourceId = 1;
-      const changes = new EventEmitter<void>();
-      component.userMakeChangesEvent = changes;
+    component.resourceId = 1;
+    const changes = new EventEmitter<void>();
+    component.userMakeChangesEvent = changes;
 
-      for (let i = 0; i < 50; i++) {
-        changes.emit();
-      }
-      expect(getDiffSpy).not.toHaveBeenCalled();
-
-      vi.advanceTimersByTime(StagedObjectsListComponent.REFRESH_AUDIT_TIME_MS);
-      expect(getDiffSpy).toHaveBeenCalledTimes(1);
-    } finally {
-      vi.useRealTimers();
+    for (let i = 0; i < 50; i++) {
+      changes.emit();
     }
+    expect(getDiffSpy).not.toHaveBeenCalled();
+
+    vi.advanceTimersByTime(StagedObjectsListComponent.REFRESH_AUDIT_TIME_MS);
+    expect(getDiffSpy).toHaveBeenCalledTimes(1);
   });
 
   it("identifies staged objects by diff type and path in trackByStagedObject", () => {

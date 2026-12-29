@@ -19,16 +19,11 @@
 
 package org.apache.texera.amber.operator.sleep
 
-import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema, Tuple}
+import org.apache.texera.amber.testsupport.IntTuples
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.scalatest.flatspec.AnyFlatSpec
 
-class SleepOpExecSpec extends AnyFlatSpec {
-
-  private val schema: Schema = Schema().add(new Attribute("v", AttributeType.INTEGER))
-
-  private def tuple(v: Int): Tuple =
-    Tuple.builder(schema).add(new Attribute("v", AttributeType.INTEGER), Integer.valueOf(v)).build()
+class SleepOpExecSpec extends AnyFlatSpec with IntTuples {
 
   // SleepOpDesc is a LogicalOp: serialize a real instance so the polymorphic operatorType
   // discriminator is present (a hand-written JSON string would fail to deserialize).
@@ -36,11 +31,6 @@ class SleepOpExecSpec extends AnyFlatSpec {
     val desc = new SleepOpDesc()
     desc.sleepTime = sleepTime
     objectMapper.writeValueAsString(desc)
-  }
-
-  "SleepOpExec" should "construct from a serialized SleepOpDesc" in {
-    val exec = new SleepOpExec(descString(0))
-    assert(exec != null)
   }
 
   "SleepOpExec.processTuple" should "return the input tuple unchanged" in {

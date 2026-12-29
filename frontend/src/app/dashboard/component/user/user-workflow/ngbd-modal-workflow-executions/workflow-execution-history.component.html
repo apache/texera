@@ -20,11 +20,10 @@
 <div id="search-box">
   <nz-card
     [nzActions]="[actionstar, actionDelete]"
-    class="workflow-section-title subsection-grid-container">
+    class="subsection-grid-container">
     <nz-input-group
       [nzPrefix]="prefixPopoverButton"
-      [nzSuffix]="suffixIconSearch"
-      class="texera-dashboard-saved-workflow-search-box-input">
+      [nzSuffix]="suffixIconSearch">
       <input
         (keyup.enter)="searchExecution()"
         (ngModelChange)="searchInputOnChange($event)"
