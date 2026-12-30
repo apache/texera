@@ -28,9 +28,8 @@ import org.apache.texera.amber.util.JSONUtils.objectMapper
 import java.sql.Timestamp
 import scala.collection.mutable.ListBuffer
 
-/** This Operator have two assumptions:
-  * 1. The tuples in both inputs come in ascending order
-  * 2. The left input join key takes as points, join condition is: left key in the range of (right key, right key + constant)
+/** The left input join key takes as points, join condition is: left key in the range of (right key, right key + constant).
+  * The inputs can come in any order.
   */
 class IntervalJoinOpExec(descString: String) extends OperatorExecutor {
   private val desc: IntervalJoinOpDesc =
@@ -57,7 +56,6 @@ class IntervalJoinOpExec(descString: String) extends OperatorExecutor {
     if (port == 0) {
       leftTable += tuple
       if (rightTable.nonEmpty) {
-        removeTooSmallTupleInRightCache(leftTable.head)
         rightTable
           .filter(rightTableTuple => {
 
@@ -77,7 +75,6 @@ class IntervalJoinOpExec(descString: String) extends OperatorExecutor {
     } else {
       rightTable += tuple
       if (leftTable.nonEmpty) {
-        removeTooSmallTupleInLeftCache(rightTable.head)
         leftTable
           .filter(leftTableTuple => {
             intervalCompare(
@@ -95,38 +92,6 @@ class IntervalJoinOpExec(descString: String) extends OperatorExecutor {
       }
     }
 
-  }
-
-  private def pruneCache(cache: ListBuffer[Tuple])(tooSmall: Tuple => Boolean): Unit = {
-    while (cache.nonEmpty && tooSmall(cache.head)) {
-      cache.remove(0)
-    }
-  }
-
-  //if right table has tuple smaller than smallest tuple in left table, delete it
-  private def removeTooSmallTupleInRightCache(leftTableSmallestTuple: Tuple): Unit = {
-    pruneCache(rightTable) { cached =>
-      intervalCompare(
-        leftTableSmallestTuple.getField(desc.leftAttributeName),
-        cached.getField(desc.rightAttributeName),
-        leftTableSmallestTuple.getSchema
-          .getAttribute(desc.leftAttributeName)
-          .getType
-      ) > 0
-    }
-  }
-
-  //if left table has tuple smaller than smallest tuple in right table, delete it
-  private def removeTooSmallTupleInLeftCache(rightTableSmallestTuple: Tuple): Unit = {
-    pruneCache(leftTable) { cached =>
-      intervalCompare(
-        cached.getField(desc.leftAttributeName),
-        rightTableSmallestTuple.getField(desc.rightAttributeName),
-        rightTableSmallestTuple.getSchema
-          .getAttribute(desc.rightAttributeName)
-          .getType
-      ) < 0
-    }
   }
 
   private def processNumValue[T](
