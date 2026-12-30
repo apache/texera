@@ -2084,7 +2084,7 @@ class TestMainLoop:
     def pauses(self, main_loop, monkeypatch):
         reasons = []
 
-        def record_pause(pause_type, change_state=True):
+        def record_pause(pause_type):
             reasons.append(pause_type)
 
         monkeypatch.setattr(main_loop.context.pause_manager, "pause", record_pause)
@@ -2129,7 +2129,7 @@ class TestMainLoop:
         monkeypatch.setattr(
             main_loop.context.pause_manager,
             "pause",
-            lambda pause_type, change_state=True: events.append(("pause", pause_type)),
+            lambda pause_type: events.append(("pause", pause_type)),
         )
 
         try:
@@ -3715,7 +3715,7 @@ class TestMainLoop:
         monkeypatch.setattr(
             main_loop.context.pause_manager,
             "pause",
-            lambda pause_type, change_state=True: pauses.append(pause_type),
+            lambda pause_type: pauses.append(pause_type),
         )
         monkeypatch.setattr(
             main_loop,
@@ -5527,20 +5527,10 @@ class TestMainLoop:
         # worker is about to stop, so anything still sitting in the console
         # buffer when the pause lands would stay invisible until a resume.
         pauses = []
-        # The stub RECORDS change_state instead of dropping it: that kwarg is
-        # what decides whether the worker actually reports itself PAUSED
-        # (pause_manager.py:59-62 gates transit_to(WorkerState.PAUSED) on it).
-        # With change_state=False the input queue is disabled but the state
-        # never transits, i.e. the frontend shows RUNNING while the operator
-        # sits at a breakpoint. The stub's own default is True, so an omitted
-        # kwarg records True and an explicit False records False -- which is
-        # what makes the pair discriminating rather than decorative.
         monkeypatch.setattr(
             main_loop.context.pause_manager,
             "pause",
-            lambda pause_type, change_state=True: pauses.append(
-                (pause_type, change_state)
-            ),
+            lambda pause_type: pauses.append(pause_type),
         )
         buffered_print = self._console_print("printed just before the breakpoint")
         main_loop.context.console_message_manager.put_message(buffered_print)
@@ -5577,10 +5567,7 @@ class TestMainLoop:
         assert before <= reported.timestamp <= after, (
             f"timestamp {reported.timestamp!r} outside [{before!r}, {after!r}]"
         )
-        assert pauses == [(PauseType.DEBUG_PAUSE, True)], (
-            "the debug pause must also transit the worker to PAUSED "
-            f"(change_state); recorded: {pauses}"
-        )
+        assert pauses == [PauseType.DEBUG_PAUSE]
         # The event was consumed, so a second poll reports nothing.
         assert not main_loop.context.debug_manager.has_debug_event()
         main_loop._check_and_report_debug_event()

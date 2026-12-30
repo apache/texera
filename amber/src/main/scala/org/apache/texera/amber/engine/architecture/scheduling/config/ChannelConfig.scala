@@ -26,14 +26,13 @@ case object ChannelConfig {
   def generateChannelConfigs(
       fromWorkerIds: List[ActorVirtualIdentity],
       toWorkerIds: List[ActorVirtualIdentity],
-      toPortId: PortIdentity,
       partitionInfo: PartitionInfo
   ): List[ChannelConfig] = {
     partitionInfo match {
       case HashPartition(_) | RangePartition(_, _, _) | BroadcastPartition() | UnknownPartition() =>
         fromWorkerIds.flatMap(fromWorkerId =>
           toWorkerIds.map(toWorkerId =>
-            ChannelConfig(ChannelIdentity(fromWorkerId, toWorkerId, isControl = false), toPortId)
+            ChannelConfig(ChannelIdentity(fromWorkerId, toWorkerId, isControl = false))
           )
         )
 
@@ -41,7 +40,7 @@ case object ChannelConfig {
         assert(toWorkerIds.size == 1)
         val toWorkerId = toWorkerIds.head
         fromWorkerIds.map(fromWorkerId =>
-          ChannelConfig(ChannelIdentity(fromWorkerId, toWorkerId, isControl = false), toPortId)
+          ChannelConfig(ChannelIdentity(fromWorkerId, toWorkerId, isControl = false))
         )
       case OneToOnePartition() =>
         assert(
@@ -51,7 +50,7 @@ case object ChannelConfig {
         )
         fromWorkerIds.zip(toWorkerIds).map {
           case (fromWorkerId, toWorkerId) =>
-            ChannelConfig(ChannelIdentity(fromWorkerId, toWorkerId, isControl = false), toPortId)
+            ChannelConfig(ChannelIdentity(fromWorkerId, toWorkerId, isControl = false))
         }
       case _ =>
         List()
@@ -61,6 +60,5 @@ case object ChannelConfig {
 }
 
 case class ChannelConfig(
-    channelId: ChannelIdentity,
-    toPortId: PortIdentity
+    channelId: ChannelIdentity
 )

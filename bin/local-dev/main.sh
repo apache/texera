@@ -2623,7 +2623,6 @@ svc_src_changed() {
 }
 
 build_all() {
-    BUILD_DID_RUN=false
     local log="$LOG_DIR/sbt-dist.log"
 
     # Build a whitelist of sbt project/dist targets from the non-skipped JVM
@@ -2675,7 +2674,6 @@ build_all() {
         if tui_run_with_spinner "$log" "sbt clean dist  ${DIM}(log: $log)${RESET}" \
             sbt "${sbt_opts[@]}" clean "${sbt_task[@]}"; then
             tui_ok "sbt: clean dist done"
-            BUILD_DID_RUN=true
         else
             tui_err "sbt: clean dist FAILED  ${DIM}(tail -f $log)${RESET}"
             return 1
@@ -2687,7 +2685,6 @@ build_all() {
         if tui_run_with_spinner "$log" "sbt dist  ${DIM}(log: $log)${RESET}" \
             sbt "${sbt_opts[@]}" "${sbt_task[@]}"; then
             tui_ok "sbt: dist done"
-            BUILD_DID_RUN=true
         else
             tui_err "sbt: dist FAILED  ${DIM}(tail -f $log)${RESET}"
             return 1
@@ -2696,30 +2693,28 @@ build_all() {
     # Stop any running JVMs BEFORE unzip — overwriting jars under a live JVM
     # corrupts its lazy class loads and the service silently dies later.
     # --skip'd services are left alone; the user asked us not to touch them.
-    if [[ "$BUILD_DID_RUN" == "true" ]]; then
-        local pid=""
+    local pid=""
+    for svc in "${SERVICES[@]}"; do
+        [[ "$(amap_get SVC_TYPE "$svc")" == "jvm" ]] || continue
+        is_skipped "$svc" && continue
+        pid=$(svc_running_pid "$svc")
+        [[ -z "$pid" ]] && continue
+        tui_step "$svc: pre-bouncing PID $pid (jars about to change)"
+        kill "$pid" 2>/dev/null || true
+    done
+    # Wait briefly for them to actually exit
+    local waited=0
+    while (( waited < 10 )); do
+        local still_up=0
         for svc in "${SERVICES[@]}"; do
             [[ "$(amap_get SVC_TYPE "$svc")" == "jvm" ]] || continue
             is_skipped "$svc" && continue
-            pid=$(svc_running_pid "$svc")
-            [[ -z "$pid" ]] && continue
-            tui_step "$svc: pre-bouncing PID $pid (jars about to change)"
-            kill "$pid" 2>/dev/null || true
+            [[ -n "$(svc_running_pid "$svc")" ]] && still_up=$((still_up+1))
         done
-        # Wait briefly for them to actually exit
-        local waited=0
-        while (( waited < 10 )); do
-            local still_up=0
-            for svc in "${SERVICES[@]}"; do
-                [[ "$(amap_get SVC_TYPE "$svc")" == "jvm" ]] || continue
-                is_skipped "$svc" && continue
-                [[ -n "$(svc_running_pid "$svc")" ]] && still_up=$((still_up+1))
-            done
-            (( still_up == 0 )) && break
-            sleep 0.5
-            waited=$((waited+1))
-        done
-    fi
+        (( still_up == 0 )) && break
+        sleep 0.5
+        waited=$((waited+1))
+    done
     tui_step "unzipping dist artifacts"
     local zip_glob="" unzip_dest=""
     for svc in "${SERVICES[@]}"; do

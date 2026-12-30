@@ -62,7 +62,6 @@ class TimeSeriesOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneCo
   @JsonProperty(value = "valueColumn", required = true)
   @JsonSchemaTitle("Value Column")
   @JsonPropertyDescription("The numerical column to plot on the Y-axis (e.g., Sales, Temperature).")
-  @JsonSchemaInject(json = """{"enum": "autofill"}""")
   @AutofillAttributeName
   @NotNull(message = "Value Column cannot be empty")
   var valueColumn: EncodableString = ""

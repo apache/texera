@@ -24,7 +24,6 @@ import org.apache.texera.amber.core.workflow.{
   BroadcastPartition,
   HashPartition,
   OneToOnePartition,
-  PortIdentity,
   RangePartition,
   SinglePartition,
   UnknownPartition
@@ -35,8 +34,6 @@ import org.scalatest.matchers.should.Matchers
 class ChannelConfigSpec extends AnyFlatSpec with Matchers {
   import ChannelConfigSpec._
 
-  private val port = PortIdentity(id = 0, internal = false)
-
   private def endpointsOf(configs: List[ChannelConfig]): List[(String, String)] =
     endpoints(configs.map(_.channelId))
 
@@ -46,19 +43,16 @@ class ChannelConfigSpec extends AnyFlatSpec with Matchers {
     val out = ChannelConfig.generateChannelConfigs(
       twoSenders,
       receivers,
-      port,
       HashPartition()
     )
     endpointsOf(out) shouldBe expectedCrossProduct(twoSenders, receivers)
     out.foreach(_.channelId.isControl shouldBe false)
-    out.foreach(_.toPortId shouldBe port)
   }
 
   it should "produce the full from*to cross product for BroadcastPartition" in {
     val out = ChannelConfig.generateChannelConfigs(
       twoSenders,
       twoReceivers,
-      port,
       BroadcastPartition()
     )
     endpointsOf(out) shouldBe expectedCrossProduct(twoSenders, twoReceivers)
@@ -68,7 +62,6 @@ class ChannelConfigSpec extends AnyFlatSpec with Matchers {
     val out = ChannelConfig.generateChannelConfigs(
       oneSender,
       twoReceivers,
-      port,
       RangePartition(List("k"), 0L, 100L)
     )
     endpointsOf(out) shouldBe expectedCrossProduct(oneSender, twoReceivers)
@@ -78,7 +71,6 @@ class ChannelConfigSpec extends AnyFlatSpec with Matchers {
     val out = ChannelConfig.generateChannelConfigs(
       twoSenders,
       oneReceiver,
-      port,
       UnknownPartition()
     )
     endpointsOf(out) shouldBe expectedCrossProduct(twoSenders, oneReceiver)
@@ -90,7 +82,6 @@ class ChannelConfigSpec extends AnyFlatSpec with Matchers {
     val out = ChannelConfig.generateChannelConfigs(
       senders,
       oneReceiver,
-      port,
       SinglePartition()
     )
     endpointsOf(out) shouldBe List(("w1", "u1"), ("w2", "u1"), ("w3", "u1"))
@@ -103,7 +94,6 @@ class ChannelConfigSpec extends AnyFlatSpec with Matchers {
       ChannelConfig.generateChannelConfigs(
         twoSenders,
         twoReceivers,
-        port,
         SinglePartition()
       )
     }
@@ -115,7 +105,6 @@ class ChannelConfigSpec extends AnyFlatSpec with Matchers {
     val out = ChannelConfig.generateChannelConfigs(
       senders,
       receivers,
-      port,
       OneToOnePartition()
     )
     endpointsOf(out) shouldBe List(("w1", "u1"), ("w2", "u2"), ("w3", "u3"))
@@ -129,7 +118,6 @@ class ChannelConfigSpec extends AnyFlatSpec with Matchers {
       ChannelConfig.generateChannelConfigs(
         senders,
         twoReceivers,
-        port,
         OneToOnePartition()
       )
     }
@@ -137,7 +125,6 @@ class ChannelConfigSpec extends AnyFlatSpec with Matchers {
       ChannelConfig.generateChannelConfigs(
         oneSender,
         receivers,
-        port,
         OneToOnePartition()
       )
     }
@@ -147,13 +134,12 @@ class ChannelConfigSpec extends AnyFlatSpec with Matchers {
 
   // The previous block ended with `"OneToOnePartition" should ...`, so switch
   // back to `generateChannelConfigs` here. Otherwise the empty-input cases
-  // (which exercise Hash/Broadcast arms too) and the toPortId test below
-  // would be reported as `"OneToOnePartition" should ...`.
+  // (which exercise Hash/Broadcast arms too) would be reported as
+  // `"OneToOnePartition" should ...`.
   "generateChannelConfigs" should "return an empty list when fromWorkerIds is empty (cross-product arm)" in {
     val out = ChannelConfig.generateChannelConfigs(
       Nil,
       twoReceivers,
-      port,
       HashPartition()
     )
     out shouldBe empty
@@ -163,7 +149,6 @@ class ChannelConfigSpec extends AnyFlatSpec with Matchers {
     val out = ChannelConfig.generateChannelConfigs(
       twoSenders,
       Nil,
-      port,
       HashPartition()
     )
     out shouldBe empty
@@ -173,23 +158,9 @@ class ChannelConfigSpec extends AnyFlatSpec with Matchers {
     val out = ChannelConfig.generateChannelConfigs(
       Nil,
       Nil,
-      port,
       OneToOnePartition()
     )
     out shouldBe empty
-  }
-
-  // ----- toPortId propagation -----
-
-  it should "propagate the same toPortId onto every produced ChannelConfig" in {
-    val customPort = PortIdentity(id = 7, internal = true)
-    val out = ChannelConfig.generateChannelConfigs(
-      twoSenders,
-      twoReceivers,
-      customPort,
-      BroadcastPartition()
-    )
-    out.foreach(_.toPortId shouldBe customPort)
   }
 }
 

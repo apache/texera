@@ -70,8 +70,7 @@ trait SeqTupleLike extends TupleLike with SchemaEnforceable {
 
 }
 
-trait MapTupleLike extends SeqTupleLike with SchemaEnforceable {
-  override def inMemSize: Long = ???
+trait MapTupleLike extends SeqTupleLike {
   def fieldMappings: Map[String, Any]
   override def getFields: Array[Any] = fieldMappings.values.toArray
 
