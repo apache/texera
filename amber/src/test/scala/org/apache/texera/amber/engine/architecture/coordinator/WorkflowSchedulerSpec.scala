@@ -44,59 +44,19 @@ import org.apache.texera.amber.engine.architecture.scheduling.{CostBasedSchedule
 import org.apache.texera.amber.engine.architecture.sendsemantics.partitionings.RoundRobinPartitioning
 import org.apache.texera.amber.engine.common.virtualidentity.util.COORDINATOR
 import org.apache.texera.amber.engine.e2e.TestUtils.buildWorkflow
+import org.apache.texera.amber.engine.e2e.TestWorkflows.{
+  buildHeaderlessCsvKeywordWorkflow,
+  buildJoinWorkflow,
+  link
+}
 import org.apache.texera.amber.operator.split.SplitOpDesc
 import org.apache.texera.amber.operator.union.UnionOpDesc
-import org.apache.texera.amber.operator.{LogicalOp, TestOperators}
-import org.apache.texera.common.compiler.model.LogicalLink
+import org.apache.texera.amber.operator.TestOperators
 import org.scalatest.flatspec.AnyFlatSpec
 
 import java.net.URI
 
 class WorkflowSchedulerSpec extends AnyFlatSpec {
-
-  private def buildHeaderlessCsvKeywordWorkflow(
-      context: WorkflowContext = new WorkflowContext()
-  ) = {
-    val csvOpDesc = TestOperators.headerlessSmallCsvScanOpDesc()
-    val keywordOpDesc = TestOperators.keywordSearchOpDesc("column-1", "Asia")
-    buildWorkflow(
-      List(csvOpDesc, keywordOpDesc),
-      List(
-        LogicalLink(
-          csvOpDesc.operatorIdentifier,
-          PortIdentity(0),
-          keywordOpDesc.operatorIdentifier,
-          PortIdentity(0)
-        )
-      ),
-      context
-    )
-  }
-
-  /** csv1 -> join (build, port 0), csv2 -> join (probe, port 1). */
-  private def buildJoinWorkflow(context: WorkflowContext = new WorkflowContext()) = {
-    val csv1 = TestOperators.headerlessSmallCsvScanOpDesc()
-    val csv2 = TestOperators.headerlessSmallCsvScanOpDesc()
-    val join = TestOperators.joinOpDesc("column-1", "column-1")
-    buildWorkflow(
-      List(csv1, csv2, join),
-      List(
-        LogicalLink(
-          csv1.operatorIdentifier,
-          PortIdentity(0),
-          join.operatorIdentifier,
-          PortIdentity(0)
-        ),
-        LogicalLink(
-          csv2.operatorIdentifier,
-          PortIdentity(0),
-          join.operatorIdentifier,
-          PortIdentity(1)
-        )
-      ),
-      context
-    )
-  }
 
   /**
     * csv -> split; split's port 0 -> keyword A and port 1 -> keyword B. With `withUnion`, A and
@@ -113,20 +73,9 @@ class WorkflowSchedulerSpec extends AnyFlatSpec {
     val keywordA = TestOperators.keywordSearchOpDesc("column-1", "Asia")
     val keywordB = TestOperators.keywordSearchOpDesc("column-1", "Asia")
     val union = new UnionOpDesc()
-    def logicalLink(from: LogicalOp, fromPort: Int, to: LogicalOp) =
-      LogicalLink(
-        from.operatorIdentifier,
-        PortIdentity(fromPort),
-        to.operatorIdentifier,
-        PortIdentity(0)
-      )
     val splitLinks =
-      List(
-        logicalLink(csv, 0, split),
-        logicalLink(split, 0, keywordA),
-        logicalLink(split, 1, keywordB)
-      )
-    val unionLinks = List(logicalLink(keywordA, 0, union), logicalLink(keywordB, 0, union))
+      List(link(csv, split), link(split, keywordA), link(split, keywordB, fromPort = 1))
+    val unionLinks = List(link(keywordA, union), link(keywordB, union))
     val workflow =
       if (withUnion)
         buildWorkflow(
@@ -629,30 +578,10 @@ class WorkflowSchedulerSpec extends AnyFlatSpec {
     val workflow = buildWorkflow(
       List(upstreamScan, upstreamFilter, probeFilter, join),
       List(
-        LogicalLink(
-          upstreamScan.operatorIdentifier,
-          PortIdentity(0),
-          upstreamFilter.operatorIdentifier,
-          PortIdentity(0)
-        ),
-        LogicalLink(
-          upstreamFilter.operatorIdentifier,
-          PortIdentity(0),
-          join.operatorIdentifier,
-          PortIdentity(0)
-        ),
-        LogicalLink(
-          upstreamFilter.operatorIdentifier,
-          PortIdentity(0),
-          probeFilter.operatorIdentifier,
-          PortIdentity(0)
-        ),
-        LogicalLink(
-          probeFilter.operatorIdentifier,
-          PortIdentity(0),
-          join.operatorIdentifier,
-          PortIdentity(1)
-        )
+        link(upstreamScan, upstreamFilter),
+        link(upstreamFilter, join),
+        link(upstreamFilter, probeFilter),
+        link(probeFilter, join, toPort = 1)
       ),
       context
     )

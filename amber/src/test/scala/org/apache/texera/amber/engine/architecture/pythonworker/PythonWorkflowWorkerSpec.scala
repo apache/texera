@@ -36,7 +36,6 @@ import org.apache.pekko.testkit.{ImplicitSender, TestActorRef, TestKit, TestProb
 import org.apache.texera.amber.clustering.SingleNodeListener
 import org.apache.texera.amber.core.WorkflowRuntimeException
 import org.apache.texera.amber.core.virtualidentity.{ActorVirtualIdentity, ChannelIdentity}
-import org.apache.texera.amber.core.workflow.{PortIdentity, WorkflowContext}
 import org.apache.texera.amber.engine.architecture.common.WorkflowActor
 import org.apache.texera.amber.engine.architecture.coordinator.{
   Coordinator,
@@ -53,9 +52,7 @@ import org.apache.texera.amber.engine.common.ambermessage.WorkflowFIFOMessage
 import org.apache.texera.amber.engine.common.ambermessage.WorkflowMessage.getInMemSize
 import org.apache.texera.amber.engine.architecture.scheduling.config.WorkerConfig
 import org.apache.texera.amber.engine.common.AmberRuntime
-import org.apache.texera.amber.engine.e2e.TestUtils.buildWorkflow
-import org.apache.texera.amber.operator.TestOperators
-import org.apache.texera.common.compiler.model.LogicalLink
+import org.apache.texera.amber.engine.e2e.TestWorkflows.buildHeaderlessCsvKeywordWorkflow
 import org.apache.texera.common.config.{PythonUtils, UdfConfig}
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.flatspec.AnyFlatSpecLike
@@ -343,20 +340,7 @@ class PythonWorkflowWorkerSpec
 
   /** A real coordinator, as `CoordinatorSpec` builds one, reporting to `client`. */
   private def newCoordinator(client: TestProbe, name: String): TestActorRef[Coordinator] = {
-    val csv = TestOperators.headerlessSmallCsvScanOpDesc()
-    val keyword = TestOperators.keywordSearchOpDesc("column-1", "Asia")
-    val workflow = buildWorkflow(
-      List(csv, keyword),
-      List(
-        LogicalLink(
-          csv.operatorIdentifier,
-          PortIdentity(0),
-          keyword.operatorIdentifier,
-          PortIdentity(0)
-        )
-      ),
-      new WorkflowContext()
-    )
+    val workflow = buildHeaderlessCsvKeywordWorkflow()
     TestActorRef[Coordinator](
       Coordinator.props(workflow.context, workflow.physicalPlan, CoordinatorConfig.default),
       client.ref,

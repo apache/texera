@@ -25,7 +25,6 @@ import org.apache.pekko.actor.{ActorSystem, Props}
 import org.apache.pekko.testkit.{ImplicitSender, TestKit}
 import org.apache.pekko.util.Timeout
 import org.apache.texera.amber.clustering.SingleNodeListener
-import org.apache.texera.amber.core.workflow.PortIdentity
 import org.apache.texera.amber.engine.common.AmberRuntime
 import org.apache.texera.amber.engine.e2e.TestUtils.{
   cleanupWorkflowExecutionData,
@@ -34,7 +33,6 @@ import org.apache.texera.amber.engine.e2e.TestUtils.{
 }
 import org.apache.texera.amber.operator.TestOperators
 import org.apache.texera.amber.operator.source.scan.text.TextInputSourceOpDesc
-import org.apache.texera.common.compiler.model.LogicalLink
 import org.scalatest.{BeforeAndAfterAll, BeforeAndAfterEach, Outcome, Retries}
 import org.scalatest.flatspec.AnyFlatSpecLike
 
@@ -89,18 +87,10 @@ abstract class RetryingDatabaseE2ESpec(
     try {
       val src = new TextInputSourceOpDesc()
       src.textInput = "warmup"
-      val udf = TestOperators.pythonOpDesc()
-      val workflow = TestUtils.buildWorkflow(
-        List(src, udf),
-        List(
-          LogicalLink(
-            src.operatorIdentifier,
-            PortIdentity(),
-            udf.operatorIdentifier,
-            PortIdentity()
-          )
-        ),
-        TestUtils.workflowContext(specId)
+      val workflow = TestWorkflows.buildLinearWorkflow(
+        TestUtils.workflowContext(specId),
+        src,
+        TestOperators.pythonOpDesc()
       )
       TestUtils.runWorkflowAndReadTerminalResults(system, workflow, warmupCap)
     } catch {

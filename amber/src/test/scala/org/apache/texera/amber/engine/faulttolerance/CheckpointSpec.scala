@@ -21,7 +21,7 @@ package org.apache.texera.amber.engine.faulttolerance
 
 import org.apache.pekko.actor.{ActorSystem, Props}
 import org.apache.texera.amber.clustering.SingleNodeListener
-import org.apache.texera.amber.core.workflow.{PortIdentity, WorkflowContext}
+import org.apache.texera.amber.core.workflow.WorkflowContext
 import org.apache.texera.amber.engine.architecture.coordinator.{
   CoordinatorConfig,
   CoordinatorProcessor
@@ -31,9 +31,8 @@ import org.apache.texera.amber.engine.architecture.worker.WorkflowWorker.DPInput
 import org.apache.texera.amber.engine.common.SerializedState.{CP_STATE_KEY, DP_STATE_KEY}
 import org.apache.texera.amber.engine.common.virtualidentity.util.{COORDINATOR, SELF}
 import org.apache.texera.amber.engine.common.{AmberRuntime, CheckpointState}
-import org.apache.texera.amber.engine.e2e.TestUtils.buildWorkflow
+import org.apache.texera.amber.engine.e2e.TestWorkflows.buildLinearWorkflow
 import org.apache.texera.amber.operator.TestOperators
-import org.apache.texera.common.compiler.model.LogicalLink
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.flatspec.AnyFlatSpecLike
 
@@ -43,19 +42,10 @@ class CheckpointSpec extends AnyFlatSpecLike with BeforeAndAfterAll {
 
   var system: ActorSystem = _
 
-  val csvOpDesc = TestOperators.mediumCsvScanOpDesc()
-  val keywordOpDesc = TestOperators.keywordSearchOpDesc("Region", "Asia")
-  val workflow = buildWorkflow(
-    List(csvOpDesc, keywordOpDesc),
-    List(
-      LogicalLink(
-        csvOpDesc.operatorIdentifier,
-        PortIdentity(),
-        keywordOpDesc.operatorIdentifier,
-        PortIdentity()
-      )
-    ),
-    new WorkflowContext()
+  val workflow = buildLinearWorkflow(
+    new WorkflowContext(),
+    TestOperators.mediumCsvScanOpDesc(),
+    TestOperators.keywordSearchOpDesc("Region", "Asia")
   )
 
   override def beforeAll(): Unit = {
