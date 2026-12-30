@@ -139,6 +139,7 @@ lazy val Auth = (project in file("common/auth"))
 lazy val ConfigService = (project in file("config-service"))
   .dependsOn(Auth, Config, DAO, Resource, Observability)
   .dependsOn(DAO % "test->test") // reuse MockTexeraDB embedded Postgres in tests
+  .dependsOn(Resource % "test->test") // reuse ServiceRunBehaviors in tests
   .settings(commonModuleSettings)
   .settings(
     dependencyOverrides ++= Seq(
@@ -157,6 +158,7 @@ lazy val AccessControlService = (project in file("access-control-service"))
   )
   .configs(Test)
   .dependsOn(DAO % "test->test", Auth % "test->test")
+  .dependsOn(Resource % "test->test") // reuse ServiceRunBehaviors in tests
   .settings(computingUnitSharingTestSettings)
 
 //This Scala module defines a pyb"..." macro-based DSL for composing Python code templates as an immutable PythonTemplateBuilder.
@@ -202,6 +204,7 @@ lazy val ComputingUnitManagingService = (project in file("computing-unit-managin
   .settings(commonModuleSettings)
   .configs(Test)
   .dependsOn(DAO % "test->test", Auth % "test->test") // reuse MockTexeraDB embedded Postgres in tests
+  .dependsOn(Resource % "test->test") // reuse ServiceRunBehaviors in tests
   .settings(
     // MockTexeraDB swaps a JVM-wide singleton (SqlServer's embedded Postgres),
     // so run suites serially to avoid cross-suite races.
@@ -260,6 +263,7 @@ lazy val WorkflowCompilingService = (project in file("workflow-compiling-service
   .dependsOn(WorkflowCompiler, Auth, Config, Resource, Observability)
   .configs(Test)
   .dependsOn(DAO % "test->test") // reuse MockTexeraDB embedded Postgres in tests
+  .dependsOn(Resource % "test->test") // reuse ServiceRunBehaviors in tests
   .dependsOn(WorkflowOperator % "test->test") // reuse PythonWorkerPool in verify tests
   .settings(commonModuleSettings)
   .settings(
@@ -325,12 +329,14 @@ lazy val NotebookMigrationService = (project in file("notebook-migration-service
     )
   )
   .dependsOn(DAO % "test->test") // test scope dependency
+  .dependsOn(Resource % "test->test") // reuse ServiceRunBehaviors in tests
 
 lazy val ResultService = (project in file("result-service"))
   .dependsOn(WorkflowCore, Auth, Config, Resource, Observability)
   .settings(commonModuleSettings)
   .configs(Test)
   .dependsOn(DAO % "test->test") // reuse MockTexeraDB embedded Postgres in tests
+  .dependsOn(Resource % "test->test") // reuse ServiceRunBehaviors in tests
   .dependsOn(WorkflowCore % "test->test") // reuse LocalHadoopIcebergCatalog in tests
   .settings(
     dependencyOverrides ++= Seq(
