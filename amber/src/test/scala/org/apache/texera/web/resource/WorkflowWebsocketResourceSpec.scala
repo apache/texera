@@ -1028,7 +1028,8 @@ class WorkflowWebsocketResourceSpec
 
     val store = execution.executionStateStore.metadataStore
     // Two seeded errors of two different types. With only the new error in play the filter would
-    // have nothing to remove, so deleting it entirely would leave the test green.
+    // have nothing to remove, so deleting it entirely would leave the test green. Neither names an
+    // operator, as when a run fails for no particular one, so only the type tells them apart.
     store.updateState(
       _.addFatalErrors(
         WorkflowFatalError(
@@ -1038,7 +1039,13 @@ class WorkflowWebsocketResourceSpec
           "",
           "unknown operator"
         ),
-        WorkflowFatalError(EXECUTION_FAILURE, Timestamp(Instant.now), "runtime failure", "", "op-b")
+        WorkflowFatalError(
+          EXECUTION_FAILURE,
+          Timestamp(Instant.now),
+          "runtime failure",
+          "",
+          "unknown operator"
+        )
       )
     )
 

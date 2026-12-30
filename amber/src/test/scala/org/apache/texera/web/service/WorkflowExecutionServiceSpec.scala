@@ -23,6 +23,7 @@ import com.google.protobuf.timestamp.Timestamp
 import io.reactivex.rxjava3.disposables.Disposable
 import org.apache.pekko.actor.ActorSystem
 import org.apache.pekko.testkit.TestKit
+import org.apache.texera.amber.core.tuple.{Attribute, AttributeType}
 import org.apache.texera.amber.core.virtualidentity.{
   ExecutionIdentity,
   PhysicalOpIdentity,
@@ -32,6 +33,7 @@ import org.apache.texera.amber.core.workflow.{
   CachedResult,
   GlobalPortIdentity,
   PortIdentity,
+  RepositoryMounts,
   WorkflowContext,
   WorkflowSettings
 }
@@ -46,7 +48,11 @@ import org.apache.texera.amber.engine.common.client.AmberClient
 import org.apache.texera.amber.operator.limit.LimitOpDesc
 import org.apache.texera.amber.operator.source.scan.csv.CSVScanSourceOpDesc
 import org.apache.texera.amber.operator.source.scan.text.TextInputSourceOpDesc
+import org.apache.texera.amber.operator.udf.UiUDFParameter
+import org.apache.texera.amber.operator.udf.python.source.PythonUDFSourceOpDescV2
 import org.apache.texera.dao.MockTexeraDB
+import org.apache.texera.dao.TestRows.{newDataset, newDatasetVersion}
+import org.apache.texera.dao.jooq.generated.tables.daos.{DatasetDao, DatasetVersionDao}
 import org.apache.texera.web.{ExecutionDatabaseTestSupport, WebsocketInput}
 import org.apache.texera.web.model.websocket.event.{
   TexeraWebSocketEvent,
@@ -176,13 +182,18 @@ class WorkflowExecutionServiceSpec
     }
   }
 
+  /** Thrown where a run would start its engine, which is out of reach here (see above). */
+  private class EngineNotStarted extends RuntimeException
+
   private def buildService(
       store: ExecutionStateStore,
       errorHandler: Throwable => Unit = (_: Throwable) => (),
       logicalPlan: LogicalPlanPojo =
         LogicalPlanPojo(List.empty, List.empty, List.empty, List.empty),
       settings: WorkflowSettings = WorkflowSettings(),
-      releaseSlot: () => Unit = () => ()
+      releaseSlot: () => Unit = () => (),
+      context: WorkflowContext = new WorkflowContext(),
+      uid: Integer = 1 // for the tests that resolve no file
   ): WorkflowExecutionService = {
     val request = WorkflowExecuteRequest(
       executionName = "test",
@@ -196,16 +207,18 @@ class WorkflowExecutionServiceSpec
     )
     new WorkflowExecutionService(
       null,
-      new WorkflowContext(),
+      context,
       null,
       request,
       store,
       errorHandler,
-      Integer.valueOf(1), // uid; these tests never resolve a file
+      uid,
       None,
       new URI("vfs:///test"),
       releaseSlot
-    )
+    ) {
+      override protected def createAmberRuntime(): AmberClient = throw new EngineNotStarted
+    }
   }
 
   /** Subscribe to the metadata store's websocket-event stream and collect events. */
@@ -356,10 +369,8 @@ class WorkflowExecutionServiceSpec
     )
 
     // This is the assertion that pins the early `return`, and it has to wrap the call itself:
-    // without the `return` the run falls through to `createAmberRuntime`, dereferences the still
-    // null `workflow` on the way in, and throws out of `executeWorkflow` -- which is also what
-    // keeps a "unit" test out of the live-runtime half on whatever actor system the shared JVM
-    // holds.
+    // without the `return` the run falls through to `createAmberRuntime`, which throws here, out
+    // of `executeWorkflow`.
     var setupFailure: Option[Throwable] = None
     noException should be thrownBy { setupFailure = service.executeWorkflow() }
 
@@ -395,7 +406,6 @@ class WorkflowExecutionServiceSpec
   }
 
   it should "execute the plan that it deserializes, on its own computing unit" in {
-    class EngineNotStarted extends RuntimeException
     val text = new TextInputSourceOpDesc()
     text.textInput = "a\nb"
     val limit = new LimitOpDesc()
@@ -411,10 +421,11 @@ class WorkflowExecutionServiceSpec
       warehouse = Some("my-warehouse"),
       matchedResults = Map(savedText -> CachedResult(new URI("vfs:///saved-text"), Some(2L)))
     )
-    val request = WorkflowExecuteRequest(
-      executionName = "test",
-      engineVersion = "test",
-      logicalPlan = LogicalPlanPojo(
+    val settings = WorkflowSettings(dataTransferBatchSize = 137)
+    val service = buildService(
+      new ExecutionStateStore(),
+      err => fail(err),
+      LogicalPlanPojo(
         List(text, limit),
         List(
           LogicalLink(
@@ -427,25 +438,9 @@ class WorkflowExecutionServiceSpec
         List.empty,
         List.empty
       ),
-      replayFromExecution = None,
-      workflowSettings = WorkflowSettings(dataTransferBatchSize = 137),
-      emailNotificationEnabled = false,
-      computingUnitId = testCuid,
-      warehouseId = None
+      settings,
+      context = context
     )
-    val service = new WorkflowExecutionService(
-      null,
-      context,
-      null,
-      request,
-      new ExecutionStateStore(),
-      err => fail(err),
-      testUid,
-      None,
-      new URI("vfs:///test")
-    ) {
-      override protected def createAmberRuntime(): AmberClient = throw new EngineNotStarted
-    }
     an[EngineNotStarted] should be thrownBy service.executeWorkflow()
 
     val workflow = service.workflow
@@ -463,7 +458,38 @@ class WorkflowExecutionServiceSpec
     workflow.context.workflowSettings.outputPortsNeedingStorage
       .map(_.opId.logicalOpId) shouldBe Set(limit.operatorIdentifier)
     // The service's own context stays what the user asked for.
-    context.workflowSettings shouldBe request.workflowSettings
+    context.workflowSettings shouldBe settings
+  }
+
+  it should "find the dataset of a UDF only if the user who runs it can read it" in {
+    val dataset = newDataset("measurements", testUid, did = 1, "dataset-1")
+    new DatasetDao(getDSLContext.configuration()).insert(dataset)
+    new DatasetVersionDao(getDSLContext.configuration()).insert(newDatasetVersion(dataset, "d4t4"))
+    val parameter = new UiUDFParameter
+    parameter.attribute = new Attribute("DATA", AttributeType.STRING)
+    parameter.inputType = "dataset"
+    parameter.value = s"/dataset/u$testUid@example.com/measurements/v1"
+    val udf = new PythonUDFSourceOpDescV2
+    udf.code = """from pytexera import *
+        |
+        |class GenerateOperator(UDFSourceOperator):
+        |    def produce(self):
+        |        yield
+        |""".stripMargin
+    udf.uiParameters = List(parameter)
+    val plan = LogicalPlanPojo(List(udf), List.empty, List.empty, List.empty)
+
+    val service =
+      buildService(new ExecutionStateStore(), err => fail(err), logicalPlan = plan, uid = testUid)
+    an[EngineNotStarted] should be thrownBy service.executeWorkflow()
+    service.workflow.physicalPlan.operators.map(_.repositoryMounts) shouldBe
+      Set(Some(RepositoryMounts(Set("dataset-1:d4t4"))))
+
+    // The dataset is private, so the run of any other user stops here.
+    val setupFailure =
+      buildService(new ExecutionStateStore(), logicalPlan = plan, uid = testUid + 1)
+        .executeWorkflow()
+    setupFailure.map(_.getMessage).getOrElse("") should include(s"${parameter.value} not found")
   }
 
   "WorkflowExecutionService" should "shut the client down and unsubscribe every runtime service on teardown" in {

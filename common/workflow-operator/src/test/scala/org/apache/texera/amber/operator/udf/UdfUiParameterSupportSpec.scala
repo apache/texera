@@ -280,7 +280,10 @@ class UdfUiParameterSupportSpec extends AnyFlatSpec with Matchers {
       .code
   }
 
-  /** What `command` prints when it runs on the unit that mounts repositories in `mountRoot`. */
+  /**
+    * What `command` prints when it runs on the unit that mounts repositories in `mountRoot`. Its
+    * paths have a `/` between the directories, also on Windows.
+    */
   private def outputOnUnit(mountRoot: String, command: String*): List[String] = {
     val output = Files.createTempFile("udf-on-unit-", ".log")
     val builder = new ProcessBuilder(command: _*)
@@ -291,7 +294,7 @@ class UdfUiParameterSupportSpec extends AnyFlatSpec with Matchers {
     try {
       process.waitFor(60, TimeUnit.SECONDS) shouldBe true
       withClue(Files.readString(output)) { process.exitValue() shouldBe 0 }
-      Files.readString(output).linesIterator.toList
+      Files.readString(output).replace('\\', '/').linesIterator.toList
     } finally {
       process.destroyForcibly()
       Files.deleteIfExists(output)
@@ -335,16 +338,19 @@ class UdfUiParameterSupportSpec extends AnyFlatSpec with Matchers {
   }
 
   "The code of a Java UDF" should "read from the directories of the unit that it runs on" in {
-    withFile("udf", codeOf(java(workers = 1))) { file =>
-      units.foreach { unit =>
-        outputOnUnit(
-          unit,
-          Paths.get(System.getProperty("java.home"), "bin", "java").toString,
-          "-cp",
-          System.getProperty("java.class.path"),
-          "org.apache.texera.amber.operator.udf.JavaUdfFieldsProbe",
-          file
-        ) shouldBe valuesOnUnit(unit)
+    // In an argument file, because the class path is too long for a command line on Windows.
+    val classPath = System.getProperty("java.class.path").replace('\\', '/')
+    withFile("class-path", "-cp \"" + classPath + "\"") { arguments =>
+      withFile("udf", codeOf(java(workers = 1))) { file =>
+        units.foreach { unit =>
+          outputOnUnit(
+            unit,
+            Paths.get(System.getProperty("java.home"), "bin", "java").toString,
+            s"@$arguments",
+            "org.apache.texera.amber.operator.udf.JavaUdfFieldsProbe",
+            file
+          ) shouldBe valuesOnUnit(unit)
+        }
       }
     }
   }
