@@ -269,6 +269,18 @@ class TexeraWebSocketRequestSpec extends AnyFlatSpec with Matchers {
     req.replayFromExecution shouldBe Some(ReplayExecutionInfo(91L, "interaction-7"))
   }
 
+  it should "bind a time limit, and leave a request without one unlimited" in {
+    // The canvas sends none; the agent service does.
+    val limited =
+      read(frame("WorkflowExecuteRequest", executeFields + ""","timeoutSeconds":255"""))
+        .asInstanceOf[WorkflowExecuteRequest]
+    limited.timeoutSeconds shouldBe Some(255)
+
+    val unlimited =
+      read(frame("WorkflowExecuteRequest", executeFields)).asInstanceOf[WorkflowExecuteRequest]
+    unlimited.timeoutSeconds shouldBe None
+  }
+
   "the python request payloads" should "bind each wire field to the matching parameter" in {
     // All values differ, so any transposition (or a renamed JSON property) fails.
     val evaluate = read(

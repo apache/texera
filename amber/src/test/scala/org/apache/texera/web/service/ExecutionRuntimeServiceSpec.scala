@@ -34,6 +34,7 @@ import org.apache.texera.amber.engine.architecture.rpc.controlreturns.{
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState._
 import org.apache.texera.amber.engine.architecture.rpc.coordinatorservice.CoordinatorServiceFs2Grpc
 import org.apache.texera.amber.engine.architecture.worker.WorkflowWorker.FaultToleranceConfig
+import org.apache.texera.amber.engine.common.executionruntimestate.ExecutionMetadataStore
 import org.apache.texera.web.WebsocketInput
 import org.apache.texera.web.model.websocket.request.{
   WorkflowCheckpointRequest,
@@ -172,6 +173,27 @@ class ExecutionRuntimeServiceSpec
       f.stateStore.statsStore.getState.endTimeStamp should be > 0L
       f.errors shouldBe empty
     } finally f.close()
+  }
+
+  it should "stop the engine of a failed run that is killed, and leave the run failed" in {
+    // An error in a callback marks the run FAILED but does not stop its engine.
+    val f = fixture()
+    f.stateStore.metadataStore.updateState(_.withState(FAILED))
+    // The run's slot is freed with the first update of its state after the engine has stopped.
+    var updatedAfterStop = false
+    val updates = f.stateStore.metadataStore.getStateObservable
+      .subscribe((_: ExecutionMetadataStore) => updatedAfterStop ||= f.client.isShutDown)
+    try {
+      f.wsInput.onNext(WorkflowKillRequest(), None)
+
+      f.client.shutdownCount shouldBe 1
+      f.stateStore.metadataStore.getState.state shouldBe FAILED
+      updatedAfterStop shouldBe true
+      f.errors shouldBe empty
+    } finally {
+      updates.dispose()
+      f.close()
+    }
   }
 
   it should "dispatch a non-estimation checkpoint request below the configured log URI" in {

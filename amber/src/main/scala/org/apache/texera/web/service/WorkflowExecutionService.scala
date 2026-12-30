@@ -35,7 +35,7 @@ import org.apache.texera.web.model.websocket.event.{
   WorkflowErrorEvent,
   WorkflowStateEvent
 }
-import org.apache.texera.web.model.websocket.request.WorkflowExecuteRequest
+import org.apache.texera.web.model.websocket.request.{WorkflowExecuteRequest, WorkflowKillRequest}
 import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowExecutionsResource
 import org.apache.texera.web.storage.ExecutionStateStore
 import org.apache.texera.web.storage.ExecutionStateStore.updateWorkflowState
@@ -43,6 +43,7 @@ import org.apache.texera.web.{ComputingUnitMaster, SubscriptionManager, Websocke
 import org.apache.texera.common.compiler.{CompilationErrorHandling, WorkflowCompiler}
 
 import java.net.URI
+import java.util.concurrent.TimeUnit
 import scala.collection.mutable
 
 object WorkflowExecutionService {
@@ -102,6 +103,24 @@ class WorkflowExecutionService(
 
   workflowContext.workflowSettings = request.workflowSettings
   val wsInput = new WebsocketInput(errorHandler)
+
+  // Kill the run at its request's time limit, counted from its start. The client that set the limit
+  // may be gone by then, so nothing else would stop a run that never ends.
+  request.timeoutSeconds.foreach { seconds =>
+    addSubscription(
+      executionStateStore.metadataStore.getStateObservable
+        .filter((state: ExecutionMetadataStore) => state.state == READY)
+        .firstElement()
+        .delay(seconds, TimeUnit.SECONDS)
+        .filter((_: ExecutionMetadataStore) => !hasEnded)
+        .subscribe { (_: ExecutionMetadataStore) =>
+          logger.info(
+            s"execution ${workflowContext.executionId.id} reached its limit of $seconds seconds, killing it"
+          )
+          wsInput.onNext(WorkflowKillRequest(), uidOpt = None)
+        }
+    )
+  }
 
   private def createStateEvent(state: ExecutionMetadataStore): WorkflowStateEvent = {
     if (state.isRecovering && state.state != COMPLETED) {
