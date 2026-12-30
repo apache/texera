@@ -743,6 +743,7 @@ describe("ConsoleFrameComponent", () => {
       });
       // the box is emptied after submitting, so the next command starts clean
       expect(input.value).toBe("");
+      flush();
     }));
 
     it("narrows the command to the worker picked in the target-worker dropdown", fakeAsync(() => {

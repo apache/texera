@@ -1180,6 +1180,7 @@ describe("WorkflowEditorComponent", () => {
         vi.spyOn(validationWorkflowService, "validateOperator").mockReturnValue({ isValid: true });
 
         workflowActionService.addOperator(mockScanPredicate, mockPoint);
+        fixture.detectChanges();
 
         expect(getStroke(mockScanPredicate.operatorID)).toBe("green");
       });
@@ -1249,6 +1250,7 @@ describe("WorkflowEditorComponent", () => {
         // result must paint red.
         vi.spyOn(workflowStatusService, "getCurrentState").mockReturnValue({});
         workflowActionService.addOperator(mockScanPredicate, mockPoint);
+        fixture.detectChanges();
 
         (component as any).applyOperatorStateAndBorder(mockScanPredicate.operatorID, { isValid: false, messages: {} });
 
@@ -1266,6 +1268,7 @@ describe("WorkflowEditorComponent", () => {
         const applyBorderSpy = vi.spyOn(component as any, "applyOperatorStateAndBorder");
 
         workflowActionService.addOperator(mockScanPredicate, mockPoint);
+        fixture.detectChanges();
 
         expect(applyBorderSpy).toHaveBeenCalledWith(mockScanPredicate.operatorID, { isValid: true });
       });

@@ -1158,6 +1158,7 @@ describe("ResultTableFrameComponent", () => {
     it("renders no statistics row while no column has statistics", () => {
       component.operatorId = "op1";
       component.setupResultTable([SAMPLE_ROW], 1);
+      component.isFrontPagination = false;
       component.tableStats = {};
       fixture.detectChanges();
 
@@ -1170,6 +1171,7 @@ describe("ResultTableFrameComponent", () => {
       setExport(true);
       component.operatorId = "op1";
       component.setupResultTable([SAMPLE_ROW], 1);
+      component.isFrontPagination = false;
       component.tableStats = {
         name: {
           min: 1,

@@ -358,6 +358,7 @@ describe("LeftPanelComponent", () => {
 
     it("clicking a tab in the expanded dock switches frames", () => {
       component.width = 300;
+      component.isDocked = false;
       fixture.detectChanges();
 
       const settingsTab = tabForFrame("dock", 3);

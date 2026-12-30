@@ -370,6 +370,7 @@ describe("PowerButtonComponent", () => {
     });
 
     it("is a no-op when the veid is not in availableDbPves", () => {
+      component.pves = [];
       component.availableDbPves = [makeSaved({ pandas: "==2.0.0" })];
 
       component.installFromSavedPve(SAVED_VEID + 999);

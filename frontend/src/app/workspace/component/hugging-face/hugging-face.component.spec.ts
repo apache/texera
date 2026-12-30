@@ -17,7 +17,7 @@
  * under the License.
  */
 
-import { ComponentFixture, TestBed, fakeAsync, tick } from "@angular/core/testing";
+import { ComponentFixture, TestBed, discardPeriodicTasks, fakeAsync, tick } from "@angular/core/testing";
 import { HttpClientTestingModule, HttpTestingController } from "@angular/common/http/testing";
 import { By } from "@angular/platform-browser";
 import { FormControl, FormGroup, UntypedFormGroup } from "@angular/forms";
@@ -508,6 +508,7 @@ describe("HuggingFaceComponent (TestBed)", () => {
       invalidateHuggingFaceModelCache();
       component.tasksError = "previous error";
       component.retryTasksLoad();
+      tick();
 
       const tasksReq = http.expectOne(`${API}/huggingface/tasks`);
       tasksReq.flush(buildTaskResponse());
@@ -990,6 +991,7 @@ describe("HuggingFaceComponent (TestBed)", () => {
       http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
       http.match(req => req.url.startsWith(`${API}/huggingface/models`)).forEach(req => req.flush([]));
       fixture2.destroy();
+      discardPeriodicTasks();
     }));
   });
 
@@ -1076,6 +1078,7 @@ describe("HuggingFaceComponent (TestBed)", () => {
       // Clean up: flush comp1's pending model request, discard comp2's poll
       http.expectOne(req => req.url.startsWith(`${API}/huggingface/models`)).flush(buildModels(3));
       fixture2.destroy();
+      discardPeriodicTasks();
     }));
 
     it("should enter task poll path (tasksLoading=true) when another instance is already fetching tasks", fakeAsync(() => {
@@ -1100,6 +1103,7 @@ describe("HuggingFaceComponent (TestBed)", () => {
       http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
       http.match(req => req.url.startsWith(`${API}/huggingface/models`)).forEach(req => req.flush([]));
       fixture2.destroy();
+      discardPeriodicTasks();
     }));
 
     it("should clear error and re-fetch models on retryLoad", () => {
@@ -1865,6 +1869,7 @@ describe("HuggingFaceComponent (TestBed)", () => {
       flushIconRequests();
       http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
       http.expectOne(req => req.url.startsWith(`${API}/huggingface/models`)).flush(buildModels(2));
+      tick(0); // the ngOnInit setTimeout re-sync, which also takes the ?? fallback
 
       component.onTaskSelected("summarization");
 

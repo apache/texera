@@ -963,8 +963,8 @@ describe("ContextMenuComponent onDelete with real WorkflowActionService", () => 
     await TestBed.configureTestingModule({
       providers: [
         { provide: OperatorMetadataService, useClass: StubOperatorMetadataService },
-        { provide: WorkflowResultService, useValue: { getResultService: vi.fn(), hasAnyResult: vi.fn() } },
-        { provide: WorkflowResultExportService, useValue: { exportOperatorsResultAsFile: vi.fn() } },
+        { provide: WorkflowResultService, useValue: {} },
+        { provide: WorkflowResultExportService, useValue: {} },
         { provide: OperatorMenuService, useValue: operatorMenuServiceStub },
         { provide: ValidationWorkflowService, useValue: {} },
         NzModalService,
