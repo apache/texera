@@ -792,7 +792,6 @@ describe("ShareAccessComponent", () => {
 
     it("grantAccess does nothing when there are no email tags", () => {
       const c = setupComponent({ type: "workflow", id: 5 });
-      accessServiceSpy.grantAccess.mockClear();
       c.emailTags = [];
       c.grantAccess();
       expect(accessServiceSpy.grantAccess).not.toHaveBeenCalled();
@@ -802,7 +801,6 @@ describe("ShareAccessComponent", () => {
     it("publishing is a no-op when the workflow is already public", () => {
       workflowPublished = true;
       const c = setupComponent({ type: "workflow" });
-      workflowPersistSpy.updateWorkflowIsPublished.mockClear();
       c.setPublished(true);
       expect(workflowPersistSpy.updateWorkflowIsPublished).not.toHaveBeenCalled();
     });
@@ -810,7 +808,6 @@ describe("ShareAccessComponent", () => {
     it("unpublishing is a no-op when the workflow is already private", () => {
       workflowPublished = false;
       const c = setupComponent({ type: "workflow" });
-      workflowPersistSpy.updateWorkflowIsPublished.mockClear();
       c.setPublished(false);
       expect(workflowPersistSpy.updateWorkflowIsPublished).not.toHaveBeenCalled();
     });
@@ -818,7 +815,6 @@ describe("ShareAccessComponent", () => {
     it("publishing is a no-op when the dataset is already public", () => {
       datasetPublished = true;
       const c = setupComponent({ type: "dataset" });
-      datasetServiceSpy.updateDatasetPublicity.mockClear();
       c.setPublished(true);
       expect(datasetServiceSpy.updateDatasetPublicity).not.toHaveBeenCalled();
     });
@@ -826,7 +822,6 @@ describe("ShareAccessComponent", () => {
     it("unpublishing is a no-op when the dataset is already private", () => {
       datasetPublished = false;
       const c = setupComponent({ type: "dataset" });
-      datasetServiceSpy.updateDatasetPublicity.mockClear();
       c.setPublished(false);
       expect(datasetServiceSpy.updateDatasetPublicity).not.toHaveBeenCalled();
     });
@@ -864,7 +859,6 @@ describe("ShareAccessComponent", () => {
 
     it("offers the restrictive option first: Private, then Public", () => {
       asOwner();
-      workflowPersistSpy.getWorkflowIsPublished.mockReturnValue(of("Private"));
       setupComponent({ type: "workflow" });
 
       // accessButton() is deliberately blind to order so the two mapping tests below fail only
@@ -880,7 +874,6 @@ describe("ShareAccessComponent", () => {
 
     it("puts the unpublish confirmation behind Private and the publish confirmation behind Public", () => {
       asOwner();
-      workflowPersistSpy.getWorkflowIsPublished.mockReturnValue(of("Private"));
       setupComponent({ type: "workflow" });
 
       // Already private, so Private has nothing to confirm.

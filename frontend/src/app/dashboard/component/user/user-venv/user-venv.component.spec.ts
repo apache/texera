@@ -286,7 +286,6 @@ describe("UserVenvComponent", () => {
         ],
       };
       component.pveModalVisible = true;
-      pveServiceSpy.listUserPves.mockReturnValue(of([]));
 
       component.saveEnvironment();
 
@@ -306,7 +305,6 @@ describe("UserVenvComponent", () => {
         name: "envNull",
         newPackages: [{ name: "a", versionOp: ">=", version: null as unknown as string }],
       };
-      pveServiceSpy.listUserPves.mockReturnValue(of([]));
 
       component.saveEnvironment();
 
@@ -320,7 +318,6 @@ describe("UserVenvComponent", () => {
         name: "envU",
         newPackages: [{ name: "numpy", versionOp: "==", version: "1.2" }],
       };
-      pveServiceSpy.listUserPves.mockReturnValue(of([]));
 
       component.saveEnvironment();
 
@@ -357,8 +354,6 @@ describe("UserVenvComponent", () => {
   describe("confirmDeletePve", () => {
     it("builds a danger confirm config whose nzOnOk deletes the environment", () => {
       component.pves = [{ veid: 3, name: "foo", newPackages: [] }];
-      pveServiceSpy.deleteUserPve.mockReturnValue(of(undefined));
-      pveServiceSpy.listUserPves.mockReturnValue(of([]));
 
       component.confirmDeletePve(0);
 
@@ -404,8 +399,6 @@ describe("UserVenvComponent", () => {
 
     it("notifies success and refreshes on a successful delete", () => {
       component.pves = [{ veid: 7, name: "z", newPackages: [] }];
-      pveServiceSpy.deleteUserPve.mockReturnValue(of(undefined));
-      pveServiceSpy.listUserPves.mockReturnValue(of([]));
 
       component.deletePve(0);
 
@@ -426,8 +419,6 @@ describe("UserVenvComponent", () => {
 
     it("reports a blank-named environment as (unnamed) on success", () => {
       component.pves = [{ veid: 9, name: "", newPackages: [] }];
-      pveServiceSpy.deleteUserPve.mockReturnValue(of(undefined));
-      pveServiceSpy.listUserPves.mockReturnValue(of([]));
 
       component.deletePve(0);
 

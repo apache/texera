@@ -42,9 +42,6 @@ describe("UserWarehouseComponent", () => {
   };
   let notificationSpy: {
     error: ReturnType<typeof vi.fn>;
-    success: ReturnType<typeof vi.fn>;
-    info: ReturnType<typeof vi.fn>;
-    warning: ReturnType<typeof vi.fn>;
   };
 
   const warehouse = (whid: number, name: string): DashboardWarehouse => ({
@@ -63,9 +60,6 @@ describe("UserWarehouseComponent", () => {
     };
     notificationSpy = {
       error: vi.fn(),
-      success: vi.fn(),
-      info: vi.fn(),
-      warning: vi.fn(),
     };
     vi.spyOn(console, "error").mockImplementation(() => undefined);
 

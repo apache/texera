@@ -594,7 +594,6 @@ describe("HubWorkflowDetailComponent rendered with its real children", () => {
 
   function render(opts: { isHub: boolean; viewCount?: number; likeCount?: number }): void {
     renderedRouter = { navigateByUrl: vi.fn().mockResolvedValue(true) };
-    TestBed.resetTestingModule();
     TestBed.configureTestingModule({
       imports: [
         HubWorkflowDetailComponent,
