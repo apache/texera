@@ -227,12 +227,16 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
   private def chain(operators: LogicalOp*): List[LogicalLink] =
     operators.sliding(2).map(pair => linked(pair.head, pair.last)).toList
 
+  /** The plan of two or more `operators` in a row. */
+  private def chained(operators: LogicalOp*): LogicalPlanPojo =
+    pojo(operators.toList, chain(operators: _*))
+
   // -------------------- happy path --------------------
 
   "WorkflowCompiler" should "produce a populated physicalPlan and no errors for a well-formed plan" in {
     val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
     val proj = projectOp(List("Region", "Total Profit"))
-    val result = newCompiler().compile(pojo(List(csv, proj), List(linked(csv, proj))))
+    val result = newCompiler().compile(chained(csv, proj))
 
     assert(result.physicalPlan.isDefined, "happy path should yield a physical plan")
     assert(result.operatorIdToError.isEmpty, s"unexpected errors: ${result.operatorIdToError}")
@@ -257,12 +261,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     val filter2 = filterOp(new FilterPredicate("Region", ComparisonType.NOT_EQUAL_TO, "JPN"))
     val limit2 = limitOp(5)
 
-    val result = newCompiler().compile(
-      pojo(
-        List(csv, proj, limit1, filter1, filter2, limit2),
-        chain(csv, proj, limit1, filter1, filter2, limit2)
-      )
-    )
+    val result = newCompiler().compile(chained(csv, proj, limit1, filter1, filter2, limit2))
 
     assert(result.physicalPlan.isDefined)
     assert(result.operatorIdToError.isEmpty, s"unexpected errors: ${result.operatorIdToError}")
@@ -360,9 +359,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
     val badProjection = projectOp(List("DoesNotExist"))
 
-    val result = newCompiler().compile(
-      pojo(List(csv, badProjection), List(linked(csv, badProjection)))
-    )
+    val result = newCompiler().compile(chained(csv, badProjection))
 
     assert(result.physicalPlan.isEmpty)
     assert(
@@ -419,9 +416,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
     val unconfiguredSort = sortOp() // no sort keys -> generatePythonCode throws
 
-    val result = newCompiler().compile(
-      pojo(List(csv, unconfiguredSort), List(linked(csv, unconfiguredSort)))
-    )
+    val result = newCompiler().compile(chained(csv, unconfiguredSort))
 
     assert(result.physicalPlan.isEmpty, "any error must clear the physical plan")
     val err = result.operatorIdToError(unconfiguredSort.operatorIdentifier)
@@ -519,9 +514,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
     val configuredSort = sortOp("Region" -> SortPreference.ASC)
 
-    val result = newCompiler().compile(
-      pojo(List(csv, configuredSort), List(linked(csv, configuredSort)))
-    )
+    val result = newCompiler().compile(chained(csv, configuredSort))
 
     assert(result.operatorIdToError.isEmpty, s"unexpected errors: ${result.operatorIdToError}")
     assert(result.physicalPlan.isDefined)
@@ -546,7 +539,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
         "        yield tuple_\n"
     )
 
-    val result = newCompiler().compile(pojo(List(csv, udf), List(linked(csv, udf))))
+    val result = newCompiler().compile(chained(csv, udf))
 
     assert(result.operatorIdToError.isEmpty, s"unexpected errors: ${result.operatorIdToError}")
     assert(result.physicalPlan.isDefined, "a valid UDF must keep the physical plan")
@@ -596,7 +589,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
     val udf = pythonUdfOp("#EXCEPTION DURING CODE GENERATION: user wrote this")
 
-    val result = newCompiler().compile(pojo(List(csv, udf), List(linked(csv, udf))))
+    val result = newCompiler().compile(chained(csv, udf))
 
     // The marker at the very start of the code is indistinguishable from a failed generation.
     val message = result.operatorIdToError(udf.operatorIdentifier).message
@@ -614,7 +607,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
         "function(t) t\n"
     )
 
-    val result = newCompiler().compile(pojo(List(csv, udf), List(linked(csv, udf))))
+    val result = newCompiler().compile(chained(csv, udf))
 
     assert(result.operatorIdToError.isEmpty, s"unexpected errors: ${result.operatorIdToError}")
     assert(result.physicalPlan.isDefined, "a valid R UDF must keep the physical plan")
@@ -643,7 +636,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
     val filter = filterOp(new FilterPredicate("Region", ComparisonType.EQUAL_TO, "Asia"))
 
-    val result = newCompiler().compile(pojo(List(csv, filter), List(linked(csv, filter))))
+    val result = newCompiler().compile(chained(csv, filter))
 
     assert(result.operatorIdToError.isEmpty, s"unexpected errors: ${result.operatorIdToError}")
     val physicalOps = result.physicalPlan.get.operators
@@ -660,7 +653,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     val csv = TestOperators.smallCsvScanOpDesc()
     val keyword = TestOperators.keywordSearchOpDesc("Region", "Asia")
 
-    val result = newCompiler().compile(pojo(List(csv, keyword), List(linked(csv, keyword))))
+    val result = newCompiler().compile(chained(csv, keyword))
 
     assert(result.logicalPlan.operators.size == 2)
     val physicalPlan = result.physicalPlan.get
@@ -672,7 +665,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     val csv = TestOperators.smallCsvScanOpDesc()
     val keyword = TestOperators.keywordSearchOpDesc("Region", "Asia")
 
-    val result = newCompiler().compile(pojo(List(csv, keyword), List(linked(csv, keyword))))
+    val result = newCompiler().compile(chained(csv, keyword))
 
     val physicalPlan = result.physicalPlan.get
     val csvPhysIds =
@@ -942,9 +935,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
       """{"predicates":[{"attribute":"Region","condition":"=","value":"$AAPL"}],"operatorType":"Filter"}"""
     )
 
-    val result = newCompiler().compile(
-      pojo(List(csv, filter), List(linked(csv, filter)))
-    )
+    val result = newCompiler().compile(chained(csv, filter))
 
     assert(result.operatorIdToError.isEmpty, s"unexpected errors: ${result.operatorIdToError}")
     val (_, descString) = executorInit(result, filter)
@@ -954,7 +945,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
   it should "report a typed '$n' outside every loop block, naming the property and the variable" in {
     val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
     val limit = parsed("""{"limit":"$n","operatorType":"Limit"}""")
-    val plan = pojo(List(csv, limit), List(linked(csv, limit)))
+    val plan = chained(csv, limit)
     val message = "Limit refers to loop variables (/limit -> $n), but is not inside a loop block"
 
     val result = newCompiler().compile(plan)
@@ -1145,9 +1136,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     val limit = parsed("""{"limit":"$n","operatorType":"Limit"}""")
     val end = loopEndOp()
 
-    val result = newCompiler().compile(
-      pojo(List(src, start, project, limit, end), chain(src, start, project, limit, end))
-    )
+    val result = newCompiler().compile(chained(src, start, project, limit, end))
 
     assert(result.operatorIdToError.isEmpty, s"unexpected errors: ${result.operatorIdToError}")
     val (className, descString) = executorInit(result, limit)
@@ -1229,9 +1218,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
 
     val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
     val outside = parsed(sortJson.format("USD"))
-    val outsideResult = newCompiler().compile(
-      pojo(List(csv, outside), List(linked(csv, outside)))
-    )
+    val outsideResult = newCompiler().compile(chained(csv, outside))
     assert(
       outsideResult.operatorIdToError.isEmpty,
       s"unexpected: ${outsideResult.operatorIdToError}"
@@ -1319,7 +1306,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     val src = textInputOp("1\n2")
     val start = loopStartOp()
     val end = loopEndOp()
-    pojo(List(src, start, body, end), chain(src, start, body, end))
+    chained(src, start, body, end)
   }
 
   it should "read a typed reference and a text one of Radar Chart inside a loop block from the loop state" in {
@@ -1743,7 +1730,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     val src = csvOp(TestOperators.CountrySalesSmallCsvPath)
     val start = loopStartOp()
     val end = loopEndOp()
-    pojo(List(src, start, body, end), chain(src, start, body, end))
+    chained(src, start, body, end)
   }
 
   private def columnReading(
@@ -1959,9 +1946,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     body.label = "$col"
     val end = loopEndOp()
 
-    val result = newCompiler().compile(
-      pojo(List(src, rename, start, body, end), chain(src, rename, start, body, end))
-    )
+    val result = newCompiler().compile(chained(src, rename, start, body, end))
 
     assert(result.operatorIdToError.isEmpty, s"unexpected errors: ${result.operatorIdToError}")
     assert(
@@ -2244,9 +2229,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     val outside = writingFour()
     val inside = writingFour()
 
-    val outsideResult = newCompiler().compile(
-      pojo(List(src, outside), List(linked(src, outside)))
-    )
+    val outsideResult = newCompiler().compile(chained(src, outside))
     val insideResult = newCompiler().compile(oneInputLoop(inside))
 
     Seq(outsideResult -> outside, insideResult -> inside).foreach {
@@ -2441,7 +2424,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     val start = loopStartOp()
     start.initialization = "i = 0\nv = False"
     val end = loopEndOp()
-    val plan = pojo(List(src, start, scorer, end), chain(src, start, scorer, end))
+    val plan = chained(src, start, scorer, end)
     val message =
       "Machine Learning Scorer cannot refer to loop variables in /isRegression yet: " +
         checkedValueReason
@@ -2684,9 +2667,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     val src = textInputOp("0")
     val projection = parsed(referencesInNoLoopVariableProperties.head._1)
 
-    val result = newCompiler().compile(
-      pojo(List(src, projection), List(linked(src, projection)))
-    )
+    val result = newCompiler().compile(chained(src, projection))
 
     assert(result.operatorIdToError.isEmpty, s"unexpected errors: ${result.operatorIdToError}")
     val schema = result.operatorIdToOutputSchemas(projection.operatorIdentifier)(PortIdentity())
