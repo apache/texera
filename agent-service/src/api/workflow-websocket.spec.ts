@@ -20,6 +20,7 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { filter, firstValueFrom, lastValueFrom, timeout, toArray } from "rxjs";
 import {
+  ExecutionReplacedError,
   WorkflowWebsocket,
   WorkflowWebsocketError,
   isTerminalState,
@@ -32,9 +33,9 @@ import {
   consoleEvent,
   consoleMessage,
   errorEvent,
+  executeResponse,
   fatalError,
   queuedEvent,
-  resultUpdateEvent,
   stateEvent,
   statisticsEvent,
 } from "./computing-unit.test-utils";
@@ -88,13 +89,11 @@ describe("WorkflowWebsocket.open", () => {
       errorEvent(fatalError("an error", "COMPILATION_ERROR", "op-2")),
       statisticsEvent({ "op-1": "Completed", "op-2": "Running" }),
       consoleEvent("op-2", consoleMessage("PRINT", "hello", "world")),
-      resultUpdateEvent(41),
     ];
 
     const execution = (await open()).getExecutionState();
 
     expect(execution.state).toBe(WorkflowExecutionState.RUNNING);
-    expect(execution.executionId).toBe(41);
     expect(execution.operatorStates).toEqual({ "op-1": OperatorState.COMPLETED, "op-2": OperatorState.RUNNING });
     expect(execution.consoleMessages).toEqual({
       "op-2": [{ msgType: ConsoleMessageType.PRINT, title: "hello", message: "world" }],
@@ -116,6 +115,15 @@ describe("WorkflowWebsocket.open", () => {
     });
   });
 
+  test("fails without the user's token in the error when the unit's address is not an http or https URL", async () => {
+    const address = { executionEndpoint: "localhost:8085", workflowId: 7, computingUnitId: 3, userToken: "s3cret" };
+
+    const failure = await WorkflowWebsocket.open(address, 500).catch(error => error);
+
+    expect(failure).toBeInstanceOf(WorkflowWebsocketError);
+    expect(failure.message).toBe("The computing unit's address is not a valid http or https URL: localhost:8085");
+  });
+
   test("fails when nothing listens at the unit's address", async () => {
     unit.stop();
 
@@ -133,6 +141,22 @@ describe("WorkflowWebsocket.open", () => {
 
     expect(failure).toBeInstanceOf(WorkflowWebsocketError);
     expect(failure.message).toBe("The computing unit did not answer the new connection in time");
+    expect(unit.connectionCount).toBe(0);
+  });
+
+  test("fails with the caller's reason, and closes the connection, when the caller gives up first", async () => {
+    unit.endsReplay = false;
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 30);
+
+    const failure = await WorkflowWebsocket.open(
+      { executionEndpoint: unit.endpoint, workflowId: 7, computingUnitId: 3, userToken: "token" },
+      5000,
+      controller.signal
+    ).catch(error => error);
+    await sleep(50);
+
+    expect(failure.name).toBe("AbortError");
     expect(unit.connectionCount).toBe(0);
   });
 
@@ -172,13 +196,12 @@ describe("WorkflowWebsocket - the execution it knows", () => {
   });
 
   test("does not give the execution again for an event that leaves it as it was", async () => {
-    unit.replay = [stateEvent("Running"), resultUpdateEvent(41)];
+    unit.replay = [stateEvent("Running")];
     const opened = await open();
     const states = lastValueFrom(opened.getExecutionStateStream().pipe(toArray(), timeout(1000)));
 
     unit.send({ type: "ClusterStatusUpdateEvent", numWorkers: 2 });
-    // One more update on the results of the same execution.
-    unit.send(resultUpdateEvent(41));
+    unit.send(executeResponse({ errorMessage: "refused" }));
     unit.send(stateEvent("Completed"));
     await executionWhen(opened, execution => isTerminalState(execution.state));
     opened.close();
@@ -303,24 +326,12 @@ describe("WorkflowWebsocket - the execution it knows", () => {
     expect(execution.fatalErrors.map(error => error.message)).toEqual(["second", "third"]);
   });
 
-  test("knows the execution's id once the unit has sent an update on its results", async () => {
-    unit.replay = [stateEvent("Running")];
-    const opened = await open();
-    expect(opened.getExecutionState().executionId).toBeUndefined();
-
-    unit.send(resultUpdateEvent(41));
-    const execution = await executionWhen(opened, execution => execution.executionId !== undefined);
-
-    expect(execution.executionId).toBe(41);
-  });
-
   test("forgets the execution before when the unit reports that another one starts", async () => {
     unit.replay = [
       stateEvent("Failed"),
       errorEvent(fatalError("earlier")),
       statisticsEvent({ op: "Failed" }),
       consoleEvent("op", consoleMessage("ERROR", "earlier")),
-      resultUpdateEvent(41),
     ];
     const opened = await open();
 
@@ -342,7 +353,6 @@ describe("WorkflowWebsocket - the execution it knows", () => {
       errorEvent(fatalError("earlier")),
       statisticsEvent({ op: "Failed" }),
       consoleEvent("op", consoleMessage("ERROR", "earlier")),
-      resultUpdateEvent(41),
       queuedEvent(2),
     ];
 
@@ -372,33 +382,83 @@ describe("WorkflowWebsocket - the execution it knows", () => {
     ]);
   });
 
-  test("keeps what a new execution reported when the unit reports its start a second time", async () => {
+  test("forgets what comes between the two reports of a start: it is still about the execution before", async () => {
+    unit.replay = [stateEvent("Running")];
     const opened = await open();
 
     unit.send(stateEvent("Initializing"));
-    unit.send(statisticsEvent({ op: "Initializing" }));
+    // The unit tears the execution before down only now.
+    unit.send(consoleEvent("op", consoleMessage("ERROR", "of the execution before")));
+    unit.send(statisticsEvent({ op: "Running" }));
     unit.send(stateEvent("Initializing"));
     unit.send(stateEvent("Running"));
     const execution = await executionWhen(opened, execution => execution.state === WorkflowExecutionState.RUNNING);
 
-    expect(execution.operatorStates).toEqual({ op: OperatorState.READY });
+    expect(execution).toEqual({
+      state: WorkflowExecutionState.RUNNING,
+      operatorStates: {},
+      consoleMessages: {},
+      consoleErrors: {},
+      fatalErrors: [],
+    });
+  });
+});
+
+describe("WorkflowWebsocket - the execution it asked for", () => {
+  test("knows the execution's id from the unit's answer to the request", async () => {
+    unit.replay = [stateEvent("Running")];
+    unit.executionId = 41;
+    const opened = await open();
+    expect(opened.getExecutionState().executionId).toBeUndefined();
+
+    unit.startExecution();
+    unit.send(stateEvent("Running"));
+    const execution = await executionWhen(opened, execution => execution.executionId !== undefined);
+
+    expect(execution.executionId).toBe(41);
   });
 
-  test("takes a new execution's id only from an update that follows the second report of its start", async () => {
-    unit.replay = [stateEvent("Completed")];
+  test("ends once another execution has started, and keeps what it knew of its own", async () => {
     const opened = await open();
+    const executions = lastValueFrom(opened.getExecutionStateStream()).catch(error => error);
+    const events = lastValueFrom(opened.getEventStream()).catch(error => error);
+    unit.startExecution();
+    unit.send(stateEvent("Completed"));
+    await executionWhen(opened, execution => isTerminalState(execution.state));
+    expect(() => opened.throwIfReplaced()).not.toThrow();
 
-    unit.send(stateEvent("Initializing"));
-    // Until the second report an update can still be about the execution before.
-    unit.send(resultUpdateEvent(41));
     unit.send(stateEvent("Initializing"));
     unit.send(stateEvent("Running"));
-    const started = await executionWhen(opened, execution => execution.state === WorkflowExecutionState.RUNNING);
-    unit.send(resultUpdateEvent(42));
-    const named = await executionWhen(opened, execution => execution.executionId !== undefined);
 
-    expect(started.executionId).toBeUndefined();
-    expect(named.executionId).toBe(42);
+    expect(await executions).toBeInstanceOf(ExecutionReplacedError);
+    expect(await events).toBeInstanceOf(ExecutionReplacedError);
+    expect(() => opened.throwIfReplaced()).toThrow(ExecutionReplacedError);
+    expect(opened.getExecutionState().state).toBe(WorkflowExecutionState.COMPLETED);
+    // A request to kill names no execution, so it would reach the other one.
+    expect(() => opened.send({ type: "WorkflowKillRequest" })).toThrow(WorkflowWebsocketError);
+  });
+
+  test("notices another execution also when its own has not reported a state since its start", async () => {
+    const opened = await open();
+    const executions = lastValueFrom(opened.getExecutionStateStream()).catch(error => error);
+
+    unit.startExecution();
+    unit.send(stateEvent("Initializing"));
+
+    expect(await executions).toBeInstanceOf(ExecutionReplacedError);
+  });
+
+  test("keeps what it knows of its own execution while another one is in the unit's queue", async () => {
+    const opened = await open();
+
+    unit.startExecution();
+    unit.send(stateEvent("Completed"));
+    unit.send(queuedEvent(1));
+    unit.send(consoleEvent("op", consoleMessage("PRINT", "last")));
+    const execution = await executionWhen(opened, execution => execution.consoleMessages.op !== undefined);
+
+    expect(execution.state).toBe(WorkflowExecutionState.COMPLETED);
+    expect(() => opened.throwIfReplaced()).not.toThrow();
   });
 });
 
@@ -480,6 +540,17 @@ describe("WorkflowWebsocket - the end of a connection", () => {
 
     expect(await events).toEqual(new WorkflowWebsocketError("The computing unit closed the connection"));
     expect(await executions).toEqual(new WorkflowWebsocketError("The computing unit closed the connection"));
+  });
+
+  test("tells the reason the unit closes the connection with", async () => {
+    const opened = await open();
+    const events = lastValueFrom(opened.getEventStream()).catch(error => error);
+
+    unit.closeConnections(1009, "Text message size [1048577] exceeds maximum size [1048576]");
+
+    expect((await events).message).toBe(
+      "The computing unit closed the connection: Text message size [1048577] exceeds maximum size [1048576]"
+    );
   });
 
   test("fails both streams, and closes the connection, on an event it cannot read", async () => {

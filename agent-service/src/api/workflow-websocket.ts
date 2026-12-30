@@ -19,9 +19,15 @@
 
 import {
   BehaviorSubject,
+  NEVER,
   Subject,
   filter,
   firstValueFrom,
+  fromEvent,
+  map,
+  merge,
+  of,
+  take,
   throwError,
   timeout,
   type MonoTypeOperatorFunction,
@@ -60,6 +66,8 @@ export interface WorkflowExecuteRequest {
   readonly emailNotificationEnabled: boolean;
   readonly computingUnitId: number;
   readonly warehouseId?: number;
+  /** The unit kills the execution once it has taken this long since its start. The canvas sets no limit. */
+  readonly timeoutSeconds?: number;
 }
 
 export type TexeraWebsocketRequest =
@@ -131,14 +139,14 @@ const eventSchemas = {
   WorkflowStateEvent: z.object({ state: workflowStateSchema }),
   // The execution is in the unit's queue, because the unit holds as many others as it may.
   WorkflowQueuedEvent: z.object({}),
+  // The unit's answer to an execute request, which only its sender gets: the id of the execution
+  // it started, or why it never will start one.
+  WorkflowExecuteResponse: z.object({ executionId: z.number().optional(), errorMessage: z.string() }),
   WorkflowErrorEvent: z.object({ fatalErrors: z.array(fatalErrorSchema) }),
   OperatorStatisticsUpdateEvent: z.object({
     operatorStatistics: z.record(z.object({ operatorState: operatorStateSchema })),
   }),
   ConsoleUpdateEvent: z.object({ operatorId: z.string(), messages: consoleMessagesSchema }),
-  // Tells which results changed. Of it the agent service reads the execution's id, by which the
-  // Result Service names the execution.
-  WebResultUpdateEvent: z.object({ executionId: z.number() }),
   // The last event the unit sends when a connection opens: see WorkflowWebsocket.open.
   ClusterStatusUpdateEvent: z.object({}),
 } as const;
@@ -172,9 +180,8 @@ function parseEvent(data: string): TexeraWebsocketEvent | undefined {
 export interface ExecutionStateInfo {
   readonly state: WorkflowExecutionState;
   /**
-   * The execution's id. The unit gives it with each update on the execution's results, and it is
-   * known from the first one that follows the execution's start. An execution that stored a
-   * result gets such an update when it ends, at the latest.
+   * The execution's id, by which the Result Service names it. It is known once the unit has
+   * started the execution this connection asked for, and from then on all of this is about that one.
    */
   readonly executionId?: number;
   readonly operatorStates: Readonly<Record<string, OperatorState>>;
@@ -213,19 +220,18 @@ function applyEvent(stateInfo: ExecutionStateInfo, event: TexeraWebsocketEvent):
         return { ...stateInfo, state: event.state };
       }
       // Every connection is told READY when an execution starts, whoever started it, so what was
-      // known of the execution before it ends here. It is told so twice, and the new execution's
-      // first events can come in between, which the second must keep. The execution's id is not
-      // among them: until the second READY a result update can still be about the execution
-      // before, so only an update that follows names the new one.
-      return stateInfo.state === WorkflowExecutionState.READY
-        ? { ...stateInfo, executionId: undefined }
-        : { ...NO_EXECUTION, state: event.state };
+      // known of the execution before it ends here. It is told so twice, and what comes in between
+      // is still about the execution before, so the second READY ends that as well.
+      return { ...NO_EXECUTION, state: event.state };
     case "WorkflowQueuedEvent":
       // It is sent again each time the execution moves up the queue. What was known of the
-      // execution before it ends with the first.
-      return stateInfo.state === WorkflowExecutionState.QUEUED
+      // execution before it ends with the first. Once this connection's own execution has started,
+      // the one in the queue is another, which changes nothing until it starts.
+      return stateInfo.state === WorkflowExecutionState.QUEUED || stateInfo.executionId !== undefined
         ? stateInfo
         : { ...NO_EXECUTION, state: WorkflowExecutionState.QUEUED };
+    case "WorkflowExecuteResponse":
+      return event.executionId === undefined ? stateInfo : { ...stateInfo, executionId: event.executionId };
     case "WorkflowErrorEvent":
       return { ...stateInfo, fatalErrors: event.fatalErrors };
     case "OperatorStatisticsUpdateEvent":
@@ -263,8 +269,6 @@ function applyEvent(stateInfo: ExecutionStateInfo, event: TexeraWebsocketEvent):
           : stateInfo.consoleErrors,
       };
     }
-    case "WebResultUpdateEvent":
-      return event.executionId === stateInfo.executionId ? stateInfo : { ...stateInfo, executionId: event.executionId };
     default:
       return stateInfo;
   }
@@ -280,6 +284,24 @@ export class WorkflowWebsocketError extends Error {
     super(message);
     this.name = "WorkflowWebsocketError";
   }
+}
+
+/** Another execution of the workflow started on the unit, which ends the one before it. */
+export class ExecutionReplacedError extends Error {
+  constructor() {
+    super("Another execution of this workflow started on the computing unit and replaced this one");
+    this.name = "ExecutionReplacedError";
+  }
+}
+
+/** Tells once that the caller gave up. */
+export function whenAborted(abortSignal?: AbortSignal): Observable<"abort"> {
+  if (!abortSignal) return NEVER;
+  if (abortSignal.aborted) return of("abort" as const);
+  return fromEvent(abortSignal, "abort").pipe(
+    take(1),
+    map(() => "abort" as const)
+  );
 }
 
 /**
@@ -318,6 +340,7 @@ export class WorkflowWebsocket {
   private executionState = NO_EXECUTION;
   private heartbeat?: ReturnType<typeof setInterval>;
   private ended = false;
+  private replaced = false;
 
   private constructor(private readonly socket: WebSocket) {
     socket.onopen = () => {
@@ -327,7 +350,9 @@ export class WorkflowWebsocket {
     };
     socket.onmessage = message => this.receive(String(message.data));
     socket.onerror = () => this.end(new WorkflowWebsocketError("The connection to the computing unit failed"));
-    socket.onclose = () => this.end(new WorkflowWebsocketError("The computing unit closed the connection"));
+    // The unit gives a reason when it refuses what it received, such as a plan larger than one request may be.
+    socket.onclose = ({ reason }) =>
+      this.end(new WorkflowWebsocketError(`The computing unit closed the connection${reason ? `: ${reason}` : ""}`));
   }
 
   /**
@@ -335,20 +360,33 @@ export class WorkflowWebsocket {
    *
    * The unit sends that state to a new connection before anything else, and a
    * ClusterStatusUpdateEvent last (WorkflowWebsocketResource.myOnOpen in amber), so
-   * `getExecutionState()` is what the unit holds by the time this resolves.
+   * `getExecutionState()` is what the unit holds by the time this resolves. Fails with the
+   * signal's reason when the caller gives up before that.
    */
-  static async open(address: WorkflowWebsocketAddress, timeoutMs: number): Promise<WorkflowWebsocket> {
+  static async open(
+    address: WorkflowWebsocketAddress,
+    timeoutMs: number,
+    abortSignal?: AbortSignal
+  ): Promise<WorkflowWebsocket> {
     const url =
       `${address.executionEndpoint.replace(/^http/, "ws")}/wsapi/workflow-websocket` +
       `?wid=${address.workflowId}&cuid=${address.computingUnitId}&access-token=${encodeURIComponent(address.userToken)}`;
-    const connection = new WorkflowWebsocket(new WebSocket(url));
+    let socket: WebSocket;
     try {
-      await firstValueFrom(
-        connection.getEventStream().pipe(
-          filter(event => event.type === "ClusterStatusUpdateEvent"),
-          withRequestTimeout(timeoutMs, "the new connection")
-        )
+      socket = new WebSocket(url);
+    } catch {
+      // Not told with the error's own message, which holds the whole URL and with it the user's token.
+      throw new WorkflowWebsocketError(
+        `The computing unit's address is not a valid http or https URL: ${address.executionEndpoint}`
       );
+    }
+    const connection = new WorkflowWebsocket(socket);
+    try {
+      const opened = connection.getEventStream().pipe(filter(event => event.type === "ClusterStatusUpdateEvent"));
+      await firstValueFrom(
+        merge(opened, whenAborted(abortSignal)).pipe(withRequestTimeout(timeoutMs, "the new connection"))
+      );
+      abortSignal?.throwIfAborted();
     } catch (error) {
       connection.close();
       throw error;
@@ -356,19 +394,27 @@ export class WorkflowWebsocket {
     return connection;
   }
 
-  /** The workflow's execution as known now, or as last known once the connection is lost or closed. */
+  /** The workflow's execution as known now, or as last known once the connection has ended. */
   getExecutionState(): ExecutionStateInfo {
     return this.executionState;
   }
 
-  /** The execution as known now, then again each time an event changes it. Fails when the connection is lost. */
+  /**
+   * The execution as known now, then again each time an event changes it. Fails when the
+   * connection is lost, and when another execution replaces the one this connection started.
+   */
   getExecutionStateStream(): Observable<ExecutionStateInfo> {
     return this.executionStateSubject.asObservable();
   }
 
-  /** The events from here on. Fails when the connection is lost. */
+  /** The events from here on. Fails when the stream of the execution's state does. */
   getEventStream(): Observable<TexeraWebsocketEvent> {
     return this.eventSubject.asObservable();
+  }
+
+  /** Fails if another execution has replaced the one this connection started. */
+  throwIfReplaced(): void {
+    if (this.replaced) throw new ExecutionReplacedError();
   }
 
   /**
@@ -384,7 +430,6 @@ export class WorkflowWebsocket {
 
   close(): void {
     this.end();
-    this.socket.close();
   }
 
   private isOpen(): boolean {
@@ -402,24 +447,33 @@ export class WorkflowWebsocket {
           `The computing unit sent an event that cannot be read (${unreadableEventReason(error)})`
         )
       );
-      this.socket.close();
       return;
     }
-    if (event) {
-      const executionState = applyEvent(this.executionState, event);
-      if (executionState !== this.executionState) {
-        this.executionState = executionState;
-        this.executionStateSubject.next(executionState);
-      }
-      this.eventSubject.next(event);
+    if (!event) return;
+    // The unit answers an execute request before any other execution of the workflow can start, so
+    // READY after that answer is about another execution. The connection ends here, since a request
+    // to kill sent on it would reach that one.
+    const reportsReady = event.type === "WorkflowStateEvent" && event.state === WorkflowExecutionState.READY;
+    if (reportsReady && this.executionState.executionId !== undefined) {
+      this.replaced = true;
+      this.end(new ExecutionReplacedError());
+      return;
     }
+    const executionState = applyEvent(this.executionState, event);
+    if (executionState !== this.executionState) {
+      this.executionState = executionState;
+      this.executionStateSubject.next(executionState);
+    }
+    this.eventSubject.next(event);
   }
 
-  // Ends both streams once: with the error for whoever still waits on them, or quietly when this side closes.
-  private end(error?: WorkflowWebsocketError): void {
+  // Closes the connection and ends both streams, once: with the error for whoever still waits on
+  // them, or quietly when this side is done.
+  private end(error?: Error): void {
     if (this.ended) return;
     this.ended = true;
     clearInterval(this.heartbeat);
+    this.socket.close();
     if (error) {
       this.eventSubject.error(error);
       this.executionStateSubject.error(error);

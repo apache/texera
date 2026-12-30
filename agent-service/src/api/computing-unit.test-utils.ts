@@ -83,14 +83,9 @@ export function statisticsEvent(operatorStates: Record<string, string>): WireEve
   };
 }
 
-/** An update on the results of the execution with this id: here, that one table has three rows now. */
-export function resultUpdateEvent(executionId: number): WireEvent {
-  return {
-    type: "WebResultUpdateEvent",
-    executionId,
-    updates: { op: { mode: { type: "PaginationMode" }, totalNumTuples: 3, dirtyPageIndices: [1] } },
-    tableStats: {},
-  };
+/** The answer to an execute request: the id of the execution the unit started, or why it will never start one. */
+export function executeResponse(answer: { executionId: number } | { errorMessage: string }): WireEvent {
+  return { type: "WorkflowExecuteResponse", errorMessage: "", ...answer };
 }
 
 export class FakeComputingUnit {
@@ -105,10 +100,10 @@ export class FakeComputingUnit {
   replay: WireEvent[] = [];
   /** False for a unit that never ends the replay. */
   endsReplay = true;
-  /** The id of the execution that `executes` starts. */
+  /** The id of the execution that `startExecution` starts. */
   executionId = 1;
 
-  /** Called with each request to execute. The default takes none: see `executes`. */
+  /** Called with each request to execute. The default answers none: see `executes`. */
   onExecute: (request: any) => void = () => {};
   /** Called with each request to kill. The default reports the execution killed. */
   onKill: () => void = () => this.send(stateEvent("Killed"));
@@ -156,23 +151,24 @@ export class FakeComputingUnit {
     return this.requests.filter(request => request.type === type);
   }
 
-  /**
-   * Makes the unit take every request to execute and then send these events. It reports
-   * "Initializing" as it starts the execution and again as the execution's own first state, as
-   * the unit does. An execution these events complete is followed by an update on its results,
-   * as one that stored a result is.
-   */
+  /** Makes the unit start an execution for every request to execute and then send these events. */
   executes(...events: WireEvent[]): void {
     this.onExecute = () => {
-      this.send(stateEvent("Initializing"));
-      this.send(stateEvent("Initializing"));
+      this.startExecution();
       for (const event of events) {
         this.send(event);
       }
-      if (events.some(event => event.type === "WorkflowStateEvent" && event.state === "Completed")) {
-        this.send(resultUpdateEvent(this.executionId));
-      }
     };
+  }
+
+  /**
+   * Reports the start of an execution as the unit does: "Initializing" as the start begins, the
+   * same as the execution's own first state, and then the answer to the request.
+   */
+  startExecution(): void {
+    this.send(stateEvent("Initializing"));
+    this.send(stateEvent("Initializing"));
+    this.send(executeResponse({ executionId: this.executionId }));
   }
 
   /** Sends an event, or any other text, to every open connection. */
@@ -183,10 +179,10 @@ export class FakeComputingUnit {
     }
   }
 
-  /** Closes every open connection from the unit's side. */
-  closeConnections(): void {
+  /** Closes every open connection from the unit's side, with a reason if one is given. */
+  closeConnections(code?: number, reason?: string): void {
     for (const socket of this.sockets) {
-      socket.close();
+      socket.close(code, reason);
     }
   }
 

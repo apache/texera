@@ -17,28 +17,11 @@
  * under the License.
  */
 
-import {
-  NEVER,
-  filter,
-  firstValueFrom,
-  fromEvent,
-  last,
-  map,
-  merge,
-  of,
-  pairwise,
-  skipWhile,
-  take,
-  takeWhile,
-  timeout,
-  timer,
-  type Observable,
-} from "rxjs";
+import { filter, firstValueFrom, map, merge, of, timeout, timer, type Observable } from "rxjs";
 import {
   OperatorState,
   WorkflowExecutionState,
   WorkflowFatalErrorType,
-  type ConsoleMessageSummary,
   type IndexedTuple,
   type OperatorExecutionSummary,
   type OperatorResultSummary,
@@ -46,7 +29,6 @@ import {
   type WorkflowExecutionSummary,
   type WorkflowFatalError,
 } from "../types/execution";
-import type { LogicalPlan } from "../types/workflow";
 import { createLogger } from "../logger";
 import {
   SINGLE_SNAPSHOT_OUTPUT_MODE,
@@ -59,6 +41,7 @@ import {
 import {
   WorkflowWebsocket,
   isTerminalState,
+  whenAborted,
   withRequestTimeout,
   type ExecutionStateInfo,
   type WorkflowExecuteRequest,
@@ -74,14 +57,15 @@ const log = createLogger("WorkflowExecution");
  *
  * The unit does not wait for an execution on a caller's behalf, so this side does: an execution
  * that outlasts its time, one in which an operator fails, and one whose caller gives up are
- * each killed here, with the canvas's kill request.
+ * each killed here, with the canvas's kill request. The unit only gets a time limit with the
+ * request, for an execution this side can no longer kill.
  */
 
-/**
- * How long the unit gets to answer one request: to open, to kill an execution, to send a failed
- * one's errors, to name the one that ended.
- */
+/** How long the unit gets to answer one request: to kill an execution, or to send a failed one's errors. */
 const REQUEST_TIMEOUT_MS = 15_000;
+
+// A timer set for longer than this, about 25 days, fires at once.
+const MAX_TIMEOUT_MS = 2 ** 31 - 1;
 
 // The sample of a table never takes more, whatever the settings ask for.
 const MAX_OPERATOR_RESULT_CHARS = 100_000;
@@ -94,14 +78,6 @@ export class ExecutionStartError extends Error {
   constructor(reason: string) {
     super(`The computing unit did not start the execution: ${reason}`);
     this.name = "ExecutionStartError";
-  }
-}
-
-/** Another execution of the workflow started on the unit, which ends the one before it. */
-export class ExecutionReplacedError extends Error {
-  constructor() {
-    super("Another execution of this workflow started on the computing unit and replaced this one");
-    this.name = "ExecutionReplacedError";
   }
 }
 
@@ -140,17 +116,25 @@ export async function executeWorkflow(
   options: ExecuteWorkflowOptions
 ): Promise<WorkflowExecutionSummary> {
   options.abortSignal?.throwIfAborted();
+  const timeoutMs = Math.min(options.timeoutMs, MAX_TIMEOUT_MS);
   const requestTimeoutMs = options.requestTimeoutMs ?? REQUEST_TIMEOUT_MS;
   const targetOperatorIds = request.logicalPlan.opsToViewResult ?? [];
 
-  const connection = await WorkflowWebsocket.open(address, requestTimeoutMs);
+  // The unit first sends what it holds of the last execution, for which it reads all its results.
+  // That can take longer than the answer to one request, so this wait gets the execution's time.
+  const connection = await WorkflowWebsocket.open(address, timeoutMs, options.abortSignal);
   try {
-    // The request replaces the execution the unit holds, so none is sent for a caller that gave up meanwhile.
-    options.abortSignal?.throwIfAborted();
     // The time the unit takes to start the execution is part of the execution's time.
-    const deadline = Date.now() + options.timeoutMs;
+    const deadline = Date.now() + timeoutMs;
+    // The unit's own limit is the longer one: while this side is connected, it kills the execution
+    // itself and can tell why.
+    const timeoutSeconds = wholeSeconds(timeoutMs + requestTimeoutMs);
 
-    const started = await startExecution(connection, request, whenGivenUp(deadline, options.abortSignal));
+    const started = await startExecution(
+      connection,
+      { ...request, timeoutSeconds },
+      whenGivenUp(deadline, options.abortSignal)
+    );
     const termination =
       started === "started" ? await waitForExecution(connection, whenGivenUp(deadline, options.abortSignal)) : started;
     // Read before the request to kill, which takes a queued execution out of the queue.
@@ -162,29 +146,23 @@ export async function executeWorkflow(
     options.abortSignal?.throwIfAborted();
     if (timedOutInQueue) {
       throw new ExecutionStartError(
-        `after ${wholeSeconds(options.timeoutMs)} seconds it was still waiting for other executions in the computing unit to finish`
+        `after ${wholeSeconds(timeoutMs)} seconds it was still waiting for other executions in the computing unit to finish`
       );
     }
 
-    // The state the execution ended in by itself, if it did.
-    const terminalState = termination === "terminalState" ? connection.getExecutionState().state : undefined;
-    if (terminalState === WorkflowExecutionState.FAILED) {
-      await awaitFatalErrors(connection, requestTimeoutMs);
-    }
     let results: Record<string, OperatorResultSummary> = {};
-    const operatorsWithResult =
-      terminalState === WorkflowExecutionState.COMPLETED ? targetsWithOutputPort(request.logicalPlan) : [];
-    if (operatorsWithResult.length > 0) {
-      const executionId = await awaitExecutionId(connection, requestTimeoutMs);
-      results = await collectResults(address.userToken, executionId, operatorsWithResult, options);
+    if (termination === "terminalState") {
+      const { state, executionId } = connection.getExecutionState();
+      if (state === WorkflowExecutionState.COMPLETED && executionId !== undefined) {
+        results = await collectResults(connection, address.userToken, executionId, targetOperatorIds, options);
+      }
+      // Asked for again: the unit reports an execution failed after it completed when it cannot
+      // read the execution's results.
+      if (connection.getExecutionState().state === WorkflowExecutionState.FAILED) {
+        await awaitExecutionFailures(connection, requestTimeoutMs, options.abortSignal);
+      }
     }
-    return summarizeExecution(
-      connection.getExecutionState(),
-      termination,
-      targetOperatorIds,
-      results,
-      options.timeoutMs
-    );
+    return summarizeExecution(connection.getExecutionState(), termination, targetOperatorIds, results, timeoutMs);
   } finally {
     connection.close();
   }
@@ -209,15 +187,6 @@ function wholeSeconds(ms: number): number {
   return Math.ceil(ms / 1000);
 }
 
-function whenAborted(abortSignal?: AbortSignal): Observable<"abort"> {
-  if (!abortSignal) return NEVER;
-  if (abortSignal.aborted) return of("abort" as const);
-  return fromEvent(abortSignal, "abort").pipe(
-    take(1),
-    map(() => "abort" as const)
-  );
-}
-
 /**
  * The two reasons to stop waiting that do not come from the unit: the execution's time has
  * passed, or the caller gave up.
@@ -228,13 +197,10 @@ function whenGivenUp(deadline: number, abortSignal?: AbortSignal): Observable<"t
 }
 
 /**
- * Sends the canvas's execute request and waits until the unit holds the new execution, or until
- * the caller stops waiting for it.
- *
- * The unit reports READY as it starts the execution (WorkflowService.submitExecution in amber),
- * then the execution's own first state. A unit that holds as many executions as it may keeps
- * this one in its queue until then. An execution it refuses, or cannot start, is answered with
- * an error in place of either state.
+ * Sends the canvas's execute request and waits for the unit's answer, unless the caller stops
+ * waiting first. The unit answers when it has started the execution, which can wait in its queue
+ * until then. It also answers when the execution will never start: when it refused the request,
+ * when the start failed, and when the execution lost its place in the queue.
  */
 function startExecution(
   connection: WorkflowWebsocket,
@@ -243,40 +209,15 @@ function startExecution(
 ): Promise<"started" | "timeout" | "abort"> {
   connection.send({ type: "WorkflowExecuteRequest", ...request });
   const started = connection.getEventStream().pipe(
-    filter(event => event.type === "WorkflowStateEvent" || event.type === "WorkflowErrorEvent"),
-    // An execution the unit already holds may report once more before the unit starts this one.
-    skipWhile(event => event.type === "WorkflowStateEvent" && event.state !== WorkflowExecutionState.READY),
-    // READY and the new execution's first state, or an error in place of either.
-    take(2),
-    takeWhile(event => event.type === "WorkflowStateEvent", true),
-    last(),
-    map(answer => {
-      if (answer.type === "WorkflowErrorEvent") {
-        // The unit adds the refusal after the errors it already holds.
-        throw new ExecutionStartError(answer.fatalErrors.at(-1)?.message ?? "no reason given");
+    filter(event => event.type === "WorkflowExecuteResponse"),
+    map(({ executionId, errorMessage }) => {
+      if (executionId === undefined) {
+        throw new ExecutionStartError(errorMessage);
       }
       return "started" as const;
     })
   );
-  return firstValueFrom(merge(started, whenStoppedInQueue(connection), givenUp));
-}
-
-/**
- * Fails once the execution is stopped while it is in the unit's queue, from a canvas for
- * example. The unit reports it killed then, and never starts it.
- */
-function whenStoppedInQueue(connection: WorkflowWebsocket): Observable<never> {
-  return connection.getExecutionStateStream().pipe(
-    pairwise(),
-    filter(
-      ([before, now]) => before.state === WorkflowExecutionState.QUEUED && now.state === WorkflowExecutionState.KILLED
-    ),
-    map((): never => {
-      throw new ExecutionStartError(
-        "it was stopped while waiting for other executions in the computing unit to finish"
-      );
-    })
-  );
+  return firstValueFrom(merge(started, givenUp));
 }
 
 function reportedTermination(stateInfo: ExecutionStateInfo): TerminationReason | undefined {
@@ -284,22 +225,6 @@ function reportedTermination(stateInfo: ExecutionStateInfo): TerminationReason |
     return "terminalState";
   }
   return Object.keys(stateInfo.consoleErrors).length > 0 ? "consoleError" : undefined;
-}
-
-/**
- * Fails once another execution of the workflow starts on the unit. A state event names no
- * execution, and the unit reports READY again only when another one starts.
- */
-function whenReplaced(connection: WorkflowWebsocket): Observable<never> {
-  return connection.getExecutionStateStream().pipe(
-    pairwise(),
-    filter(
-      ([before, now]) => now.state === WorkflowExecutionState.READY && before.state !== WorkflowExecutionState.READY
-    ),
-    map((): never => {
-      throw new ExecutionReplacedError();
-    })
-  );
 }
 
 /** Follows the execution through the unit's events until one of the reasons to stop waiting holds. */
@@ -311,21 +236,37 @@ function waitForExecution(
     map(reportedTermination),
     filter(reason => reason !== undefined)
   );
-  return firstValueFrom(merge(whenReplaced(connection), reported, givenUp));
+  return firstValueFrom(merge(reported, givenUp));
+}
+
+/**
+ * The errors that made the execution fail. The unit keeps each request it refused beside them, as
+ * a compilation error, whichever client sent it.
+ */
+function executionFailures(stateInfo: ExecutionStateInfo): WorkflowFatalError[] {
+  return stateInfo.fatalErrors.filter(error => error.type.name === WorkflowFatalErrorType.EXECUTION_FAILURE);
 }
 
 /**
  * Waits for the errors of a failed execution, which the unit sends right after its state, in an
  * event of their own (the diff handler of WorkflowExecutionService in amber).
  */
-async function awaitFatalErrors(connection: WorkflowWebsocket, requestTimeoutMs: number): Promise<void> {
+async function awaitExecutionFailures(
+  connection: WorkflowWebsocket,
+  requestTimeoutMs: number,
+  abortSignal?: AbortSignal
+): Promise<void> {
+  if (executionFailures(connection.getExecutionState()).length > 0) return;
+  const failures = connection
+    .getExecutionStateStream()
+    .pipe(filter(stateInfo => executionFailures(stateInfo).length > 0));
   await firstValueFrom(
-    connection.getExecutionStateStream().pipe(
-      filter(stateInfo => stateInfo.fatalErrors.length > 0),
+    merge(failures, whenAborted(abortSignal)).pipe(
       // A failure the unit gives no error for is still reported, as a failure without one.
       timeout({ first: requestTimeoutMs, with: () => of(undefined) })
     )
   );
+  abortSignal?.throwIfAborted();
 }
 
 /**
@@ -352,57 +293,38 @@ async function killExecution(connection: WorkflowWebsocket, requestTimeoutMs: nu
 // pages, a visualization is taken whole.
 // ---------------------------------------------------------------------------------------------
 
-/**
- * The id of the execution that ended, by which the Result Service names it. The unit gives it
- * with each update on the execution's results and sends one when the execution ends, so it is
- * known by then or comes right after.
- */
-function awaitExecutionId(connection: WorkflowWebsocket, requestTimeoutMs: number): Promise<number> {
-  const executionId = connection.getExecutionStateStream().pipe(
-    map(stateInfo => stateInfo.executionId),
-    filter(id => id !== undefined)
-  );
-  return firstValueFrom(
-    merge(whenReplaced(connection), executionId).pipe(
-      withRequestTimeout(requestTimeoutMs, "with an update on the execution's results")
-    )
-  );
-}
-
 /** Reads one page of one stored result. Pages are counted from 1. */
 type ReadPage = (pageIndex: number, pageSize: number) => Promise<StoredResultPage>;
 
 /**
- * The targets that can have a result: those with an output port. One without, such as a UDF
- * that only writes somewhere, stores nothing, and the unit sends no result update for it.
+ * A sample of the result of each of these operators that stored one. Another execution deletes
+ * these results when it starts. So when one has started, that is the reason given for a result that
+ * is missing or cannot be read.
  */
-function targetsWithOutputPort(logicalPlan: LogicalPlan): string[] {
-  const withoutOutputPort = new Set(
-    logicalPlan.operators
-      .filter(operator => Array.isArray(operator.outputPorts) && operator.outputPorts.length === 0)
-      .map(operator => operator.operatorID)
-  );
-  return (logicalPlan.opsToViewResult ?? []).filter(operatorId => !withoutOutputPort.has(operatorId));
-}
-
-/** A sample of the result of each of these operators that stored one. */
 async function collectResults(
+  connection: WorkflowWebsocket,
   userToken: string,
   executionId: number,
   operatorIds: ReadonlyArray<string>,
   options: ExecuteWorkflowOptions
 ): Promise<Record<string, OperatorResultSummary>> {
-  const storedResults = await retrieveStoredResults(userToken, executionId, options.abortSignal);
-
   const results: Record<string, OperatorResultSummary> = {};
-  for (const operatorId of operatorIds) {
-    // An operator's result is that of its first output port, the one the unit's result updates follow.
-    const storedResult = storedResults.find(result => result.operatorId === operatorId && result.portIndex === 0);
-    if (storedResult) {
-      const readPage: ReadPage = (pageIndex, pageSize) =>
-        retrieveStoredResultPage(userToken, executionId, storedResult, pageIndex, pageSize, options.abortSignal);
-      results[operatorId] = await collectOperatorResult(storedResult, readPage, options);
+  try {
+    const storedResults = await retrieveStoredResults(userToken, executionId, options.abortSignal);
+    connection.throwIfReplaced();
+    for (const operatorId of operatorIds) {
+      // An operator's result is that of its first output port, the one the canvas shows.
+      const storedResult = storedResults.find(result => result.operatorId === operatorId && result.portIndex === 0);
+      if (storedResult) {
+        const readPage: ReadPage = (pageIndex, pageSize) =>
+          retrieveStoredResultPage(userToken, executionId, storedResult, pageIndex, pageSize, options.abortSignal);
+        results[operatorId] = await collectOperatorResult(storedResult, readPage, options);
+      }
     }
+  } catch (error) {
+    options.abortSignal?.throwIfAborted();
+    connection.throwIfReplaced();
+    throw error;
   }
   return results;
 }
@@ -442,14 +364,15 @@ function symmetricTruncateCellValue(text: string, maxChars: number): string {
 }
 
 // The Result Service has already cut a long text to a preview of 100 characters, so this cuts
-// further only when the limit asked for is lower.
+// further only when the limit asked for is lower. Either cut can split an emoji, and half of one is
+// no valid text, for which the model's API refuses the whole request.
 function truncateRowCells(row: ResultRow, maxCellChars: number): ResultRow {
+  const truncate = (text: string) =>
+    text.length > maxCellChars ? symmetricTruncateCellValue(text, maxCellChars) : text;
   return Object.fromEntries(
     Object.entries(row).map(([name, value]) => [
       name,
-      typeof value === "string" && value.length > maxCellChars
-        ? symmetricTruncateCellValue(value, maxCellChars)
-        : value,
+      typeof value === "string" ? truncate(value).toWellFormed() : value,
     ])
   );
 }
@@ -466,39 +389,50 @@ interface SampledRow {
   readonly size: number;
 }
 
+/** The row at this index. If it has not been read yet, the page of `pageSize` rows that holds it is read. */
+type RowAt = (rowIndex: number, pageSize: number) => Promise<SampledRow | undefined>;
+
 /**
  * The rows of a table the agent is shown: those at its start that fit half of the character
  * limit, and those at its end that fit the other half. The first and the last row are always
  * among them, and the first row alone when it takes the whole limit.
+ *
+ * With thousands of columns one row fills a half, and a page of such rows takes many megabytes. So
+ * the first row is read alone, the last one too when the first filled its half, and a page only
+ * while a half has room.
  */
-async function sampleRows(
-  rowAt: (rowIndex: number) => Promise<SampledRow | undefined>,
-  totalRows: number,
-  maxResultChars: number
-): Promise<SampledRow[]> {
-  const first = await rowAt(0);
+async function sampleRows(rowAt: RowAt, totalRows: number, maxResultChars: number): Promise<SampledRow[]> {
+  const first = totalRows > 0 ? await rowAt(0, 1) : undefined;
   if (!first) {
     return [];
   }
   if (first.size >= maxResultChars) {
     return [first];
   }
-  const halfLimit = Math.floor(maxResultChars / 2);
+  const frontLimit = Math.floor(maxResultChars / 2);
+  const backLimit = frontLimit - TRUNCATION_NOTICE_SIZE;
 
   const front = [first];
   let frontSize = first.size;
-  for (let rowIndex = 1; rowIndex < totalRows; rowIndex++) {
-    const row = await rowAt(rowIndex);
-    if (!row || frontSize + row.size > halfLimit) break;
+  for (let rowIndex = 1; rowIndex < totalRows && frontSize < frontLimit; rowIndex++) {
+    const row = await rowAt(rowIndex, RESULT_PAGE_SIZE);
+    if (!row || frontSize + row.size > frontLimit) break;
     front.push(row);
     frontSize += row.size;
   }
+  if (front.length === totalRows) {
+    return front;
+  }
 
-  const back: SampledRow[] = [];
-  let backSize = 0;
-  for (let rowIndex = totalRows - 1; rowIndex >= front.length; rowIndex--) {
-    const row = await rowAt(rowIndex);
-    if (!row || (back.length > 0 && backSize + row.size > halfLimit - TRUNCATION_NOTICE_SIZE)) break;
+  const last = await rowAt(totalRows - 1, first.size < frontLimit ? RESULT_PAGE_SIZE : 1);
+  if (!last) {
+    return front;
+  }
+  const back = [last];
+  let backSize = last.size;
+  for (let rowIndex = totalRows - 2; rowIndex >= front.length && backSize < backLimit; rowIndex--) {
+    const row = await rowAt(rowIndex, RESULT_PAGE_SIZE);
+    if (!row || backSize + row.size > backLimit) break;
     back.unshift(row);
     backSize += row.size;
   }
@@ -526,15 +460,16 @@ async function collectTable(
   readPage: ReadPage,
   limits: Pick<ExecuteWorkflowOptions, "maxOperatorResultCharLimit" | "maxOperatorResultCellCharLimit">
 ): Promise<OperatorResultSummary> {
-  const firstPage = await readPage(1, RESULT_PAGE_SIZE);
-  const columns = columnsOf(firstPage);
-  const pages = new Map<number, ReadonlyArray<ResultRow>>([[1, firstPage.table]]);
-  const rowAt = async (rowIndex: number): Promise<SampledRow | undefined> => {
-    const pageIndex = Math.floor(rowIndex / RESULT_PAGE_SIZE) + 1;
-    if (!pages.has(pageIndex)) {
-      pages.set(pageIndex, (await readPage(pageIndex, RESULT_PAGE_SIZE)).table);
+  const firstRow = await readPage(1, 1);
+  const columns = columnsOf(firstRow);
+  const rowsRead = new Map<number, ResultRow>(firstRow.table.entries());
+  const rowAt: RowAt = async (rowIndex, pageSize) => {
+    if (!rowsRead.has(rowIndex)) {
+      const pageIndex = Math.floor(rowIndex / pageSize) + 1;
+      const page = await readPage(pageIndex, pageSize);
+      page.table.forEach((row, index) => rowsRead.set((pageIndex - 1) * pageSize + index, row));
     }
-    const row = pages.get(pageIndex)?.[rowIndex % RESULT_PAGE_SIZE];
+    const row = rowsRead.get(rowIndex);
     if (!row) {
       return undefined;
     }
@@ -543,13 +478,13 @@ async function collectTable(
   };
   const rows = await sampleRows(
     rowAt,
-    firstPage.rowCount,
+    firstRow.rowCount,
     Math.min(limits.maxOperatorResultCharLimit, MAX_OPERATOR_RESULT_CHARS)
   );
   return {
     resultMode: { type: "PaginationMode" },
     sampleTuples: rows.map(({ rowIndex, row }): IndexedTuple => [rowIndex, toTuple(row, columns)]),
-    totalTuplesCount: firstPage.rowCount,
+    totalTuplesCount: firstRow.rowCount,
   };
 }
 
@@ -568,14 +503,6 @@ function collectOperatorResult(
 // From what the events told to the agent service's own execution model (types/execution).
 // ---------------------------------------------------------------------------------------------
 
-// A Python operator puts the whole error in `message`, its last line in `title` too. A Scala
-// operator puts the error in `title`, and only its stack trace in `message`. So the title leads,
-// unless the message already holds it. A title that the unit cut ends in "...".
-function consoleErrorText({ title, message }: ConsoleMessageSummary): string {
-  if (!message) return title;
-  return message.includes(title.replace(/\.\.\.$/, "")) ? message : `${title}\n${message}`;
-}
-
 function summarizeOperator(
   stateInfo: ExecutionStateInfo,
   operatorId: string,
@@ -585,7 +512,7 @@ function summarizeOperator(
   const error = stateInfo.consoleErrors[operatorId];
   return {
     state: stateInfo.operatorStates[operatorId] ?? OperatorState.UNKNOWN,
-    errorMessages: error ? [makeExecutionFailure(consoleErrorText(error), operatorId)] : [],
+    errorMessages: error ? [makeExecutionFailure(error.message || error.title, operatorId)] : [],
     ...(resultSummary ? { resultSummary } : {}),
     ...(consoleMessages.length > 0 ? { consoleMessages } : {}),
   };
@@ -621,6 +548,6 @@ function summarizeExecution(
   return {
     state: failed ? WorkflowExecutionState.FAILED : stateInfo.state,
     operators,
-    errors: stateInfo.fatalErrors,
+    errors: executionFailures(stateInfo),
   };
 }

@@ -30,6 +30,8 @@ export interface FakeStoredResult {
   readonly outputMode?: string | null;
   /** The output port the result belongs to. The first, 0, unless given. */
   readonly portIndex?: number;
+  /** How many rows the service counts. Those it has, unless given. */
+  readonly rowCount?: number;
 }
 
 function json(status: number, body: unknown): Response {
@@ -91,7 +93,7 @@ export class FakeResultService {
       operatorId,
       portIndex: result.portIndex ?? 0,
       outputMode: result.outputMode === undefined ? "SET_SNAPSHOT" : result.outputMode,
-      rowCount: result.rows.length,
+      rowCount: result.rowCount ?? result.rows.length,
     }));
   }
 
@@ -106,7 +108,7 @@ export class FakeResultService {
     return json(200, {
       table: result.rows.slice(from, from + pageSize),
       schema: result.columns.map(attributeName => ({ attributeName, attributeType: "string" })),
-      rowCount: result.rows.length,
+      rowCount: result.rowCount ?? result.rows.length,
     });
   }
 }

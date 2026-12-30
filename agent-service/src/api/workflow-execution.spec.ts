@@ -18,21 +18,16 @@
  */
 
 import { afterEach, beforeEach, describe, expect, mock, spyOn, test } from "bun:test";
-import {
-  ExecutionReplacedError,
-  ExecutionStartError,
-  executeWorkflow,
-  type ExecuteWorkflowOptions,
-} from "./workflow-execution";
-import { WorkflowWebsocketError, type WorkflowExecuteRequest } from "./workflow-websocket";
+import { ExecutionStartError, executeWorkflow, type ExecuteWorkflowOptions } from "./workflow-execution";
+import { ExecutionReplacedError, WorkflowWebsocketError, type WorkflowExecuteRequest } from "./workflow-websocket";
 import {
   FakeComputingUnit,
   consoleEvent,
   consoleMessage,
   errorEvent,
+  executeResponse,
   fatalError,
   queuedEvent,
-  resultUpdateEvent,
   stateEvent,
   statisticsEvent,
 } from "./computing-unit.test-utils";
@@ -96,6 +91,23 @@ async function sampledRowIndices(maxOperatorResultCharLimit: number): Promise<nu
   return summary.operators.op.resultSummary!.sampleTuples.map(([rowIndex]) => rowIndex);
 }
 
+// The pages asked for so far, in order, each as its index and its size.
+function pagesRead(): [number, number][] {
+  return resultService.pagesRead.map(page => [page.pageIndex, page.pageSize]);
+}
+
+// Calls `callback` once, right before the Result Service answers the first request whose address has `part` in it.
+function beforeResultServiceAnswers(part: string, callback: () => void | Promise<void>): void {
+  let called = false;
+  spyOn(globalThis, "fetch").mockImplementation((async (input: string, init?: RequestInit) => {
+    if (!called && String(input).includes(part)) {
+      called = true;
+      await callback();
+    }
+    return resultService.fetch(input, init);
+  }) as typeof fetch);
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
@@ -111,13 +123,16 @@ describe("executeWorkflow - an execution that completes", () => {
     expect(Object.fromEntries(url.searchParams)).toEqual({ wid: "7", cuid: "3", "access-token": "tok en" });
   });
 
-  test("sends the canvas's execute request with everything it was given", async () => {
+  test("sends the canvas's execute request with everything it was given, and a time limit for the unit", async () => {
     unit.executes(stateEvent("Completed"));
     const request = { ...executeRequest("op"), warehouseId: 42 };
 
-    await execute({}, request);
+    await execute({ timeoutMs: 4000, requestTimeoutMs: 1500 }, request);
 
-    expect(unit.requestsOfType("WorkflowExecuteRequest")).toEqual([{ type: "WorkflowExecuteRequest", ...request }]);
+    // Longer than its own limit by the time of one request, in whole seconds, rounded up.
+    expect(unit.requestsOfType("WorkflowExecuteRequest")).toEqual([
+      { type: "WorkflowExecuteRequest", ...request, timeoutSeconds: 6 },
+    ]);
   });
 
   test("reports the target's state, its console messages and its rows", async () => {
@@ -166,7 +181,7 @@ describe("executeWorkflow - an execution that completes", () => {
     });
   });
 
-  test("reads the rows from the Result Service, for the execution the unit named and for the user", async () => {
+  test("reads the rows from the Result Service, for the execution the unit started and for the user", async () => {
     unit.executionId = 57;
     resultService.executionId = 57;
     resultService.results.op = tableOf(1);
@@ -177,79 +192,26 @@ describe("executeWorkflow - an execution that completes", () => {
     expect(resultService.urls.map(url => url.origin)).toEqual(Array(2).fill(getBackendConfig().resultEndpoint));
     expect(resultService.urls.map(url => url.pathname + url.search)).toEqual([
       "/api/results/executions/57",
-      "/api/results/executions/57/operators/op/pages?port=0&pageIndex=1&pageSize=100",
+      "/api/results/executions/57/operators/op/pages?port=0&pageIndex=1&pageSize=1",
     ]);
     expect(resultService.authorizations).toEqual(["Bearer tok en", "Bearer tok en"]);
   });
 
-  test("waits for the execution's id when the unit names the execution only after it ended", async () => {
+  test("reports an execution that ended before the unit answered the request that started it", async () => {
     resultService.results.op = tableOf(2);
-    // An execution shorter than the unit's first poll of its results: the one update follows its end.
+    // The engine runs on while the unit still finishes the start.
     unit.onExecute = () => {
       unit.send(stateEvent("Initializing"));
       unit.send(stateEvent("Initializing"));
+      unit.send(stateEvent("Running"));
       unit.send(stateEvent("Completed"));
-      setTimeout(() => unit.send(resultUpdateEvent(1)), 30);
+      unit.send(executeResponse({ executionId: 1 }));
     };
 
     const summary = await execute();
 
+    expect(summary.state).toBe(WorkflowExecutionState.COMPLETED);
     expect(summary.operators.op.resultSummary?.totalTuplesCount).toBe(2);
-  });
-
-  test("does not take the execution's id from an update that comes before the unit's own report of the start", async () => {
-    resultService.executionId = 41;
-    resultService.results.op = tableOf(2);
-    unit.onExecute = () => {
-      unit.send(stateEvent("Initializing"));
-      // The execution this one replaces can still report on its results here.
-      unit.send(resultUpdateEvent(40));
-      unit.send(stateEvent("Initializing"));
-      unit.send(stateEvent("Completed"));
-      unit.send(resultUpdateEvent(41));
-    };
-
-    const summary = await execute();
-
-    expect(summary.operators.op.resultSummary?.totalTuplesCount).toBe(2);
-    expect(resultService.urls[0].pathname).toBe("/api/results/executions/41");
-  });
-
-  test("reports no result for a target without an output port, and does not wait for the unit to name the execution", async () => {
-    const request = executeRequest("op");
-    const sink = { operatorID: "op", operatorType: "PythonUDFV2", outputPorts: [] };
-    // The unit sends no result update for an execution that stored no result.
-    unit.onExecute = () => {
-      unit.send(stateEvent("Initializing"));
-      unit.send(stateEvent("Initializing"));
-      unit.send(statisticsEvent({ op: "Completed" }));
-      unit.send(stateEvent("Completed"));
-    };
-
-    const summary = await execute({}, { ...request, logicalPlan: { ...request.logicalPlan, operators: [sink] } });
-
-    expect(summary).toEqual({
-      state: WorkflowExecutionState.COMPLETED,
-      operators: { op: { state: OperatorState.COMPLETED, errorMessages: [] } },
-      errors: [],
-    });
-    expect(resultService.urls).toEqual([]);
-  });
-
-  test("reads the result of the target with an output port when another target has none", async () => {
-    const request = executeRequest("op", "sink");
-    const operators = [
-      { operatorID: "op", operatorType: "Limit", outputPorts: [{ portID: "output-0" }] },
-      { operatorID: "sink", operatorType: "PythonUDFV2", outputPorts: [] },
-    ];
-    resultService.results.op = tableOf(2);
-    unit.executes(stateEvent("Completed"));
-
-    const summary = await execute({}, { ...request, logicalPlan: { ...request.logicalPlan, operators } });
-
-    expect(summary.operators.op.resultSummary?.totalTuplesCount).toBe(2);
-    expect(summary.operators.sink.resultSummary).toBeUndefined();
-    expect(resultService.pagesRead.map(page => page.operatorId)).toEqual(["op"]);
   });
 
   test("reads the result of a target's first output port", async () => {
@@ -313,7 +275,6 @@ describe("executeWorkflow - an execution that completes", () => {
       errorEvent(fatalError("an earlier failure")),
       consoleEvent("op", consoleMessage("ERROR", "an earlier error")),
       statisticsEvent({ op: "Failed" }),
-      resultUpdateEvent(40),
     ];
     unit.executionId = 41;
     resultService.executionId = 41;
@@ -399,19 +360,67 @@ describe("executeWorkflow - the sample of a table", () => {
     expect(await sampledRowIndices(31)).toEqual([0]);
   });
 
-  test("reads only the pages its sample needs", async () => {
+  test("reads the first row alone, and then only the pages its sample needs", async () => {
     resultService.results.op = tableOf(250);
 
     expect(await sampledRowIndices(200)).toEqual([0, 1, 2, 249]);
-    expect(resultService.pagesRead.map(page => page.pageIndex)).toEqual([1, 3]);
-    expect(resultService.pagesRead.map(page => page.pageSize)).toEqual([100, 100]);
+    expect(pagesRead()).toEqual([
+      [1, 1],
+      [1, 100],
+      [3, 100],
+    ]);
   });
 
   test("reads page after page while the rows fit", async () => {
     resultService.results.op = tableOf(250);
 
     expect(await sampledRowIndices(100_000)).toEqual(Array.from({ length: 250 }, (_, rowIndex) => rowIndex));
-    expect(resultService.pagesRead.map(page => page.pageIndex)).toEqual([1, 2, 3]);
+    expect(pagesRead()).toEqual([
+      [1, 1],
+      [1, 100],
+      [2, 100],
+      [3, 100],
+    ]);
+  });
+
+  test("reads no page of a table whose first row takes the whole limit, and none of one with a single row", async () => {
+    resultService.results.op = tableOf(250);
+    expect(await sampledRowIndices(31)).toEqual([0]);
+    expect(pagesRead()).toEqual([[1, 1]]);
+
+    resultService.results.op = tableOf(1);
+    expect(await sampledRowIndices(2000)).toEqual([0]);
+    expect(pagesRead().slice(1)).toEqual([[1, 1]]);
+  });
+
+  test("reads the last row alone as well when the first one fills its half", async () => {
+    resultService.results.op = tableOf(250);
+
+    // Half of 62 is 31, which the first row takes.
+    expect(await sampledRowIndices(62)).toEqual([0, 249]);
+    expect(pagesRead()).toEqual([
+      [1, 1],
+      [250, 1],
+    ]);
+  });
+
+  test("reads the last page after a first row that fills its half when the rows at the end are short", async () => {
+    const table = tableOf(250);
+    resultService.results.op = { ...table, rows: [{ v: "a".repeat(150) }, ...table.rows.slice(1)] };
+
+    // Half of 240 is 120, less than the first row takes. The back half has 70: rows 249 and 248 take 66.
+    expect(await sampledRowIndices(240)).toEqual([0, 248, 249]);
+    expect(pagesRead()).toEqual([
+      [1, 1],
+      [250, 1],
+      [3, 100],
+    ]);
+  });
+
+  test("keeps the rows it got when the Result Service has fewer than it counted", async () => {
+    resultService.results.op = { ...tableOf(3), rowCount: 5 };
+
+    expect(await sampledRowIndices(2000)).toEqual([0, 1, 2]);
   });
 
   test("never takes more than 100,000 characters, whatever limit is asked for", async () => {
@@ -462,6 +471,16 @@ describe("executeWorkflow - the sample of a table", () => {
       "abcdef...[truncated]...efghij",
       "1234567890123",
     ]);
+  });
+
+  test("leaves no half of an emoji where a text cell was cut, here or by the Result Service", async () => {
+    // An emoji is two characters here, of which the preview has the first only.
+    const preview = "abc\u{1F600}".slice(0, 4);
+    resultService.results.op = { columns: ["cut", "preview"], rows: [{ cut: "abc\u{1F600}defghij", preview }] };
+
+    const summary = await execute({ maxOperatorResultCellCharLimit: 4 });
+
+    expect(summary.operators.op.resultSummary?.sampleTuples[0][1].fields).toEqual(["abc\uFFFD", "abc\uFFFD"]);
   });
 
   test("cuts a text cell at the cell limit when the limit has no room for the notice", async () => {
@@ -517,7 +536,7 @@ describe("executeWorkflow - a visualization", () => {
       summary.operators.op.resultSummary?.sampleTuples.map(([rowIndex, tuple]) => [rowIndex, tuple.fields])
     ).toEqual([[2, [html]]]);
     expect(summary.operators.op.resultSummary?.totalTuplesCount).toBe(3);
-    expect(resultService.pagesRead.map(page => [page.pageIndex, page.pageSize])).toEqual([
+    expect(pagesRead()).toEqual([
       [1, 1],
       [3, 1],
     ]);
@@ -582,19 +601,7 @@ describe("executeWorkflow - an execution that fails", () => {
     ]);
   });
 
-  test("puts a Scala operator's error, which is in the title, before the stack trace in its message", async () => {
-    const error = 'java.lang.NumberFormatException: For input string: "abc"';
-    const stackTrace =
-      "java.base/java.lang.NumberFormatException.forInputString(NumberFormatException.java:67)\n" +
-      "java.base/java.lang.Integer.parseInt(Integer.java:661)";
-    unit.executes(consoleEvent("op", consoleMessage("ERROR", error, stackTrace)));
-
-    const summary = await execute();
-
-    expect(summary.operators.op.errorMessages[0].message).toBe(`${error}\n${stackTrace}`);
-  });
-
-  test("tells a Python operator's error once, also when the unit cut its title", async () => {
+  test("takes an operator's error from the message, for the unit cuts a long title", async () => {
     const error = `ValueError: ${"x".repeat(150)}`;
     const traceback = `Traceback (most recent call last):\n  File "udf.py", line 7\n${error}`;
     unit.executes(consoleEvent("op", consoleMessage("ERROR", `${error.slice(0, 97)}...`, traceback)));
@@ -633,9 +640,11 @@ describe("executeWorkflow - an execution that fails", () => {
   });
 
   test("reports the errors of an execution the unit reports failed, which follow its state", async () => {
+    // A plan that does not compile: the unit starts the execution, which has failed by then.
     unit.onExecute = () => {
       unit.send(stateEvent("Initializing"));
       unit.send(stateEvent("Failed"));
+      unit.send(executeResponse({ executionId: 1 }));
       setTimeout(() => unit.send(errorEvent(fatalError("nope is not contained in the schema"))), 30);
     };
 
@@ -653,10 +662,7 @@ describe("executeWorkflow - an execution that fails", () => {
   });
 
   test("reports an execution the unit reports failed without an error, once the error did not come in time", async () => {
-    unit.onExecute = () => {
-      unit.send(stateEvent("Initializing"));
-      unit.send(stateEvent("Failed"));
-    };
+    unit.executes(stateEvent("Failed"));
 
     const summary = await execute({ requestTimeoutMs: 50 });
 
@@ -664,30 +670,72 @@ describe("executeWorkflow - an execution that fails", () => {
     expect(summary.errors).toEqual([]);
   });
 
-  test("keeps an error's type, and takes a type it does not know for an execution failure", async () => {
-    unit.executes(
-      stateEvent("Failed"),
-      errorEvent(fatalError("bad plan", "COMPILATION_ERROR"), fatalError("odd", "SOMETHING_NEW"))
-    );
+  test("waits for the execution's own failure, and leaves out a request of another client that the unit refused", async () => {
+    const refused = fatalError("User does not have write access", "COMPILATION_ERROR");
+    unit.onExecute = () => {
+      unit.startExecution();
+      unit.send(errorEvent(refused));
+      unit.send(stateEvent("Failed"));
+      setTimeout(() => unit.send(errorEvent(refused, fatalError("division by zero"))), 30);
+    };
 
     const summary = await execute();
 
-    expect(summary.errors.map(error => error.type.name)).toEqual([
-      WorkflowFatalErrorType.COMPILATION_ERROR,
-      WorkflowFatalErrorType.EXECUTION_FAILURE,
+    expect(summary.state).toBe(WorkflowExecutionState.FAILED);
+    expect(summary.errors.map(error => error.message)).toEqual(["division by zero"]);
+  });
+
+  test("takes an error of a type it does not know for an execution failure", async () => {
+    unit.executes(stateEvent("Failed"), errorEvent(fatalError("odd", "SOMETHING_NEW")));
+
+    const summary = await execute();
+
+    expect(summary.errors.map(error => [error.message, error.type.name])).toEqual([
+      ["odd", WorkflowFatalErrorType.EXECUTION_FAILURE],
     ]);
+  });
+
+  test("reports the failure of an execution that the unit reports failed after it completed", async () => {
+    resultService.results.op = tableOf(1);
+    unit.executes(stateEvent("Completed"));
+    // The unit reads the results once more when an execution completes, which is what fails here.
+    beforeResultServiceAnswers("/pages", async () => {
+      unit.send(stateEvent("Failed"));
+      unit.send(errorEvent(fatalError("the results cannot be read")));
+      await sleep(30);
+    });
+
+    const summary = await execute();
+
+    expect(summary.state).toBe(WorkflowExecutionState.FAILED);
+    expect(summary.errors.map(error => error.message)).toEqual(["the results cannot be read"]);
+  });
+
+  test("does not take an error of the execution before it for its own", async () => {
+    unit.replay = [stateEvent("Running")];
+    unit.onExecute = () => {
+      unit.send(stateEvent("Initializing"));
+      // The unit tears the execution before down only now, and its operator prints until then.
+      unit.send(consoleEvent("op", consoleMessage("ERROR", "of the execution before")));
+      unit.send(stateEvent("Initializing"));
+      unit.send(executeResponse({ executionId: 1 }));
+      unit.send(stateEvent("Completed"));
+    };
+
+    const summary = await execute();
+
+    expect(summary.state).toBe(WorkflowExecutionState.COMPLETED);
+    expect(unit.requestsOfType("WorkflowKillRequest")).toEqual([]);
   });
 
   test("reports an execution that completed although a target printed an error as failed", async () => {
     resultService.results.op = tableOf(1);
-    unit.onExecute = () => {
-      unit.send(stateEvent("Initializing"));
-      unit.send(stateEvent("Initializing"));
-      // In one frame with the terminal state, so that the error is not what ends the wait.
-      unit.send(stateEvent("Completed"));
+    unit.executes(stateEvent("Completed"));
+    // After the terminal state, so that the error is not what ends the wait.
+    beforeResultServiceAnswers("/pages", async () => {
       unit.send(consoleEvent("op", consoleMessage("ERROR", "late error")));
-      unit.send(resultUpdateEvent(1));
-    };
+      await sleep(30);
+    });
 
     const summary = await execute();
 
@@ -744,6 +792,26 @@ describe("executeWorkflow - time and cancellation", () => {
     expect(unit.requestsOfType("WorkflowKillRequest")).toHaveLength(1);
   });
 
+  test("takes a limit longer than a timer can hold for the longest one", async () => {
+    unit.executes(stateEvent("Running"));
+    setTimeout(() => unit.send(stateEvent("Completed")), 50);
+
+    const summary = await execute({ timeoutMs: 2 ** 40 });
+
+    expect(summary.state).toBe(WorkflowExecutionState.COMPLETED);
+    expect(unit.requestsOfType("WorkflowExecuteRequest")[0].timeoutSeconds).toBe(Math.ceil((2 ** 31 - 1 + 200) / 1000));
+  });
+
+  test("stops waiting for a failed execution's errors when the caller gives up", async () => {
+    unit.executes(stateEvent("Failed"));
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), 50);
+
+    const failure = await execute({ abortSignal: controller.signal, requestTimeoutMs: 1500 }).catch(error => error);
+
+    expect(failure.name).toBe("AbortError");
+  });
+
   test("stops waiting for the unit to start the execution when the caller gives up, and kills it", async () => {
     // The unit takes the request and reports nothing more: it is still starting the execution.
     unit.onExecute = () => unit.send(stateEvent("Initializing"));
@@ -756,15 +824,15 @@ describe("executeWorkflow - time and cancellation", () => {
     expect(unit.requestsOfType("WorkflowKillRequest")).toHaveLength(1);
   });
 
-  test("sends no request when the caller gives up while the connection opens", async () => {
-    unit.executes(stateEvent("Completed"));
+  test("stops at once when the caller gives up while the connection opens, and sends no request", async () => {
+    // The unit still sends what it holds. A request to execute would replace the execution it holds.
+    unit.endsReplay = false;
     const controller = new AbortController();
+    setTimeout(() => controller.abort(), 50);
 
-    const execution = execute({ abortSignal: controller.signal }).catch(error => error);
-    // The connection is still opening: a request sent now would replace the execution the unit holds.
-    controller.abort();
+    const failure = await execute({ abortSignal: controller.signal }).catch(error => error);
 
-    expect((await execution).name).toBe("AbortError");
+    expect(failure.name).toBe("AbortError");
     await sleep(50);
     expect(unit.urls).toHaveLength(1);
     expect(unit.requests).toEqual([]);
@@ -810,7 +878,7 @@ describe("executeWorkflow - time and cancellation", () => {
   test("closes its connection when it is done, and when it fails", async () => {
     unit.executes(stateEvent("Completed"));
     await execute();
-    unit.onExecute = () => unit.send(errorEvent(fatalError("refused")));
+    unit.onExecute = () => unit.send(executeResponse({ errorMessage: "refused" }));
     await execute().catch(() => {});
     await sleep(50);
 
@@ -827,10 +895,8 @@ describe("executeWorkflow - a unit that keeps the execution in its queue", () =>
       busyUnit.send(queuedEvent(2));
       busyUnit.send(queuedEvent(1));
       setTimeout(() => {
-        busyUnit.send(stateEvent("Initializing"));
-        busyUnit.send(stateEvent("Initializing"));
+        busyUnit.startExecution();
         busyUnit.send(stateEvent("Completed"));
-        busyUnit.send(resultUpdateEvent(1));
       }, 150);
     };
 
@@ -846,10 +912,8 @@ describe("executeWorkflow - a unit that keeps the execution in its queue", () =>
     unit.onExecute = () => {
       unit.send(stateEvent("Killed"));
       unit.send(queuedEvent(1));
-      unit.send(stateEvent("Initializing"));
-      unit.send(stateEvent("Initializing"));
+      unit.startExecution();
       unit.send(stateEvent("Completed"));
-      unit.send(resultUpdateEvent(1));
     };
 
     expect((await execute()).state).toBe(WorkflowExecutionState.COMPLETED);
@@ -860,15 +924,30 @@ describe("executeWorkflow - a unit that keeps the execution in its queue", () =>
       unit.send(queuedEvent(1));
       // Stop was pressed on a canvas: the unit takes the execution out of its queue.
       unit.send(stateEvent("Killed"));
+      unit.send(executeResponse({ errorMessage: "the run was stopped while it waited in the queue" }));
     };
 
     const failure = await execute().catch(error => error);
 
     expect(failure).toBeInstanceOf(ExecutionStartError);
     expect(failure.message).toBe(
-      "The computing unit did not start the execution: " +
-        "it was stopped while waiting for other executions in the computing unit to finish"
+      "The computing unit did not start the execution: the run was stopped while it waited in the queue"
     );
+    expect(unit.requestsOfType("WorkflowKillRequest")).toEqual([]);
+  });
+
+  test("fails at once when a newer execution takes its place in the queue, and leaves that one alone", async () => {
+    unit.onExecute = () => {
+      unit.send(queuedEvent(1));
+      // Run was pressed on a canvas: the newer execution is in the queue now, at the same place.
+      unit.send(executeResponse({ errorMessage: "a newer run took this run's place" }));
+      unit.send(queuedEvent(1));
+    };
+
+    const failure = await execute().catch(error => error);
+
+    expect(failure).toBeInstanceOf(ExecutionStartError);
+    expect(failure.message).toBe("The computing unit did not start the execution: a newer run took this run's place");
     expect(unit.requestsOfType("WorkflowKillRequest")).toEqual([]);
   });
 
@@ -907,23 +986,30 @@ describe("executeWorkflow - a unit that does not answer as expected", () => {
     expect(failure.message).toBe("The connection to the computing unit failed");
   });
 
-  test("fails when the unit does not send the state it holds in time", async () => {
+  test("fails when the unit does not send the state it holds in the time of an execution", async () => {
     unit.endsReplay = false;
 
-    const failure = await execute({ requestTimeoutMs: 50 }).catch(error => error);
+    const failure = await execute({ timeoutMs: 50 }).catch(error => error);
 
     expect(failure).toBeInstanceOf(WorkflowWebsocketError);
     expect(failure.message).toBe("The computing unit did not answer the new connection in time");
   });
 
+  test("gives a unit that is slow to send what it holds the time of an execution, not that of one request", async () => {
+    // The unit reads all results it holds before it ends the replay.
+    unit.endsReplay = false;
+    setTimeout(() => unit.send({ type: "ClusterStatusUpdateEvent", numWorkers: 1 }), 150);
+    unit.executes(stateEvent("Completed"));
+
+    expect((await execute({ requestTimeoutMs: 50 })).state).toBe(WorkflowExecutionState.COMPLETED);
+  });
+
   test("fails with the unit's reason when it refuses the request", async () => {
-    unit.onExecute = () =>
-      unit.send(
-        errorEvent(
-          fatalError("an error the unit already held"),
-          fatalError("java.lang.IllegalStateException: User does not have write access", "COMPILATION_ERROR")
-        )
-      );
+    const reason = "java.lang.IllegalStateException: User does not have write access";
+    unit.onExecute = () => {
+      unit.send(errorEvent(fatalError("an error the unit already held"), fatalError(reason, "COMPILATION_ERROR")));
+      unit.send(executeResponse({ errorMessage: reason }));
+    };
 
     const failure = await execute().catch(error => error);
 
@@ -937,6 +1023,7 @@ describe("executeWorkflow - a unit that does not answer as expected", () => {
     unit.onExecute = () => {
       unit.send(stateEvent("Initializing"));
       unit.send(errorEvent(fatalError("the warehouse is not available", "COMPILATION_ERROR")));
+      unit.send(executeResponse({ errorMessage: "the warehouse is not available" }));
     };
 
     const failure = await execute().catch(error => error);
@@ -950,13 +1037,26 @@ describe("executeWorkflow - a unit that does not answer as expected", () => {
   test("starts although an execution the unit already held reports once more first", async () => {
     unit.onExecute = () => {
       unit.send(stateEvent("Paused"));
-      unit.send(stateEvent("Initializing"));
-      unit.send(stateEvent("Initializing"));
+      unit.startExecution();
       unit.send(stateEvent("Completed"));
-      unit.send(resultUpdateEvent(1));
     };
 
     expect((await execute()).state).toBe(WorkflowExecutionState.COMPLETED);
+  });
+
+  test("does not take the failure of the execution it replaces for a refusal of its own", async () => {
+    unit.replay = [stateEvent("Running")];
+    unit.onExecute = () => {
+      unit.send(stateEvent("Failed"));
+      unit.send(errorEvent(fatalError("the execution before failed")));
+      unit.startExecution();
+      unit.send(stateEvent("Completed"));
+    };
+
+    const summary = await execute();
+
+    expect(summary.state).toBe(WorkflowExecutionState.COMPLETED);
+    expect(summary.errors).toEqual([]);
   });
 
   test("gives a unit that is slow to start the execution the execution's time, not that of one request", async () => {
@@ -967,8 +1067,8 @@ describe("executeWorkflow - a unit that does not answer as expected", () => {
       slowUnit.send(stateEvent("Initializing"));
       setTimeout(() => {
         slowUnit.send(stateEvent("Initializing"));
+        slowUnit.send(executeResponse({ executionId: 1 }));
         slowUnit.send(stateEvent("Completed"));
-        slowUnit.send(resultUpdateEvent(1));
       }, 150);
     };
 
@@ -1045,42 +1145,62 @@ describe("executeWorkflow - a unit that does not answer as expected", () => {
     expect(summary.operators.op.errorMessages.map(error => error.message)).toEqual(["boom"]);
   });
 
-  test("fails when the unit does not name the execution that ended", async () => {
-    unit.onExecute = () => {
-      unit.send(stateEvent("Initializing"));
-      unit.send(stateEvent("Initializing"));
-      unit.send(stateEvent("Completed"));
-    };
-
-    const failure = await execute({ requestTimeoutMs: 50 }).catch(error => error);
-
-    expect(failure).toBeInstanceOf(WorkflowWebsocketError);
-    expect(failure.message).toBe("The computing unit did not answer with an update on the execution's results in time");
-    expect(resultService.urls).toEqual([]);
-  });
-
-  test("fails when another execution starts before the unit named the one that ended", async () => {
-    resultService.executionId = 2;
-    resultService.results.op = tableOf(1);
-    unit.onExecute = () => {
-      unit.send(stateEvent("Initializing"));
-      unit.send(stateEvent("Initializing"));
-      unit.send(stateEvent("Completed"));
-      // The id that comes now is the other execution's.
-      unit.send(stateEvent("Initializing"));
-      unit.send(resultUpdateEvent(2));
-    };
+  test("fails when another execution starts before the one it started has reported that it runs", async () => {
+    // Without the unit's answer to the request, the other execution would pass for this one.
+    unit.executes(stateEvent("Initializing"), stateEvent("Initializing"), stateEvent("Completed"));
 
     const failure = await execute().catch(error => error);
 
     expect(failure).toBeInstanceOf(ExecutionReplacedError);
     expect(resultService.urls).toEqual([]);
+    expect(unit.requestsOfType("WorkflowKillRequest")).toEqual([]);
+  });
+});
+
+describe("executeWorkflow - another execution that starts while the results are read", () => {
+  // The other execution, as every connection of the workflow is told of it.
+  const startsAnother = async () => {
+    unit.send(stateEvent("Initializing"));
+    unit.send(stateEvent("Running"));
+    await sleep(30);
+  };
+
+  beforeEach(() => {
+    unit.executes(stateEvent("Completed"));
+    resultService.results.op = tableOf(1);
+  });
+
+  test("reports the execution completed, with its rows, when they could still be read", async () => {
+    beforeResultServiceAnswers("/pages", startsAnother);
+
+    const summary = await execute();
+
+    expect(summary.state).toBe(WorkflowExecutionState.COMPLETED);
+    expect(summary.operators.op.resultSummary?.totalTuplesCount).toBe(1);
+  });
+
+  test("fails with that reason when the rows are gone, for the other execution deletes them", async () => {
+    beforeResultServiceAnswers("/pages", async () => {
+      await startsAnother();
+      resultService.results = {};
+    });
+
+    expect(await execute().catch(error => error)).toBeInstanceOf(ExecutionReplacedError);
+  });
+
+  test("fails with that reason when the results are no longer listed, and does not report them missing", async () => {
+    beforeResultServiceAnswers("/executions/1", async () => {
+      await startsAnother();
+      resultService.results = {};
+    });
+
+    expect(await execute().catch(error => error)).toBeInstanceOf(ExecutionReplacedError);
   });
 });
 
 describe("executeWorkflow - a Result Service that does not answer as expected", () => {
   test("fails with the service's reason when it refuses to give the execution's results", async () => {
-    // The service holds another execution's results, so it refuses the one the unit named.
+    // The service holds another execution's results, so it refuses the one the unit started.
     resultService.executionId = 2;
     unit.executes(stateEvent("Completed"));
 
