@@ -27,14 +27,12 @@ enablePlugins(JavaAppPackaging)
 // Suites tagged @org.apache.texera.common.tags.NonParallelTest must not run concurrently with one
 // another. They share a JVM-wide singleton backed by an external resource — the RustFS-backed
 // suites mixing S3StorageTestBase share one S3StorageClient.s3Client and one
-// StorageConfig.s3Endpoint pointed at a single RustFS container — so ScalaTest's parallel suite
-// distributor otherwise runs them together, they contend, and intermittently time out (flaky; see
-// issue #7049). The Global Tags.limit(Tags.Test, 1) in the root build.sbt only bounds sbt task
-// concurrency, not ScalaTest's in-JVM distributor.
+// StorageConfig.s3Endpoint pointed at a single RustFS container — so they would contend and
+// intermittently time out if they ran together (see issue #7049).
 //
 // Give each tagged suite its own forked JVM; sbt runs forked groups one at a time (the
 // Tags.ForkedTestGroup limit), so tagged suites never overlap. Every untagged suite stays in a
-// single forked group and keeps running in parallel inside that one JVM. This mirrors the
+// single forked group, whose JVM runs its suites one after another by default. This mirrors the
 // FileService testcontainer setup (Test/fork := true + per-group SubProcess), which is the shape
 // sbt-jacoco supports for forked coverage — a partially-forked layout (some groups InProcess)
 // breaks jacoco's offline instrumentation in the forked JVMs. Forked JVMs default their working
@@ -69,9 +67,6 @@ Test / testGrouping := {
 
 // Exclude some proto files
 PB.generate / excludeFilter := "scalapb.proto"
-
-// Set the protoc version for ScalaPB
-ThisBuild / PB.protocVersion := "3.19.4"
 
 // ScalaPB code generation for .proto files
 Compile / PB.targets := Seq(

@@ -104,9 +104,6 @@ Compile / sourceGenerators += jooqGenerate
 // Exclude some proto files
 PB.generate / excludeFilter := "scalapb.proto"
 
-// Set the protoc version for ScalaPB
-ThisBuild / PB.protocVersion := "3.19.4"
-
 // ScalaPB code generation for .proto files
 Compile / PB.targets := Seq(
   scalapb.gen(singleLineToProtoString = true) -> (Compile / sourceManaged).value
