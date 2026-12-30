@@ -489,7 +489,12 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
       serializeRejection(operator("op").withOutputPorts(List(OutputPort(internalPort)))) ==
         "The output port 0 (internal) of operator op-main has no schema: schema is not available"
     )
-    Seq(HashPartition(List("a", null)), new RangePartition(List(null), 0L, 1L)).foreach(partition =>
+    Seq(
+      HashPartition(List("a", null)),
+      new RangePartition(List(null), 0L, 1L),
+      // what the port of a UDF has when its range names no attribute: {"type": "range"}
+      new RangePartition(null, 0L, 0L)
+    ).foreach(partition =>
       assert(
         serializeRejection(operator("op").withPartitionRequirement(List(Some(partition)))) ==
           "Operator op-main lacks an attribute to partition on."

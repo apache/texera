@@ -224,10 +224,11 @@ object PhysicalPlanSerde {
   private def partitionToProto(
       operator: String
   )(partition: PartitionInfo): SerializedPartitionInfo = {
-    // A key that the user did not select is null.
+    // An attribute that the user did not select is null. So is the list of a range without any.
     def selected(names: List[String]): List[String] =
-      if (names.contains(null)) reject(s"Operator $operator lacks an attribute to partition on.")
-      else names
+      if (names == null || names.contains(null)) {
+        reject(s"Operator $operator lacks an attribute to partition on.")
+      } else names
     SerializedPartitionInfo(partition match {
       case HashPartition(names) => Kind.Hash(SerializedHashPartition(selected(names)))
       case RangePartition(names, min, max) =>
