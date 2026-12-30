@@ -457,6 +457,21 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
     }
   }
 
+  it should "keep the schemas of a very wide table" in {
+    // Every execution goes through the JSON, so its size must not decide which workflows can run.
+    // Here five operators have a different schema of 60,000 attributes each: 18 MB of JSON.
+    val attributes =
+      List.tabulate(60000)(i => new Attribute(s"attribute-$i", AttributeType.INTEGER))
+    val operators = (0 until 5).map { i =>
+      val cast = new Attribute(s"attribute-$i", AttributeType.STRING)
+      withPorts(
+        operator(s"op-$i"),
+        outputs = Seq(OutputPort(port0) -> Schema(attributes.updated(i, cast)))
+      )
+    }
+    assertRoundTrips(planOf(operators: _*))
+  }
+
   // ----- what is not serialized -----
 
   private def rejection(action: => Any): String =
@@ -487,26 +502,6 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
       operator("op").copy(workflowId = WorkflowIdentity(8)),
       operator("op").copy(executionId = ExecutionIdentity(41))
     ).foreach(op => assert(serializeRejection(op).contains("op-main belongs to another execution")))
-  }
-
-  it should "serialize and deserialize a plan of the largest size, and none larger" in {
-    def planWithCode(length: Int): SerializedPhysicalPlan =
-      PhysicalPlanSerde.toProto(
-        planOf(operator("op").copy(opExecInitInfo = OpExecWithCode("#" * length, "python")))
-      )
-    val rest = PhysicalPlanSerde.toJson(planWithCode(1)).length - 1
-    val largest = PhysicalPlanSerde.toJson(planWithCode(PhysicalPlanSerde.MaxPlanBytes - rest))
-    assert(largest.length == PhysicalPlanSerde.MaxPlanBytes)
-    assert(PhysicalPlanSerde.fromJson(largest).operators.size == 1)
-    val tooLarge = "The plan has 16777217 bytes, but a plan can have at most 16777216."
-    assert(
-      rejection(
-        PhysicalPlanSerde.toJson(planWithCode(PhysicalPlanSerde.MaxPlanBytes - rest + 1))
-      ) == tooLarge
-    )
-    // The size is checked before the text is parsed: this one is no JSON. "é" has two bytes.
-    val half = "é" * (PhysicalPlanSerde.MaxPlanBytes / 2)
-    assert(rejection(PhysicalPlanSerde.fromJson(half + "#")) == tooLarge)
   }
 
   // ----- what is not deserialized -----

@@ -39,7 +39,6 @@ import org.json4s.{JInt, JObject, JValue}
 import scalapb.json4s.{JsonFormat, JsonFormatException}
 
 import java.net.URI
-import java.nio.charset.StandardCharsets.UTF_8
 import scala.collection.mutable
 import scala.util.Try
 
@@ -66,13 +65,6 @@ object PhysicalPlanSerde {
     */
   val FormatVersion: Int = 1
 
-  /**
-    * The most bytes that the JSON of a plan can have. It is meant to be sent as one string in a
-    * JSON request, and a JSON reader takes strings of up to 20 million characters. This is room for
-    * schemas with about 250,000 attributes together.
-    */
-  val MaxPlanBytes: Int = 16 * 1024 * 1024
-
   // The default of PhysicalOp would copy the input schemas to the output ports.
   private val noSchemaPropagation: SchemaPropagationFunc = SchemaPropagationFunc(_ =>
     throw new UnsupportedOperationException(
@@ -93,8 +85,7 @@ object PhysicalPlanSerde {
   /**
     * The JSON of `plan`.
     *
-    * @throws IllegalArgumentException if the plan is not complete (see [[toProto]]), or its JSON
-    *                                  has more than [[MaxPlanBytes]] bytes
+    * @throws IllegalArgumentException if the plan is not complete: see [[toProto]]
     */
   def serialize(plan: ExecutablePhysicalPlan): String = toJson(toProto(plan))
 
@@ -107,15 +98,10 @@ object PhysicalPlanSerde {
   def deserialize(json: String): ExecutablePhysicalPlan = fromProto(fromJson(json))
 
   /** `serialized` as JSON. */
-  def toJson(serialized: SerializedPhysicalPlan): String = {
-    val json = JsonFormat.toJsonString(serialized)
-    requireAllowedSize(json)
-    json
-  }
+  def toJson(serialized: SerializedPhysicalPlan): String = JsonFormat.toJsonString(serialized)
 
   /** The message that `json` holds. Nothing is checked here but the format and its version. */
   def fromJson(json: String): SerializedPhysicalPlan = {
-    requireAllowedSize(json)
     val value =
       try jsonReader.readValue[JValue](json)
       catch {
@@ -145,13 +131,6 @@ object PhysicalPlanSerde {
       case e: JsonFormatException =>
         val reason = quotedValue.replaceAllIn(e.getMessage, "...")
         reject(s"The plan is not in the format of version $FormatVersion: $reason")
-    }
-  }
-
-  private def requireAllowedSize(json: String): Unit = {
-    val bytes = json.getBytes(UTF_8).length
-    if (bytes > MaxPlanBytes) {
-      reject(s"The plan has $bytes bytes, but a plan can have at most $MaxPlanBytes.")
     }
   }
 
