@@ -312,9 +312,9 @@ describe("UserModelComponent rendering", () => {
         },
         {
           provide: ModelService,
-          useValue: { deleteModel: vi.fn(() => of({} as Response)), retrieveOwners: vi.fn(() => of([])) },
+          useValue: { retrieveOwners: vi.fn(() => of([])) },
         },
-        { provide: NzMessageService, useValue: { warning: vi.fn() } },
+        { provide: NzMessageService, useValue: {} },
         { provide: NZ_I18N, useValue: en_US },
         provideRouter([]),
         ...commonTestProviders,

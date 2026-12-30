@@ -333,7 +333,6 @@ describe("UserQuotaComponent", () => {
         { workflowId: 1, workflowName: "wf-1", executions: [execution(10, 1, 100, 5, 10), execution(11, 1, 50, 5, 5)] },
       ];
       component.totalQuotaSize = 175; // 115 + 60
-      mockUserQuotaService.deleteExecutionCollection.mockReturnValue(of(undefined));
 
       component.deleteCollection(10);
 
@@ -344,8 +343,6 @@ describe("UserQuotaComponent", () => {
 
     it("drops the workflow when its last execution is removed", () => {
       component.workflows = [{ workflowId: 1, workflowName: "wf-1", executions: [execution(10, 1, 100, 5, 10)] }];
-      component.totalQuotaSize = 115;
-      mockUserQuotaService.deleteExecutionCollection.mockReturnValue(of(undefined));
 
       component.deleteCollection(10);
 
@@ -358,7 +355,6 @@ describe("UserQuotaComponent", () => {
         { workflowId: 2, workflowName: "wf-2", executions: [execution(20, 2, 7, 3, 1), execution(21, 2, 4, 2, 1)] },
       ];
       component.totalQuotaSize = 133; // 115 for wf-1, 11 + 7 for wf-2
-      mockUserQuotaService.deleteExecutionCollection.mockReturnValue(of(undefined));
 
       component.deleteCollection(10);
 

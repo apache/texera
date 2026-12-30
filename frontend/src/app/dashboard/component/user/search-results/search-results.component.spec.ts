@@ -357,7 +357,6 @@ describe("SearchResultsComponent rendered template", () => {
 
   afterEach(() => {
     fixture?.destroy();
-    document.querySelectorAll(".cdk-overlay-container").forEach(c => (c.innerHTML = ""));
   });
 
   const el = (): HTMLElement => fixture.nativeElement as HTMLElement;

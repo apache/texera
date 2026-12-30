@@ -94,7 +94,6 @@ describe("AdminDashboardComponent", () => {
 
   it("renders the workflow link to /user/workflow/<id> when the admin has access", () => {
     component.listOfExecutions = [createExecution({ workflowId: 42, workflowName: "demo workflow" })];
-    component.isLoading = false;
     fixture.detectChanges();
 
     const anchor = fixture.debugElement.query(By.css('a[href="/user/workflow/42"]'));
@@ -141,10 +140,8 @@ describe("AdminExecutionComponent pagination (#3586)", () => {
   });
 
   it("does not refetch when neither page size nor page index changed (sort/filter handled elsewhere)", () => {
-    component.totalWorkflows = 65;
     component.pageSize = 5;
     component.currentPageIndex = 4; // page 5
-    vi.mocked(service.getExecutionList).mockClear();
 
     changeParams(5, 5); // page 5 again, same size -> no-op for pagination
 
@@ -155,7 +152,6 @@ describe("AdminExecutionComponent pagination (#3586)", () => {
     component.totalWorkflows = 65;
     component.pageSize = 5;
     component.currentPageIndex = 0;
-    vi.mocked(service.getExecutionList).mockClear();
 
     changeParams(5, 5);
 
@@ -275,8 +271,6 @@ describe("AdminExecutionComponent methods (#6550)", () => {
     });
 
     it("onFilterChange stringifies the filter and refetches with it", () => {
-      vi.mocked(service.getExecutionList).mockClear();
-
       component.onFilterChange(["RUNNING", "COMPLETED"]);
 
       expect(component.filter).toEqual(["RUNNING", "COMPLETED"]);
@@ -284,8 +278,6 @@ describe("AdminExecutionComponent methods (#6550)", () => {
     });
 
     it("onSortChange sets the field/direction and refetches", () => {
-      vi.mocked(service.getExecutionList).mockClear();
-
       component.onSortChange("executionName", "ascend");
 
       expect(component.sortField).toBe("executionName");
@@ -304,8 +296,6 @@ describe("AdminExecutionComponent methods (#6550)", () => {
     });
 
     it("onSortChange maps a descend order to the 'desc' direction", () => {
-      vi.mocked(service.getExecutionList).mockClear();
-
       component.onSortChange("workflowName", "descend");
 
       expect(component.sortField).toBe("workflowName");
@@ -316,7 +306,6 @@ describe("AdminExecutionComponent methods (#6550)", () => {
     it("onSortChange is a no-op when a non-active field is cleared", () => {
       component.sortField = "executionName";
       component.sortDirection = "asc";
-      vi.mocked(service.getExecutionList).mockClear();
 
       // Clearing (sortOrder null) a field that is not the active sort field neither
       // resets the sort nor refetches.
@@ -338,8 +327,6 @@ describe("AdminExecutionComponent methods (#6550)", () => {
     });
 
     it("killExecution opens the socket for the workflow, sends a kill request and refreshes", () => {
-      vi.mocked(service.getExecutionList).mockClear();
-
       component.killExecution(42);
 
       expect(openWebsocket).toHaveBeenCalledWith(42);

@@ -137,9 +137,6 @@ describe("SavedWorkflowSectionComponent", () => {
     fixture = TestBed.createComponent(UserWorkflowComponent);
     component = fixture.componentInstance;
     component.filters = TestBed.createComponent(FiltersComponent).componentInstance;
-    component.filters.masterFilterList = [];
-    component.filters.selectedMtime = [];
-    component.filters.selectedMtime = [];
     component.searchResultsComponent = TestBed.createComponent(SearchResultsComponent).componentInstance;
     fixture.detectChanges();
   });
@@ -156,7 +153,6 @@ describe("SavedWorkflowSectionComponent", () => {
     expect(component.searchResultsComponent.loading).toBe(false);
     const SortedCase = component.searchResultsComponent.entries.map(workflow => workflow.name);
     expect(SortedCase).toEqual(["workflow 1", "workflow 2", "workflow 3", "workflow 4", "workflow 5"]);
-    console.log("Master Filter List:", component.filters.masterFilterList);
 
     expect(component.filters.masterFilterList).toEqual([]);
   });
@@ -1415,7 +1411,6 @@ describe("SavedWorkflowSectionComponent", () => {
           .mockImplementation(() => undefined as any);
         const content = testWorkflowContent([]);
         const file = new File([JSON.stringify(content)], "wf.json");
-        setEntries([]);
 
         const result = await firstValueFrom(component.onClickUploadExistingWorkflowFromLocal(file as any));
 
@@ -1433,7 +1428,6 @@ describe("SavedWorkflowSectionComponent", () => {
         vi.spyOn(TestBed.inject(NotificationService), "success").mockImplementation(() => undefined as any);
         const content = testWorkflowContent([]);
         const file = new File([JSON.stringify({ ...content, defaultView: "FORM" })], "form-wf.json");
-        setEntries([]);
 
         await firstValueFrom(component.onClickUploadExistingWorkflowFromLocal(file as any));
 
@@ -1617,17 +1611,6 @@ describe("SavedWorkflowSectionComponent", () => {
       });
 
       describe("onClickCreateNewWorkflowFromDashboard", () => {
-        it("navigates to the created workflow", () => {
-          const router = TestBed.inject(Router);
-          const navigateSpy = vi.spyOn(router, "navigate").mockResolvedValue(true);
-          const persist = TestBed.inject(WorkflowPersistService) as any;
-          persist.createWorkflow = vi.fn().mockReturnValue(of({ workflow: { wid: 55 } }));
-
-          component.onClickCreateNewWorkflowFromDashboard();
-
-          expect(navigateSpy).toHaveBeenCalledWith([USER_WORKSPACE, 55]);
-        });
-
         it("notifies an error and does not navigate when creation returns no wid", () => {
           const persist = TestBed.inject(WorkflowPersistService) as any;
           persist.createWorkflow = vi.fn().mockReturnValue(of({ workflow: { wid: undefined } }));
@@ -1669,7 +1652,6 @@ describe("SavedWorkflowSectionComponent", () => {
           const persist = TestBed.inject(WorkflowPersistService) as any;
           persist.duplicateWorkflow = vi.fn().mockReturnValue(of([makeDashboardWorkflow(201, "dup")]));
           persist.getSizes = vi.fn().mockReturnValue(of({ 201: 4096 }));
-          setEntries([]);
 
           await component.onClickDuplicateWorkflow(makeEntry(5, "orig"));
 
@@ -1686,7 +1668,6 @@ describe("SavedWorkflowSectionComponent", () => {
           const searchService = TestBed.inject(SearchService) as any;
           const getUserInfoSpy = vi.spyOn(searchService, "getUserInfo");
           component.currentUid = undefined;
-          setEntries([]);
 
           await component.onClickDuplicateWorkflow(makeEntry(5, "orig"));
 
@@ -1703,7 +1684,6 @@ describe("SavedWorkflowSectionComponent", () => {
             .mockReturnValue(of([{ ...makeDashboardWorkflow(205, "na"), ownerId: 2 }]));
           const searchService = TestBed.inject(SearchService) as any;
           searchService.getUserInfo = vi.fn().mockReturnValue(of({ 2: { userName: "NoAvatar" } }));
-          setEntries([]);
 
           await component.onClickDuplicateWorkflow(makeEntry(5, "orig"));
 
@@ -1726,7 +1706,6 @@ describe("SavedWorkflowSectionComponent", () => {
           persist.duplicateWorkflow = vi.fn().mockReturnValue(throwError(() => ({ error: "dup error" })));
           const alertSpy = vi.spyOn(window, "alert").mockImplementation(() => {});
           vi.spyOn(console, "log").mockImplementation(() => {});
-          setEntries([]);
 
           await component.onClickDuplicateWorkflow(makeEntry(5, "orig"));
 

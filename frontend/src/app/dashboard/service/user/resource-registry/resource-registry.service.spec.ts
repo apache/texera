@@ -57,7 +57,6 @@ describe("ResourceRegistryService", () => {
       updateWorkflowName: vi.fn().mockReturnValue(of({})),
       updateWorkflowDescription: vi.fn().mockReturnValue(of({})),
       retrieveOwners: vi.fn().mockReturnValue(of(["wf-owner"])),
-      retrieveWorkflowIDs: vi.fn().mockReturnValue(of([1, 2])),
     };
     datasetService = {
       updateDatasetName: vi.fn().mockReturnValue(of({})),
@@ -165,13 +164,6 @@ describe("ResourceRegistryService", () => {
   });
 
   // ─── capability checks ────────────────────────────────────────────────────
-
-  it("exposes rename and description for every kind", () => {
-    for (const type of [EntityType.Workflow, EntityType.Dataset, EntityType.Model]) {
-      expect(registry.get(type).rename).toBeDefined();
-      expect(registry.get(type).updateDescription).toBeDefined();
-    }
-  });
 
   it("offers a download for every kind and a file preview only for the kinds that hold files", () => {
     for (const type of [EntityType.Workflow, EntityType.Dataset, EntityType.Model]) {

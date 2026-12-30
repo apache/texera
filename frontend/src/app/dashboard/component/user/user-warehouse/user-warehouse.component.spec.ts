@@ -39,14 +39,9 @@ describe("UserWarehouseComponent", () => {
 
   let warehouseServiceSpy: {
     getStatus: ReturnType<typeof vi.fn>;
-    createWarehouse: ReturnType<typeof vi.fn>;
-    deleteWarehouse: ReturnType<typeof vi.fn>;
   };
   let notificationSpy: {
     error: ReturnType<typeof vi.fn>;
-    success: ReturnType<typeof vi.fn>;
-    info: ReturnType<typeof vi.fn>;
-    warning: ReturnType<typeof vi.fn>;
   };
 
   const warehouse = (whid: number, name: string): DashboardWarehouse => ({
@@ -62,14 +57,9 @@ describe("UserWarehouseComponent", () => {
   beforeEach(async () => {
     warehouseServiceSpy = {
       getStatus: vi.fn().mockReturnValue(of({ enabled: true, warehouses: [] })),
-      createWarehouse: vi.fn().mockReturnValue(of(warehouse(1, "mybucket"))),
-      deleteWarehouse: vi.fn().mockReturnValue(of(undefined)),
     };
     notificationSpy = {
       error: vi.fn(),
-      success: vi.fn(),
-      info: vi.fn(),
-      warning: vi.fn(),
     };
     vi.spyOn(console, "error").mockImplementation(() => undefined);
 

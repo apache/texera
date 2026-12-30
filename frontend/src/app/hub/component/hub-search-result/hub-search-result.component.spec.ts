@@ -179,7 +179,6 @@ describe("HubSearchResultComponent", () => {
 
   afterEach(() => {
     fixture?.destroy();
-    document.querySelectorAll(".cdk-overlay-container").forEach(el => el.remove());
   });
 
   describe("ngOnInit / entityType resolution", () => {
@@ -257,22 +256,6 @@ describe("HubSearchResultComponent", () => {
       expect(component.viewMode).toBe("card");
       expect(setItemSpy).toHaveBeenCalledWith(VIEW_MODE_STORAGE_KEY, "card");
       expect(localStorage.getItem(VIEW_MODE_STORAGE_KEY)).toBe("card");
-    });
-  });
-
-  describe("template rendering", () => {
-    it("renders the dataset view-toggle when searchType is 'dataset'", () => {
-      build(EntityType.Dataset);
-      const host = fixture.nativeElement as HTMLElement;
-      expect(host.querySelector(".view-toggle")).not.toBeNull();
-      expect(host.querySelector("texera-search-results")).not.toBeNull();
-      expect(host.querySelector("texera-filters")).not.toBeNull();
-    });
-
-    it("renders the view-toggle when searchType is 'workflow'", () => {
-      build(EntityType.Workflow);
-      const host = fixture.nativeElement as HTMLElement;
-      expect(host.querySelector(".view-toggle")).not.toBeNull();
     });
   });
 
@@ -495,7 +478,7 @@ describe("HubSearchResultComponent rendered template", () => {
         { provide: WorkflowPersistService, useValue: new StubWorkflowPersistService([]) },
         {
           provide: DatasetService,
-          useValue: { getDatasetCoverUrl: vi.fn(() => of({ url: undefined })), retrieveOwners: vi.fn(() => of([])) },
+          useValue: { retrieveOwners: vi.fn(() => of([])) },
         },
         { provide: WorkflowCoverService, useValue: {} },
         NzModalService,

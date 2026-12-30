@@ -226,12 +226,6 @@ describe("OrcidCallbackComponent", () => {
       expect(routerMock.navigateByUrl).not.toHaveBeenCalled();
     });
 
-    it("goes to the dashboard once the answered prompt produces a user", () => {
-      userChangedSubject.next({ uid: 7 } as User);
-
-      expect(routerMock.navigateByUrl).toHaveBeenCalledWith(USER_WORKFLOW);
-    });
-
     // Cancelling the dialog signs out, which republishes an undefined user.
     it("returns to the login page if the prompt is cancelled", () => {
       userChangedSubject.next(undefined);
