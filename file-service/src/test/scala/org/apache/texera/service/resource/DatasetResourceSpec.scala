@@ -63,7 +63,6 @@ import org.scalatest.{BeforeAndAfterEach, Tag}
 import org.slf4j.LoggerFactory
 
 import java.io.{ByteArrayInputStream, ByteArrayOutputStream, IOException, InputStream}
-import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Paths}
 import java.security.MessageDigest
@@ -82,7 +81,8 @@ class DatasetResourceSpec
     with Matchers
     with MockTexeraDB
     with MockLakeFS
-    with BeforeAndAfterEach {
+    with BeforeAndAfterEach
+    with ResourceTestHelpers {
 
   // ---------- Response entity helpers ----------
   private def entityAsScalaMap(resp: Response): Map[String, Any] = {
@@ -152,8 +152,7 @@ class DatasetResourceSpec
   // ---------------------------------------------------------------------------
   // Multipart fixtures
   // ---------------------------------------------------------------------------
-  private val multipartRepoName: String =
-    s"multipart-ds-${System.nanoTime()}-${Random.alphanumeric.take(6).mkString.toLowerCase}"
+  private val multipartRepoName: String = uniqueName("multipart-ds")
 
   private val multipartDataset: Dataset =
     newDataset("multipart-ds", repositoryName = multipartRepoName, isPublic = true)
@@ -747,6 +746,7 @@ class DatasetResourceSpec
 
     val staged = "staged"
     stageFile(dataset, "staged.csv", staged)
+    stageFile(dataset, "wrong-size.csv", staged)
 
     val resp = datasetResource.findExistingUploadFiles(
       dataset.getDid,
@@ -1008,7 +1008,8 @@ class DatasetResourceSpec
 
   "listDatasets" should "include a dataset whose LakeFS repo exists" in {
     val repoName = s"list-ok-${System.nanoTime()}"
-    val dataset = newDataset(repoName, ownerUser.getUid, isPublic = true)
+    // Someone else's public dataset, so the listing asks LakeFS for it.
+    val dataset = newDataset(repoName, otherAdminUser.getUid, isPublic = true)
     datasetDao.insert(dataset)
     LakeFSStorageClient.initRepo(repoName)
 
@@ -1033,7 +1034,7 @@ class DatasetResourceSpec
 
   it should "deduplicate a dataset accessible via both explicit access and public visibility" in {
     val repoName = s"list-dedup-${System.nanoTime()}"
-    val dataset = newDataset(repoName, ownerUser.getUid, isPublic = true)
+    val dataset = newDataset(repoName, otherAdminUser.getUid, isPublic = true)
     datasetDao.insert(dataset)
     LakeFSStorageClient.initRepo(repoName)
 
@@ -1252,7 +1253,7 @@ class DatasetResourceSpec
 
   /**
     * Creation times are set explicitly because the version list is ordered by them and
-    * the column default would stamp every row inserted in one test with the same value.
+    * a test inserts its versions out of order, which the column default would follow.
     */
   private def seedVersion(dataset: Dataset, name: String, creationTime: Timestamp): Unit = {
     val version = newDatasetVersion(dataset, s"hash-${dataset.getDid}-$name", name)
@@ -1423,9 +1424,6 @@ class DatasetResourceSpec
   }
 
   // ---------- helpers ----------
-  private def urlEnc(raw: String): String =
-    URLEncoder.encode(raw, StandardCharsets.UTF_8.name())
-
   /** Minimum part-size rule (S3-style): every part except the LAST must be >= 5 MiB. */
   private val MinNonFinalPartBytes: Int = 5 * 1024 * 1024
   private def minPartBytes(fillByte: Byte): Array[Byte] =
@@ -1449,26 +1447,6 @@ class DatasetResourceSpec
         pos += 1
         nextByte
       }
-    }
-
-  /** Minimal HttpHeaders impl needed by DatasetResource.uploadPart */
-  private def mkHeaders(contentLength: Long): HttpHeaders =
-    new HttpHeaders {
-      private val headers = new MultivaluedHashMap[String, String]()
-      headers.putSingle(HttpHeaders.CONTENT_LENGTH, contentLength.toString)
-
-      override def getHeaderString(name: String): String = headers.getFirst(name)
-      override def getRequestHeaders = headers
-      override def getRequestHeader(name: String) =
-        Option(headers.get(name)).getOrElse(Collections.emptyList[String]())
-
-      override def getAcceptableMediaTypes = Collections.emptyList[MediaType]()
-      override def getAcceptableLanguages = Collections.emptyList[Locale]()
-      override def getMediaType: MediaType = null
-      override def getLanguage: Locale = null
-      override def getCookies = Collections.emptyMap[String, Cookie]()
-      override def getDate: Date = null
-      override def getLength: Int = contentLength.toInt
     }
 
   private def mkHeadersMissingContentLength: HttpHeaders =
@@ -2332,12 +2310,12 @@ class DatasetResourceSpec
     }
   }
 
-  it should "return 409 if init cannot acquire the session row lock (NOWAIT)" in {
+  it should "return 409 if init cannot acquire a part row lock (NOWAIT)" in {
     val filePath = uniqueFilePath("init-lock-409")
     initUpload(filePath, numParts = 2).getStatus shouldEqual 200
 
     // Open a completely independent connection to simulate a second concurrent user
-    withLockedRow(DATASET_UPLOAD_SESSION, sessionCondition(filePath)) {
+    withLockedRow(DATASET_UPLOAD_SESSION_PART, partCondition(fetchUploadIdOrFail(filePath), 1)) {
       val ex = intercept[WebApplicationException] {
         initUpload(filePath, numParts = 2)
       }
@@ -3350,8 +3328,7 @@ class DatasetResourceSpec
   // ===========================================================================
 
   "LakeFS pagination" should "return all files when count exceeds one page for both uncommitted and committed objects" taggedAs Slow in {
-    val repoName =
-      s"pagination-${System.nanoTime()}-${Random.alphanumeric.take(6).mkString.toLowerCase}"
+    val repoName = uniqueName("pagination")
     LakeFSStorageClient.initRepo(repoName)
 
     val totalFiles = 110
@@ -3385,8 +3362,7 @@ class DatasetResourceSpec
       files: Seq[(String, String)],
       isPublic: Boolean = true
   ): (Dataset, DatasetVersion) = {
-    val repositoryName =
-      s"$prefix-${System.nanoTime()}-${Random.alphanumeric.take(6).mkString.toLowerCase}"
+    val repositoryName = uniqueName(prefix)
 
     val dataset = newDataset(repositoryName, ownerUser.getUid, isPublic = isPublic)
     datasetDao.insert(dataset)
