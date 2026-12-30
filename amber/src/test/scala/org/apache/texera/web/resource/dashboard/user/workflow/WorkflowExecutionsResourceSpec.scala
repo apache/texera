@@ -105,7 +105,7 @@ class WorkflowExecutionsResourceSpec
   private val testWorkflowWid = 3000 + scala.util.Random.nextInt(1000)
   private val testUserId = 1000 + scala.util.Random.nextInt(1000)
   // A second user, stored before each test. With only one, `getWorkflowExecutions` would return
-  // the right rows even without its join on the user.
+  // the right rows even if its join with the users had no condition.
   private val otherUid = testUserId + 1
   // A second workflow, so a test can hand an endpoint an execution id that is real
   // but belongs to a workflow other than the one in the request.
