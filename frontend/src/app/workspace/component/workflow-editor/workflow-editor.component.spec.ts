@@ -737,7 +737,6 @@ describe("WorkflowEditorComponent", () => {
     let fixture: ComponentFixture<WorkflowEditorComponent>;
     let workflowActionService: WorkflowActionService;
     let validationWorkflowService: ValidationWorkflowService;
-    let dragDropService: DragDropService;
     let jointUIService: JointUIService;
     let undoRedoService: UndoRedoService;
     let workflowVersionService: WorkflowVersionService;
@@ -755,7 +754,6 @@ describe("WorkflowEditorComponent", () => {
       workflowActionService = TestBed.inject(WorkflowActionService);
       workflowActionService.setHighlightingEnabled(true);
       validationWorkflowService = TestBed.inject(ValidationWorkflowService);
-      dragDropService = TestBed.inject(DragDropService);
       // detect changes to run ngAfterViewInit and bind Model
       jointUIService = TestBed.inject(JointUIService);
       undoRedoService = TestBed.inject(UndoRedoService);

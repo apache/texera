@@ -26,7 +26,6 @@ import { WorkflowResultService } from "../workflow-result/workflow-result.servic
 import { Observable, of, Subject, throwError } from "rxjs";
 import { ExecutionState } from "../../types/execute-workflow.interface";
 import { DownloadService, ExportWorkflowJsonResponse } from "src/app/dashboard/service/user/download/download.service";
-import { DatasetService } from "../../../dashboard/service/user/dataset/dataset.service";
 import { commonTestProviders } from "../../../common/testing/test-utils";
 import type { Mocked } from "vitest";
 import { JointGraphWrapper } from "../workflow-graph/model/joint-graph-wrapper";
@@ -92,9 +91,6 @@ describe("WorkflowResultExportService", () => {
     };
     downloadSpy.downloadOperatorsResult.mockReturnValue(of(new Blob()));
 
-    const datasetSpy = { retrieveAccessibleDatasets: vi.fn() };
-    datasetSpy.retrieveAccessibleDatasets.mockReturnValue(of([]));
-
     TestBed.configureTestingModule({
       providers: [
         WorkflowResultExportService,
@@ -103,7 +99,6 @@ describe("WorkflowResultExportService", () => {
         { provide: ExecuteWorkflowService, useValue: ewSpy },
         { provide: WorkflowResultService, useValue: wrSpy },
         { provide: DownloadService, useValue: downloadSpy },
-        { provide: DatasetService, useValue: datasetSpy },
         ...commonTestProviders,
       ],
     });
@@ -115,7 +110,6 @@ describe("WorkflowResultExportService", () => {
     executeWorkflowServiceSpy = TestBed.inject(ExecuteWorkflowService) as unknown as Mocked<ExecuteWorkflowService>;
     workflowResultServiceSpy = TestBed.inject(WorkflowResultService) as unknown as Mocked<WorkflowResultService>;
     downloadServiceSpy = TestBed.inject(DownloadService) as unknown as Mocked<DownloadService>;
-    TestBed.inject(DatasetService) as unknown as Mocked<DatasetService>;
   });
 
   it("should be created", () => {

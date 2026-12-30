@@ -18,7 +18,6 @@
  */
 
 import { TestBed } from "@angular/core/testing";
-import { HttpClient } from "@angular/common/http";
 import { HttpClientTestingModule, HttpTestingController } from "@angular/common/http/testing";
 import { OPERATOR_METADATA_ENDPOINT, OperatorMetadataService } from "./operator-metadata.service";
 import { mockOperatorMetaData } from "./mock-operator-metadata.data";
@@ -36,7 +35,6 @@ describe("OperatorMetadataService", () => {
       providers: [OperatorMetadataService, ...commonTestProviders],
     });
 
-    TestBed.inject(HttpClient);
     httpTestingController = TestBed.inject(HttpTestingController);
     service = TestBed.inject(OperatorMetadataService);
   });

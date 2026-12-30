@@ -106,7 +106,6 @@ describe("DragDropService", () => {
   });
 
   it('should publish operatorPredicates to highlight streams when calling "updateHighlighting(prevHighlights,newHighlights)"', async () => {
-    TestBed.inject(WorkflowActionService);
     const highlights: string[] = [];
     const unhighlights: string[] = [];
     const expectedHighlights = [mockScanPredicate.operatorID, mockScanPredicate.operatorID];

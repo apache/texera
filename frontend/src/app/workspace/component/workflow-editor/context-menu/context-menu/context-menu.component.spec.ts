@@ -51,7 +51,6 @@ describe("ContextMenuComponent", () => {
   let component: ContextMenuComponent;
   let fixture: ComponentFixture<ContextMenuComponent>;
   let workflowActionService: Mocked<WorkflowActionService>;
-  let workflowResultService: Mocked<WorkflowResultService>;
   let workflowResultExportService: Mocked<WorkflowResultExportService>;
   let operatorMenuService: Mocked<OperatorMenuService>;
   let jointGraphWrapperSpy: Mocked<JointGraphWrapper>;
@@ -149,7 +148,6 @@ describe("ContextMenuComponent", () => {
     }).compileComponents();
 
     workflowActionService = TestBed.inject(WorkflowActionService) as unknown as Mocked<WorkflowActionService>;
-    workflowResultService = TestBed.inject(WorkflowResultService) as unknown as Mocked<WorkflowResultService>;
     workflowResultExportService = TestBed.inject(
       WorkflowResultExportService
     ) as unknown as Mocked<WorkflowResultExportService>;
