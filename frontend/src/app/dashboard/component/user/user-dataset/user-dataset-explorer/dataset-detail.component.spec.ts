@@ -78,11 +78,10 @@ describe("DatasetDetailComponent rendered explorer", () => {
               })
             ),
             retrieveDatasetVersionFileTree: vi.fn(() => of({ fileNodes: [], size: 1024 })),
-            createDatasetVersion: vi.fn(() => of({})),
             deleteDatasetFile: vi.fn(() => of({})),
           },
         },
-        { provide: NotificationService, useValue: { success: vi.fn(), error: vi.fn(), info: vi.fn() } },
+        { provide: NotificationService, useValue: { success: vi.fn(), error: vi.fn() } },
         { provide: DownloadService, useValue: {} },
         { provide: UserService, useClass: StubUserService },
         {
@@ -94,7 +93,7 @@ describe("DatasetDetailComponent rendered explorer", () => {
           },
         },
         { provide: AdminSettingsService, useValue: { getPublicSetting: vi.fn(() => of("3")) } },
-        { provide: MarkdownService, useValue: { parse: vi.fn(() => "") } },
+        { provide: MarkdownService, useValue: {} },
         ...commonTestProviders,
       ],
     });
@@ -438,7 +437,7 @@ describe("DatasetDetailComponent behavior", () => {
       deleteDatasets: vi.fn(() => of({})),
       deleteDatasetFile: vi.fn(() => of({})),
     };
-    notificationServiceStub = { success: vi.fn(), error: vi.fn(), info: vi.fn() };
+    notificationServiceStub = { success: vi.fn(), error: vi.fn() };
     modalServiceStub = { create: vi.fn() };
     downloadServiceStub = {
       downloadDatasetVersion: vi.fn(() => of(new Blob())),
@@ -623,7 +622,6 @@ describe("DatasetDetailComponent behavior", () => {
       expect(component.isOwner).toBe(true);
       expect(component.coverImageUrl).toBe("http://c");
       expect(component.datasetCreationTime).toEqual(format(new Date(CREATION_TS), "MM/dd/yyyy HH:mm:ss"));
-      expect(component.datasetCreationTime).toMatch(/^\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}:\d{2}$/);
     });
 
     it("nulls the cover image url when its retrieval fails", () => {
@@ -919,7 +917,6 @@ describe("DatasetDetailComponent behavior", () => {
     });
 
     it("clears a previously fetched latestVersionSize when the latest version has no dvid", () => {
-      datasetServiceStub.retrieveDatasetLatestVersion.mockReturnValue(of(makeVersion({ dvid: 7 })));
       datasetServiceStub.retrieveDatasetVersionFileTree.mockReturnValue(of({ fileNodes: [], size: 4096 }));
 
       createComponent();
@@ -938,7 +935,6 @@ describe("DatasetDetailComponent behavior", () => {
     it("ignores a superseded call's size response that resolves after a newer one", () => {
       // The first call's file-tree request never completes before the second starts.
       const pendingTree = new Subject<{ fileNodes: DatasetFileNode[]; size: number }>();
-      datasetServiceStub.retrieveDatasetLatestVersion.mockReturnValue(of(makeVersion({ dvid: 7 })));
       datasetServiceStub.retrieveDatasetVersionFileTree.mockReturnValue(pendingTree);
 
       createComponent();
@@ -1125,7 +1121,6 @@ describe("DatasetDetailComponent behavior", () => {
 
   describe("creating a version", () => {
     it("hands the panel a call that commits through DatasetService", () => {
-      datasetServiceStub.createDatasetVersion.mockReturnValue(of(makeVersion()));
       createComponent();
       component.did = 5;
 
@@ -1135,8 +1130,6 @@ describe("DatasetDetailComponent behavior", () => {
     });
 
     it("reloads the version list and the latest-version facts once the panel reports one", () => {
-      datasetServiceStub.retrieveDatasetVersionList.mockClear();
-      datasetServiceStub.retrieveDatasetLatestVersion.mockClear();
       createComponent();
       component.did = 5;
 
@@ -1324,7 +1317,6 @@ describe("DatasetDetailComponent behavior", () => {
 
   describe("cover image and description persistence", () => {
     it("refreshes the cover url and toasts success after setting a cover image", () => {
-      datasetServiceStub.updateDatasetCoverImage.mockReturnValue(of({}));
       datasetServiceStub.getDatasetCoverUrl.mockReturnValue(of({ url: "http://new" }));
       createComponent();
       component.did = 5;
@@ -1351,7 +1343,6 @@ describe("DatasetDetailComponent behavior", () => {
     });
 
     it("drops the previous cover url when the refreshed one cannot be fetched", () => {
-      datasetServiceStub.updateDatasetCoverImage.mockReturnValue(of({}));
       datasetServiceStub.getDatasetCoverUrl.mockReturnValue(throwError(() => new Error("boom")));
       createComponent();
       component.did = 5;
@@ -1407,7 +1398,6 @@ describe("DatasetDetailComponent behavior", () => {
     });
 
     it("persists a changed description and updates the field", () => {
-      datasetServiceStub.updateDatasetDescription.mockReturnValue(of({}));
       createComponent();
       component.did = 5;
       component.datasetDescription = "old";
@@ -1444,7 +1434,6 @@ describe("DatasetDetailComponent behavior", () => {
       // The editor round-trips whatever it was bound to, and a dataset whose stored
       // description is null binds a nullish value straight back out. Persisting that
       // verbatim would write `undefined` over a description instead of clearing it.
-      datasetServiceStub.updateDatasetDescription.mockReturnValue(of({}));
       createComponent();
       component.did = 5;
       component.datasetDescription = "old";
@@ -1525,7 +1514,6 @@ describe("DatasetDetailComponent behavior", () => {
     });
 
     it("persists a valid name unchanged and toasts success", () => {
-      datasetServiceStub.updateDatasetName.mockReturnValue(of({}));
       createComponent();
       component.did = 5;
       // Mixed case, hyphen and underscore are all valid: the name must be saved
@@ -1579,7 +1567,6 @@ describe("DatasetDetailComponent behavior", () => {
     });
 
     it("refetches the file tree and the latest-version facts, which both embed the old name", () => {
-      datasetServiceStub.updateDatasetName.mockReturnValue(of({}));
       createComponent();
       component.did = 5;
       component.selectedVersion = makeVersion({ dvid: 12 });
@@ -1612,7 +1599,6 @@ describe("DatasetDetailComponent behavior", () => {
 
   describe("onDeleteDataset", () => {
     it("deletes the dataset, toasts success and navigates back to the dataset list", () => {
-      datasetServiceStub.deleteDatasets.mockReturnValue(of({}));
       createComponent();
       const navigateSpy = vi.spyOn(TestBed.inject(Router), "navigate").mockResolvedValue(true);
       component.did = 5;
@@ -2042,8 +2028,6 @@ describe("DatasetDetailComponent rendered template", () => {
   });
 
   beforeEach(() => {
-    TestBed.resetTestingModule();
-
     datasetService = {
       getDataset: vi.fn(() =>
         of({
@@ -2067,13 +2051,9 @@ describe("DatasetDetailComponent rendered template", () => {
       // The real file renderer is rendered here, and it fetches whatever file is on screen.
       retrieveDatasetVersionSingleFile: vi.fn(() => of(new Blob(["a,b"], { type: "text/csv" }))),
       getDatasetCoverUrl: vi.fn(() => of({ url: "http://cover" })),
-      createDatasetVersion: vi.fn(() => of(aVersion())),
-      updateDatasetPublicity: vi.fn(() => of({})),
-      updateDatasetDownloadable: vi.fn(() => of({})),
       updateDatasetCoverImage: vi.fn(() => of({})),
       updateDatasetDescription: vi.fn(() => of({})),
       updateDatasetContributors: vi.fn(() => of(undefined)),
-      updateDatasetName: vi.fn(() => of({})),
       deleteDatasets: vi.fn(() => of({})),
       deleteDatasetFile: vi.fn(() => of({})),
     };
@@ -2081,14 +2061,11 @@ describe("DatasetDetailComponent rendered template", () => {
       downloadDatasetVersion: vi.fn(() => of(new Blob())),
       downloadSingleFile: vi.fn(() => of("url")),
     };
-    notificationService = { success: vi.fn(), error: vi.fn(), info: vi.fn() };
+    notificationService = { success: vi.fn(), error: vi.fn() };
     modalService = { create: vi.fn(() => ({ afterClose: of(undefined) })) };
     hubService = {
       getCounts: vi.fn(() => of([{ counts: { like: 0 } }])),
       postView: vi.fn(() => of(0)),
-      isLiked: vi.fn(() => of([{ isLiked: false }])),
-      postLike: vi.fn(() => of(true)),
-      postUnlike: vi.fn(() => of(true)),
     };
 
     TestBed.configureTestingModule({

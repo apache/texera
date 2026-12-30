@@ -286,7 +286,6 @@ describe("UserVenvComponent", () => {
         ],
       };
       component.pveModalVisible = true;
-      pveServiceSpy.savePve.mockReturnValue(of({ veid: 5 }));
       pveServiceSpy.listUserPves.mockReturnValue(of([]));
 
       component.saveEnvironment();
@@ -307,7 +306,6 @@ describe("UserVenvComponent", () => {
         name: "envNull",
         newPackages: [{ name: "a", versionOp: ">=", version: null as unknown as string }],
       };
-      pveServiceSpy.savePve.mockReturnValue(of({ veid: 6 }));
       pveServiceSpy.listUserPves.mockReturnValue(of([]));
 
       component.saveEnvironment();
@@ -322,7 +320,6 @@ describe("UserVenvComponent", () => {
         name: "envU",
         newPackages: [{ name: "numpy", versionOp: "==", version: "1.2" }],
       };
-      pveServiceSpy.updateUserPve.mockReturnValue(of({ veid: 7 }));
       pveServiceSpy.listUserPves.mockReturnValue(of([]));
 
       component.saveEnvironment();

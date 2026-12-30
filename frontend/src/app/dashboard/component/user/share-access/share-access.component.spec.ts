@@ -129,7 +129,6 @@ describe("ShareAccessComponent", () => {
   }
 
   beforeEach(() => {
-    TestBed.resetTestingModule();
     fixture = undefined as unknown as ComponentFixture<ShareAccessComponent>;
     capturedModalConfigs = [];
     capturedModalRefs = [];
@@ -178,7 +177,6 @@ describe("ShareAccessComponent", () => {
     it("loads access list and owner from ShareAccessService", () => {
       const accessList = [{ email: "a@example.com", name: "A", privilege: Privilege.READ }];
       accessServiceSpy.getAccessList.mockReturnValue(of(accessList));
-      accessServiceSpy.getOwner.mockReturnValue(of("owner@example.com"));
       const c = setupComponent({ type: "workflow", id: 7 });
       expect(accessServiceSpy.getAccessList).toHaveBeenCalledWith("workflow", 7);
       expect(accessServiceSpy.getOwner).toHaveBeenCalledWith("workflow", 7);
@@ -434,7 +432,6 @@ describe("ShareAccessComponent", () => {
   describe("changeAccessLevel", () => {
     it("calls applyAccessLevelChange directly when not a self-downgrade", () => {
       const c = setupComponent({ currentEmail: "me@example.com", type: "workflow", id: 3 });
-      accessServiceSpy.grantAccess.mockClear();
       c.changeAccessLevel("other@example.com", "READ");
       expect(modalServiceSpy.create).not.toHaveBeenCalled();
       expect(accessServiceSpy.grantAccess).toHaveBeenCalledWith("workflow", 3, "other@example.com", "READ");
@@ -445,7 +442,6 @@ describe("ShareAccessComponent", () => {
         of([{ email: "me@example.com", name: "Me", privilege: Privilege.WRITE }])
       );
       const c = setupComponent({ currentEmail: "me@example.com", type: "workflow", id: 3 });
-      accessServiceSpy.grantAccess.mockClear();
       c.changeAccessLevel("me@example.com", "READ");
       expect(modalServiceSpy.create).toHaveBeenCalled();
       expect(capturedModalConfigs[0].nzTitle).toBe("Downgrade Your Access");
@@ -459,7 +455,6 @@ describe("ShareAccessComponent", () => {
         of([{ email: "me@example.com", name: "Me", privilege: Privilege.READ }])
       );
       const c = setupComponent({ currentEmail: "me@example.com" });
-      accessServiceSpy.grantAccess.mockClear();
       c.changeAccessLevel("me@example.com", "WRITE");
       expect(modalServiceSpy.create).not.toHaveBeenCalled();
       expect(accessServiceSpy.grantAccess).toHaveBeenCalled();
@@ -717,7 +712,6 @@ describe("ShareAccessComponent", () => {
       );
       const modalRefs = captureModalRefs();
       const c = setupComponent({ currentEmail: "me@example.com", type: "workflow", id: 3 });
-      accessServiceSpy.grantAccess.mockClear();
       accessServiceSpy.getAccessList.mockClear();
       c.changeAccessLevel("me@example.com", "READ");
       getFooterButton(capturedModalConfigs[0], "Cancel").onClick();
@@ -940,7 +934,6 @@ describe("ShareAccessComponent", () => {
         of([{ email: "other@example.com", name: "Other", privilege: Privilege.READ }])
       );
       setupComponent({ type: "workflow", id: 3 });
-      accessServiceSpy.grantAccess.mockClear();
 
       const select = fixture.debugElement.query(By.css("ul.current-share select")).nativeElement as HTMLSelectElement;
       expect(select.value).toBe("READ");
@@ -973,7 +966,6 @@ describe("ShareAccessComponent", () => {
     });
 
     it("locks the write-gated controls for a read-only viewer, except the one that drops their own access", () => {
-      accessServiceSpy.getOwner.mockReturnValue(of("owner@example.com"));
       accessServiceSpy.getAccessList.mockReturnValue(
         of([
           { email: "me@example.com", name: "Me", privilege: Privilege.READ },
@@ -1045,7 +1037,6 @@ describe("ShareAccessComponent", () => {
     });
 
     it("publishing a workflow: no notification, and it stays private", () => {
-      workflowPersistSpy.getWorkflowIsPublished.mockReturnValue(of("Private"));
       workflowPersistSpy.updateWorkflowIsPublished.mockReturnValue(offline());
       const c = setupComponent({ type: "workflow" });
 
@@ -1069,7 +1060,6 @@ describe("ShareAccessComponent", () => {
     });
 
     it("publishing a dataset: no notification, and it stays private", () => {
-      datasetServiceSpy.getDataset.mockReturnValue(of({ dataset: { isPublic: false } }));
       datasetServiceSpy.updateDatasetPublicity.mockReturnValue(offline());
       const c = setupComponent({ type: "dataset" });
 

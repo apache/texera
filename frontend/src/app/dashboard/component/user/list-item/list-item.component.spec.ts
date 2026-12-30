@@ -403,7 +403,6 @@ describe("ListItemComponent", () => {
 
     it("onEditDescription opens the edit modal and applies the change, then closes it", () => {
       component.editable = true;
-      component.entry = { id: 1, description: "old", type: "workflow" } as unknown as DashboardEntry;
       const descriptionChange = new Subject<string>();
       const modalRef = { componentInstance: { descriptionChange }, destroy: vi.fn() };
       const createSpy = vi.spyOn(modalService, "create").mockReturnValue(modalRef as any);
@@ -648,7 +647,6 @@ describe("ListItemComponent", () => {
 
         const input = { value: "before", focus: vi.fn(), setSelectionRange: vi.fn() };
         (component as any).nameInput = { nativeElement: input };
-        component.onEditName();
 
         // The focus is scheduled on a task the component owns; run it directly rather than
         // waiting on a timer.
@@ -855,7 +853,6 @@ describe("ListItemComponent", () => {
     });
 
     it("tracks hover over the row", () => {
-      render();
       const row = q("div[nz-row]");
 
       row.triggerEventHandler("mouseenter", null);

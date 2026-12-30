@@ -106,12 +106,10 @@ describe("ComputingUnitCreateModalComponent", () => {
     stubTypes();
     stubLimits([], [], []);
     mockComputingUnitService.createKubernetesBasedComputingUnit.mockReturnValue(of(createdUnit));
-    mockComputingUnitService.createLocalComputingUnit.mockReturnValue(of(createdUnit));
 
     mockNotificationService = {
       success: vi.fn(),
       error: vi.fn(),
-      info: vi.fn(),
     } as unknown as Mocked<NotificationService>;
 
     await TestBed.configureTestingModule({
@@ -171,7 +169,6 @@ describe("ComputingUnitCreateModalComponent", () => {
   it("sends the chosen image, and forgets it when the modal reopens", () => {
     mockCuImageService.list.mockReturnValue(of([curatedImage({ iid: 7 })]));
     stubTypes("kubernetes");
-    mockComputingUnitService.createKubernetesBasedComputingUnit.mockReturnValue(of(createdUnit));
     openModal(true);
 
     component.newComputingUnitName = "On a curated image";
@@ -195,7 +192,6 @@ describe("ComputingUnitCreateModalComponent", () => {
   // The regression this guards: read in ngOnInit, which runs at page load because neither
   // host wraps this modal in an *ngIf, an image that became ready since then never showed.
   it("re-reads the images each time the dialog opens", () => {
-    mockCuImageService.list.mockReturnValue(of([]));
     fixture.detectChanges();
     expect(mockCuImageService.list).not.toHaveBeenCalled();
 

@@ -171,9 +171,6 @@ describe("UnauthorizedHttpInterceptor", () => {
 
       // Simulate re-login: isLogin() back to true.
       userServiceSpy.isLogin.mockReturnValue(true);
-      userServiceSpy.logout.mockImplementationOnce(() => {
-        userServiceSpy.isLogin.mockReturnValue(false);
-      });
 
       authedGet("/api/b").subscribe({ error: () => {} });
       httpMock.expectOne("/api/b").flush(null, { status: 401, statusText: "Unauthorized" });

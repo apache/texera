@@ -94,7 +94,6 @@ describe("AdminDashboardComponent", () => {
 
   it("renders the workflow link to /user/workflow/<id> when the admin has access", () => {
     component.listOfExecutions = [createExecution({ workflowId: 42, workflowName: "demo workflow" })];
-    component.isLoading = false;
     fixture.detectChanges();
 
     const anchor = fixture.debugElement.query(By.css('a[href="/user/workflow/42"]'));
@@ -141,10 +140,8 @@ describe("AdminExecutionComponent pagination (#3586)", () => {
   });
 
   it("does not refetch when neither page size nor page index changed (sort/filter handled elsewhere)", () => {
-    component.totalWorkflows = 65;
     component.pageSize = 5;
     component.currentPageIndex = 4; // page 5
-    vi.mocked(service.getExecutionList).mockClear();
 
     changeParams(5, 5); // page 5 again, same size -> no-op for pagination
 
@@ -155,7 +152,6 @@ describe("AdminExecutionComponent pagination (#3586)", () => {
     component.totalWorkflows = 65;
     component.pageSize = 5;
     component.currentPageIndex = 0;
-    vi.mocked(service.getExecutionList).mockClear();
 
     changeParams(5, 5);
 

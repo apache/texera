@@ -582,7 +582,6 @@ describe("UserDatasetFileRendererComponent", () => {
           }
         });
       }
-      abort(): void {}
     }
 
     beforeEach(() => {
@@ -655,7 +654,6 @@ describe("UserDatasetFileRendererComponent rendering", () => {
   let component: UserDatasetFileRendererComponent;
 
   beforeEach(() => {
-    TestBed.resetTestingModule();
     TestBed.configureTestingModule({
       // MarkdownModule.forRoot() backs the <markdown> element in the markdown preview.
       imports: [UserDatasetFileRendererComponent, HttpClientTestingModule, MarkdownModule.forRoot()],
@@ -663,7 +661,6 @@ describe("UserDatasetFileRendererComponent rendering", () => {
         {
           provide: DomSanitizer,
           useValue: {
-            bypassSecurityTrustUrl: (url: string) => url,
             sanitize: (_context: number, value: string) => value,
           },
         },

@@ -58,8 +58,6 @@ describe("UserComputingUnitComponent", () => {
     mockComputingUnitService = {
       getComputingUnitTypes: vi.fn(),
       getComputingUnitLimitOptions: vi.fn(),
-      createKubernetesBasedComputingUnit: vi.fn(),
-      createLocalComputingUnit: vi.fn(),
     } as unknown as Mocked<WorkflowComputingUnitManagingService>;
     mockComputingUnitService.getComputingUnitTypes.mockReturnValue(of({ typeOptions: [] }));
     mockComputingUnitService.getComputingUnitLimitOptions.mockReturnValue(

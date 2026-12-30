@@ -34,11 +34,10 @@ describe("VersionsFilesBrowserComponent", () => {
   let notification: {
     success: ReturnType<typeof vi.fn>;
     error: ReturnType<typeof vi.fn>;
-    info: ReturnType<typeof vi.fn>;
   };
 
   beforeEach(() => {
-    notification = { success: vi.fn(), error: vi.fn(), info: vi.fn() };
+    notification = { success: vi.fn(), error: vi.fn() };
     TestBed.configureTestingModule({
       imports: [VersionsFilesBrowserComponent, NoopAnimationsModule, ...commonTestImports],
       providers: [

@@ -382,11 +382,6 @@ describe("DownloadService", () => {
 
     expect(fileSaverServiceSpy.saveAs).toHaveBeenCalledTimes(1);
     expect(fileSaverServiceSpy.saveAs).toHaveBeenCalledWith(result, expect.stringMatching(/^workflowExports-.*\.zip$/));
-
-    const savedNames = fileSaverServiceSpy.saveAs.mock.calls.map(([, fileName]) => fileName);
-    expect(savedNames).not.toContain("Alpha.json");
-    expect(savedNames).not.toContain("Beta.json");
-    expect(savedNames).not.toContain("Gamma.json");
   });
 
   it("saves only the zip for a single-workflow selection", async () => {

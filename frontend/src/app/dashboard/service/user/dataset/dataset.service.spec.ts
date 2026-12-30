@@ -22,7 +22,6 @@ import { HttpClientTestingModule, HttpTestingController } from "@angular/common/
 import { firstValueFrom } from "rxjs";
 
 import { DatasetService, validateDatasetName } from "./dataset.service";
-import { AppSettings } from "../../../../common/app-setting";
 import { commonTestProviders } from "../../../../common/testing/test-utils";
 import { Contributor, Dataset, DatasetVersion } from "../../../../common/type/dataset";
 import { DashboardDataset } from "../../../type/dashboard-dataset.interface";
@@ -122,7 +121,6 @@ describe("DatasetService", () => {
     });
     service = TestBed.inject(DatasetService);
     http = TestBed.inject(HttpTestingController);
-    vi.spyOn(AppSettings, "getApiEndpoint").mockReturnValue(API);
   });
 
   afterEach(() => {

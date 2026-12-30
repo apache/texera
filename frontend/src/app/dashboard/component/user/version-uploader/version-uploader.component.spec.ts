@@ -112,11 +112,9 @@ describe("VersionUploaderComponent", () => {
           useValue: {
             multipartUpload: multipartUploadSpy,
             finalizeMultipartUpload: finalize,
-            listMultipartUploads: vi.fn(() => of([])),
-            findExistingUploadFiles: vi.fn(() => of([])),
           },
         },
-        { provide: StagedFileService, useValue: { getDiff: vi.fn(() => of([])), resetFileDiff: vi.fn(() => of({})) } },
+        { provide: StagedFileService, useValue: { getDiff: vi.fn(() => of([])) } },
         { provide: NotificationService, useValue: { success: vi.fn(), error: vi.fn(), info: vi.fn() } },
         // maxConcurrentFiles becomes 3, the cap the queue tests below rely on.
         { provide: AdminSettingsService, useValue: { getPublicSetting: vi.fn(() => of("3")) } },

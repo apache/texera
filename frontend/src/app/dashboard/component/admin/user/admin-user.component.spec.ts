@@ -270,7 +270,6 @@ describe("AdminUserComponent", () => {
 
   it("updateRole edits only the role and persists it", () => {
     component.userList = [userA];
-    component.listOfDisplayUser = [userA];
 
     component.updateRole(userA, Role.ADMIN);
 
