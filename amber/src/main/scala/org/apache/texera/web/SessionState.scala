@@ -26,10 +26,12 @@ import org.apache.texera.web.model.websocket.event.TexeraWebSocketEvent
 import org.apache.texera.web.service.WorkflowService
 
 import javax.websocket.Session
-import scala.collection.mutable
+import scala.collection.concurrent.TrieMap
 
 object SessionState {
-  private val sessionIdToSessionState = new mutable.HashMap[String, SessionState]()
+  // Concurrent, since sessions open and close on many threads. A session that is missing here is
+  // never answered.
+  private val sessionIdToSessionState = TrieMap.empty[String, SessionState]
 
   def getState(sId: String): SessionState = {
     sessionIdToSessionState(sId)

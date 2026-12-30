@@ -30,9 +30,10 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import java.util.UUID
-import java.util.concurrent.{Future => JFuture}
+import java.util.concurrent.{CountDownLatch, Future => JFuture}
 import javax.websocket.{RemoteEndpoint, Session}
 import scala.collection.mutable.ArrayBuffer
+import scala.util.Try
 
 class SessionStateSpec extends AnyFlatSpec with Matchers with MockFactory {
 
@@ -156,5 +157,24 @@ class SessionStateSpec extends AnyFlatSpec with Matchers with MockFactory {
     } finally {
       removeStateIfPresent(sessionId)
     }
+  }
+
+  it should "keep every session of connections that open at the same time" in {
+    // Sessions open on the web server's threads. One that got lost was never answered.
+    val state = new SessionState(stub[Session])
+    val sessionIds = Seq.fill(16)(Seq.fill(250)(UUID.randomUUID().toString))
+    val open = new CountDownLatch(1)
+    val threads = sessionIds.map(ids =>
+      new Thread(() => {
+        open.await()
+        ids.foreach(SessionState.setState(_, state))
+      })
+    )
+    try {
+      threads.foreach(_.start())
+      open.countDown()
+      threads.foreach(_.join())
+      sessionIds.flatten.count(id => Try(SessionState.getState(id)).isFailure) shouldBe 0
+    } finally sessionIds.flatten.foreach(removeStateIfPresent)
   }
 }
