@@ -85,6 +85,7 @@ import java.net.URI
 import java.time.Instant
 import java.util.concurrent.{CompletableFuture, ConcurrentHashMap, Executors}
 import scala.jdk.CollectionConverters.IterableHasAsScala
+import scala.util.Try
 import scala.util.control.NonFatal
 
 object WorkflowService {
@@ -273,11 +274,15 @@ class WorkflowService(
     * Submits a run of this workflow to the computing unit's execution queue (#10065). Returns the
     * future of [[ExecutionQueue.submit]]. Queue events are broadcast to every session on this
     * workflow. Throws on an invalid request, before it is queued.
+    *
+    * `onStarted` gets the run's execution id once the run has started, and before any newer run of
+    * this workflow starts.
     */
   def submitExecution(
       req: WorkflowExecuteRequest,
       userOpt: Option[User],
-      sessionUri: URI
+      sessionUri: URI,
+      onStarted: ExecutionIdentity => Unit = _ => ()
   ): CompletableFuture[Unit] = {
     // Validate before queueing: a request rejected after it replaced this workflow's running run
     // would free that run's slot while the run keeps going. uid is NOT NULL in the DB.
@@ -310,6 +315,9 @@ class WorkflowService(
           publish(WorkflowErrorEvent(Seq(fatalError)))
           throw error
       } finally scope.close()
+      // Called while this start still blocks newer starts of this workflow, so the current
+      // execution is this run's. A submitter that is gone by now must not fail the run.
+      currentExecution.foreach(execution => Try(onStarted(execution.workflowContext.executionId)))
     }
     publishPlaceInLine()
     started

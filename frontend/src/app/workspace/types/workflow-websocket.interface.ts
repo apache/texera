@@ -157,6 +157,13 @@ export type RegionStateEvent = Readonly<{
   state: string;
 }>;
 
+// Tells the sender of a WorkflowExecuteRequest the id of the started run's execution, or why the run
+// never starts. The agent service reads it; the canvas follows the events that every session gets.
+export type WorkflowExecuteResponse = Readonly<{
+  executionId?: number;
+  errorMessage: string;
+}>;
+
 export type ModifyLogicResponse = Readonly<{
   opId: string;
   isValid: boolean;
@@ -206,6 +213,7 @@ export type TexeraWebsocketEventTypeMap = {
   PaginatedResultEvent: PaginatedResultEvent;
   PythonExpressionEvaluateResponse: PythonExpressionEvaluateResponse;
   WorkerAssignmentUpdateEvent: WorkerAssignmentUpdateEvent;
+  WorkflowExecuteResponse: WorkflowExecuteResponse;
   ModifyLogicResponse: ModifyLogicResponse;
   ModifyLogicCompletedEvent: ModifyLogicCompletedEvent;
   ExecutionDurationUpdateEvent: ExecutionDurationUpdateEvent;

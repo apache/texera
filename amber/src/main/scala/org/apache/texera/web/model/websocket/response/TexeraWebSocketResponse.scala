@@ -29,6 +29,19 @@ case class ModifyLogicResponse(
     errorMessage: String
 ) extends TexeraWebSocketEvent
 
+/**
+  * Answers a `WorkflowExecuteRequest`, once its run has started or it is certain that it never will.
+  * Only the sender gets it: the run's other events go to every session of the workflow, and none of
+  * them tells whose request the run came from.
+  *
+  * @param executionId  the run's execution; absent if the run never starts.
+  * @param errorMessage why the run never starts; empty if it has started.
+  */
+case class WorkflowExecuteResponse(
+    executionId: Option[Long],
+    errorMessage: String
+) extends TexeraWebSocketEvent
+
 case class ModifyLogicCompletedEvent(
     opIds: List[String]
 ) extends TexeraWebSocketEvent
