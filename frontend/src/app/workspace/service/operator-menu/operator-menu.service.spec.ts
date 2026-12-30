@@ -59,7 +59,7 @@ describe("OperatorMenuService", () => {
         { provide: ExecuteWorkflowService, useValue: { executeWorkflow: vi.fn() } },
         {
           provide: NotificationService,
-          useValue: { error: vi.fn(), info: vi.fn(), success: vi.fn(), warning: vi.fn() },
+          useValue: { error: vi.fn(), info: vi.fn() },
         },
         ...commonTestProviders,
       ],
@@ -96,7 +96,6 @@ describe("OperatorMenuService", () => {
 
   it("emits the new highlighted operator IDs on highlightedOperators$", () => {
     workflowActionService.addOperator(mockScanPredicate, mockPoint);
-    workflowActionService.getJointGraphWrapper().highlightOperators(mockScanPredicate.operatorID);
 
     expect(opsLatest).toEqual([mockScanPredicate.operatorID]);
   });
@@ -115,7 +114,6 @@ describe("OperatorMenuService", () => {
     expect(emissions.length).toBe(1);
 
     workflowActionService.addOperator(mockScanPredicate, mockPoint);
-    workflowActionService.getJointGraphWrapper().highlightOperators(mockScanPredicate.operatorID);
 
     // a single highlight event must produce a single emission, not 4 (one per dependent handler).
     expect(emissions.length).toBe(2);
@@ -172,7 +170,6 @@ describe("OperatorMenuService", () => {
 
     it("recomputes when modification-enabled stream fires without a highlight change", () => {
       workflowActionService.addOperator(mockScanPredicate, mockPoint);
-      workflowActionService.getJointGraphWrapper().highlightOperators(mockScanPredicate.operatorID);
       expect(service.isDisableOperatorClickable).toBe(true);
 
       workflowActionService.disableWorkflowModification();
@@ -353,7 +350,6 @@ describe("OperatorMenuService", () => {
       const notificationService = TestBed.inject(NotificationService);
       const errorSpy = vi.spyOn(notificationService, "error").mockImplementation(() => {});
       workflowActionService.addOperator(mockScanPredicate, mockPoint);
-      workflowActionService.getJointGraphWrapper().highlightOperators(mockScanPredicate.operatorID);
 
       service.saveHighlightedElements();
       await flushAsync();
@@ -586,7 +582,6 @@ describe("OperatorMenuService", () => {
       workflowActionService.addCommentBox(boxA);
       workflowActionService.addCommentBox(boxB);
       wrapper.unhighlightOperators(...wrapper.getCurrentHighlightedOperatorIDs());
-      wrapper.unhighlightCommentBoxes(...wrapper.getCurrentHighlightedCommentBoxIDs());
       wrapper.setMultiSelectMode(true);
       wrapper.highlightCommentBoxes(boxA.commentBoxID, boxB.commentBoxID);
 

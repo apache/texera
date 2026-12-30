@@ -73,7 +73,7 @@ describe("AgentService", () => {
   let httpMock: HttpTestingController;
   let selectedUnit: DashboardWorkflowComputingUnit | null;
   let selectedWarehouseId: number | undefined;
-  let notification: Record<"error" | "success" | "info" | "warning", ReturnType<typeof vi.fn>>;
+  let notification: Record<"error" | "info" | "warning", ReturnType<typeof vi.fn>>;
   let workflowPersist: { retrieveWorkflow: ReturnType<typeof vi.fn> };
 
   const apiAgent = {
@@ -113,7 +113,7 @@ describe("AgentService", () => {
   beforeEach(() => {
     selectedUnit = null;
     selectedWarehouseId = undefined;
-    notification = { error: vi.fn(), success: vi.fn(), info: vi.fn(), warning: vi.fn() };
+    notification = { error: vi.fn(), info: vi.fn(), warning: vi.fn() };
     workflowPersist = { retrieveWorkflow: vi.fn().mockReturnValue(of(stubWorkflow)) };
     TestBed.configureTestingModule({
       imports: [HttpClientTestingModule],
@@ -169,7 +169,6 @@ describe("AgentService", () => {
       expect(req.request.body.computingUnitId).toEqual(7);
       expect(req.request.body.userToken).toBeUndefined();
       expect(req.request.headers.get("X-Agent-Workflow-Id")).toEqual("42");
-      req.flush(apiAgent);
     });
   });
 
@@ -1197,8 +1196,6 @@ describe("AgentService", () => {
         workflowPersist.retrieveWorkflow.mockClear();
         vi.advanceTimersByTime(3000);
         expect(workflowPersist.retrieveWorkflow).not.toHaveBeenCalled();
-
-        service.deactivateAgent("agent-1");
       });
 
       it("polls again after an unexpected close, since the reconnect snapshot carries no workflow", () => {
@@ -1231,8 +1228,6 @@ describe("AgentService", () => {
         vi.advanceTimersByTime(1000);
         expect(workflowPersist.retrieveWorkflow).toHaveBeenCalledWith(42);
         expect(workflow).toBe(stubWorkflow);
-
-        service.deactivateAgent("agent-1");
       });
 
       it("swallows polling errors and keeps the interval alive", () => {
@@ -1251,8 +1246,6 @@ describe("AgentService", () => {
         workflowPersist.retrieveWorkflow.mockReturnValue(of(stubWorkflow));
         vi.advanceTimersByTime(1000);
         expect(workflow).toBe(stubWorkflow);
-
-        service.deactivateAgent("agent-1");
       });
     });
   });
@@ -1325,19 +1318,16 @@ describe("AgentService", () => {
       service.getAgentSettings("agent-1").subscribe();
       const settingsReq = httpMock.expectOne(r => r.url === "/api/agents/agent-1/settings");
       expect(settingsReq.request.headers.get("X-Agent-Workflow-Id")).toBe("42");
-      settingsReq.flush({ maxSteps: 5 });
 
       service.getSystemInfo("agent-1").subscribe();
       const sysReq = httpMock.expectOne(r => r.url === "/api/agents/agent-1/system-info");
       expect(sysReq.request.headers.get("X-Agent-Workflow-Id")).toBe("42");
-      sysReq.flush({ systemPrompt: "p", tools: [] });
     });
 
     it("omits the header when no workflow is associated", () => {
       service.getAgentSettings("agent-2").subscribe();
       const req = httpMock.expectOne(r => r.url === "/api/agents/agent-2/settings");
       expect(req.request.headers.get("X-Agent-Workflow-Id")).toBeNull();
-      req.flush({});
     });
 
     it("falls back to the documented default settings when the fetch fails", () => {
@@ -1713,7 +1703,6 @@ describe("AgentService", () => {
       service.getAgentSettings("agent-1").subscribe();
       const req = httpMock.expectOne(r => r.url === "/api/agents/agent-1/settings");
       expect(req.request.headers.get("X-Agent-Workflow-Id")).toBe("55");
-      req.flush({});
     });
   });
 });

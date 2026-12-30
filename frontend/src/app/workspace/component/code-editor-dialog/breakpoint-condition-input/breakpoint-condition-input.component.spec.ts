@@ -76,7 +76,6 @@ describe("BreakpointConditionInputComponent", () => {
    */
   describe("popup placement", () => {
     it("writes both css offsets when the target line changes", () => {
-      mockUdfDebugService.getCondition.mockReturnValue("x > 1");
       component.lineNum = 3;
       const changes: SimpleChanges = {
         lineNum: { currentValue: 3, previousValue: 1, firstChange: false, isFirstChange: () => false },
@@ -93,7 +92,6 @@ describe("BreakpointConditionInputComponent", () => {
       // glyph margin reports 0. The remaining terms stay non-zero (line bottom
       // 40, scrollTop 5), so a stub that simply returned 0 everywhere would not
       // produce the numbers asserted below.
-      mockUdfDebugService.getCondition.mockReturnValue("x > 1");
       component.monacoEditor = {
         getLayoutInfo: () => ({ glyphMarginLeft: 0 }),
         getDomNode: () => undefined,

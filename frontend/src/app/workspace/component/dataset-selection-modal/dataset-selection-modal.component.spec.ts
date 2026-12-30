@@ -179,7 +179,6 @@ describe("DatasetSelectionModalComponent", () => {
   // differently in the two modes; the cases above only drive the file-mode arms.
   it("onDatasetChange does nothing while no dataset is selected", () => {
     build();
-    datasetService.retrieveDatasetVersionList.mockClear();
     component.selectedDataset = undefined;
 
     component.onDatasetChange();
@@ -203,7 +202,6 @@ describe("DatasetSelectionModalComponent", () => {
     build();
     component.selectedDataset = dataset;
     component.selectedVersion = undefined;
-    datasetService.retrieveDatasetVersionFileTree.mockClear();
 
     component.onVersionChange();
 

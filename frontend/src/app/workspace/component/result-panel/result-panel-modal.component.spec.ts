@@ -53,7 +53,7 @@ describe("RowModalComponent", () => {
       imports: [RowModalComponent, HttpClientTestingModule],
       providers: [
         { provide: NZ_MODAL_DATA, useValue: { operatorId: "op-1", rowIndex: 3 } },
-        { provide: NzModalRef, useValue: { getConfig: () => ({}), close: vi.fn() } },
+        { provide: NzModalRef, useValue: {} },
         { provide: WorkflowResultService, useValue: workflowResultServiceSpy },
         { provide: PanelResizeService, useValue: resizeServiceSpy },
       ],
@@ -94,8 +94,6 @@ describe("RowModalComponent", () => {
 
   it("should use data URL directly without fetching for base64 media", () => {
     const dataUrl = "data:image/png;base64,abc123";
-    (component as any).buildRowEntries({ img: dataUrl });
-    httpMock.expectNone(`${AppSettings.getApiEndpoint()}/huggingface/media-proxy`);
     const entry = (component as any).buildRowEntries({ img: dataUrl })[0];
     expect(entry.mediaSrc).toBe(dataUrl);
     expect(entry.isImage).toBe(true);
@@ -275,12 +273,11 @@ describe("RowModalComponent (with pre-loaded rowData)", () => {
       imports: [RowModalComponent, HttpClientTestingModule],
       providers: [
         { provide: NZ_MODAL_DATA, useValue: { operatorId: "op-2", rowIndex: 0, rowData } },
-        { provide: NzModalRef, useValue: { getConfig: () => ({}), close: vi.fn() } },
+        { provide: NzModalRef, useValue: {} },
         {
           provide: WorkflowResultService,
           useValue: { getPortPaginatedResultService: vi.fn().mockReturnValue(null) },
         },
-        { provide: PanelResizeService, useValue: { pageSize: 10 } },
       ],
     }).compileComponents();
 
@@ -326,12 +323,11 @@ describe("RowModalComponent (with pre-loaded remote media)", () => {
       imports: [RowModalComponent, HttpClientTestingModule],
       providers: [
         { provide: NZ_MODAL_DATA, useValue: { operatorId: "op-3", rowIndex: 0, rowData: { img: remoteUrl } } },
-        { provide: NzModalRef, useValue: { getConfig: () => ({}), close: vi.fn() } },
+        { provide: NzModalRef, useValue: {} },
         {
           provide: WorkflowResultService,
           useValue: { getPortPaginatedResultService: vi.fn().mockReturnValue(null) },
         },
-        { provide: PanelResizeService, useValue: { pageSize: 10 } },
       ],
     }).compileComponents();
 
@@ -374,12 +370,11 @@ describe("RowModalComponent (template rendering)", () => {
       imports: [RowModalComponent, HttpClientTestingModule],
       providers: [
         { provide: NZ_MODAL_DATA, useValue: { operatorId: "op-3", rowIndex: 0, rowData } },
-        { provide: NzModalRef, useValue: { getConfig: () => ({}), close: vi.fn() } },
+        { provide: NzModalRef, useValue: {} },
         {
           provide: WorkflowResultService,
           useValue: { getPortPaginatedResultService: vi.fn().mockReturnValue(null) },
         },
-        { provide: PanelResizeService, useValue: { pageSize: 10 } },
       ],
     }).compileComponents();
 

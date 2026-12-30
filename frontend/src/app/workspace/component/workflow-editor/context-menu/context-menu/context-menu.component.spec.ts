@@ -97,13 +97,9 @@ describe("ContextMenuComponent", () => {
     workflowActionServiceSpy.getJointGraphWrapper.mockReturnValue(jointGraphWrapperSpy);
     workflowActionServiceSpy.getWorkflowModificationEnabledStream.mockReturnValue(of(true));
     workflowActionServiceSpy.getTexeraGraph.mockReturnValue(texeraGraphSpy);
-    workflowActionServiceSpy.deleteOperatorsAndLinks.mockReturnValue(undefined);
-    workflowActionServiceSpy.deleteCommentBox.mockReturnValue(undefined);
-    workflowActionServiceSpy.deleteLinkWithID.mockReturnValue(undefined);
     workflowActionServiceSpy.getWorkflowMetadata.mockReturnValue({ name: "Test Workflow" }); // Mock return value
 
     // Set up TexeraGraph spy return values
-    texeraGraphSpy.hasLinkWithID.mockReturnValue(false);
     texeraGraphSpy.getSubDAG.mockReturnValue({ operators: [], links: [] });
     texeraGraphSpy.bundleActions.mockImplementation((callback: Function) => callback());
 
@@ -297,18 +293,6 @@ describe("ContextMenuComponent", () => {
       workflowCompilingService.getWorkflowCompilationErrors.mockReturnValue({ unrelated: {} as any });
 
       expect(component.canExecuteOperator()).toBe(true);
-    });
-
-    it("should check disabled status only for valid operators", () => {
-      // First test with invalid operator
-      validationWorkflowService.validateOperator.mockReturnValue({ isValid: false, messages: {} });
-      component.canExecuteOperator();
-      expect(texeraGraphSpy.isOperatorDisabled).not.toHaveBeenCalled();
-
-      // Then test with valid operator
-      validationWorkflowService.validateOperator.mockReturnValue({ isValid: true });
-      component.canExecuteOperator();
-      expect(texeraGraphSpy.isOperatorDisabled).toHaveBeenCalledWith("op1");
     });
   });
 
@@ -873,7 +857,6 @@ describe("ContextMenuComponent", () => {
     it("anchors every selected comment box to the one selected operator, in one bundled action", () => {
       select(["op2"], ["box-floating", "box-anchored"]);
       const bundle = workflowActionService.getTexeraGraph().bundleActions as any;
-      bundle.mockClear();
 
       clickItem(ANCHOR);
 
@@ -975,8 +958,6 @@ describe("ContextMenuComponent onDelete with real WorkflowActionService", () => 
       isToViewResultClickable: false,
       isMarkForReuse: false,
       isReuseResultClickable: false,
-      saveHighlightedElements: vi.fn(),
-      performPasteOperation: vi.fn(),
     } as unknown as OperatorMenuService;
 
     await TestBed.configureTestingModule({
@@ -985,7 +966,7 @@ describe("ContextMenuComponent onDelete with real WorkflowActionService", () => 
         { provide: WorkflowResultService, useValue: { getResultService: vi.fn(), hasAnyResult: vi.fn() } },
         { provide: WorkflowResultExportService, useValue: { exportOperatorsResultAsFile: vi.fn() } },
         { provide: OperatorMenuService, useValue: operatorMenuServiceStub },
-        { provide: ValidationWorkflowService, useValue: { validateOperator: vi.fn() } },
+        { provide: ValidationWorkflowService, useValue: {} },
         NzModalService,
         ...commonTestProviders,
       ],

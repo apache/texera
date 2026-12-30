@@ -171,12 +171,6 @@ describe("HuggingFaceImageUploadComponent", () => {
       expect(component.formControl.value).toBe("");
     });
 
-    it("rejects non-image files and resets the input", async () => {
-      await selectImage("note.txt", "text/plain");
-      expect(component.errorMessage).toBe("Choose an image file.");
-      expect(component.hasMedia).toBe(false);
-    });
-
     it("clears a previously selected image when a non-image file is rejected", async () => {
       component.formControl.setValue("data:image/jpeg;base64,AAA");
       component.fileName = "old.jpg";

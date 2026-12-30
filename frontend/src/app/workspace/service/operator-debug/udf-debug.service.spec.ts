@@ -85,9 +85,6 @@ describe("UdfDebugServiceSpec", () => {
     workflowActionService = TestBed.inject(WorkflowActionService);
     texeraGraph = workflowActionService.getTexeraGraph();
     workflowActionService.addOperator(mockPythonUDFPredicate, mockPoint);
-    // Spy on the necessary methods
-    vi.spyOn(texeraGraph, "createOperatorDebugState");
-    vi.spyOn(texeraGraph, "getOperatorDebugState");
 
     service = TestBed.inject(UdfDebugService);
   });
@@ -218,7 +215,6 @@ describe("UdfDebugServiceSpec", () => {
     expect(debugState.get("10")).toEqual({ breakpointId: 1, condition: "", hit: false });
 
     // should call doContinue for all workers if no breakpoints are hit
-    expect(service.doContinue).toHaveBeenCalled();
     expect(service.doContinue).toHaveBeenCalledWith(mockPythonUDFPredicate.operatorID, "worker1");
   });
 
@@ -253,7 +249,6 @@ describe("UdfDebugServiceSpec", () => {
     expect(debugState.has("10")).toBe(false);
 
     // Verify that doContinue was called for all workers
-    expect(service.doContinue).toHaveBeenCalled();
     expect(service.doContinue).toHaveBeenCalledWith(operatorId, "worker1");
   });
 
@@ -335,7 +330,6 @@ describe("UdfDebugServiceSpec", () => {
     consoleUpdateEventStream.next(message); // Emit the message
 
     // Ensure doContinue is called for each worker
-    expect(service.doContinue).toHaveBeenCalled();
     expect(service.doContinue).toHaveBeenCalledWith(operatorId, "worker1");
   });
 

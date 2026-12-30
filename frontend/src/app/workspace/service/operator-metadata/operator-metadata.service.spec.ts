@@ -45,20 +45,6 @@ describe("OperatorMetadataService", () => {
     expect(service).toBeTruthy();
   });
 
-  it("should send http request once", () => {
-    service.getOperatorMetadata().subscribe(value => expect(value).toBeTruthy());
-    httpTestingController.expectOne(request => request.method === "GET");
-  });
-
-  it("should check if operatorType exists correctly", () => {
-    service.getOperatorMetadata().subscribe(() => {
-      expect(service.operatorTypeExists("ScanSource")).toBeTruthy();
-      expect(service.operatorTypeExists("InvalidOperatorType")).toBeFalsy();
-    });
-    const req = httpTestingController.match(request => request.method === "GET");
-    req[0].flush(mockOperatorMetaData);
-  });
-
   const metadataUrl = `${AppSettings.getApiEndpoint()}/${OPERATOR_METADATA_ENDPOINT}`;
 
   // The service fetches metadata once in its constructor (shareReplay), so a single

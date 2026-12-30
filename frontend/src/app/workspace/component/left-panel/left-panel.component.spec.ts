@@ -358,7 +358,6 @@ describe("LeftPanelComponent", () => {
 
     it("clicking a tab in the expanded dock switches frames", () => {
       component.width = 300;
-      component.isDocked = false;
       fixture.detectChanges();
 
       const settingsTab = tabForFrame("dock", 3);
@@ -442,7 +441,7 @@ describe("LeftPanelComponent", () => {
 
   it("restores the saved left-container style on its first ngOnInit", () => {
     // Destroy the default fixture so a single #left-container lives in the document, set the
-    // saved style, then create a fresh component and attach it before its FIRST ngOnInit runs
+    // saved style, then create a fresh component before its FIRST ngOnInit runs
     // (mirroring real usage where the value exists before init). Assert the immediate restore:
     // a subsequent change-detection pass re-applies the template's [style.width]/[style.height]
     // bindings, which would overwrite this cssText, so the restore is observed at ngOnInit time.
@@ -450,12 +449,10 @@ describe("LeftPanelComponent", () => {
     localStorage.setItem("left-panel-style", "width: 123px;");
 
     const freshFixture = TestBed.createComponent(LeftPanelComponent);
-    document.body.appendChild(freshFixture.nativeElement);
     try {
       freshFixture.componentInstance.ngOnInit();
       expect(document.getElementById("left-container")!.style.cssText).toContain("width: 123px");
     } finally {
-      document.body.removeChild(freshFixture.nativeElement);
       freshFixture.destroy();
     }
   });

@@ -307,10 +307,7 @@ describe("WorkflowEditorComponent", () => {
     });
 
     it("should create element in the UI after adding operator in the model", () => {
-      const operatorID = "test_one_operator_1";
-
       const element = new joint.shapes.basic.Rect();
-      element.set("id", operatorID);
 
       jointGraph.addCell(element);
 
@@ -391,14 +388,12 @@ describe("WorkflowEditorComponent", () => {
       tick(RESULT_PREVIEW_DELAY_MS - 1);
       expect(component.resultPreview).toBeNull();
       tick(1);
-      fixture.detectChanges();
       expect(component.resultPreview?.operatorId).toBe(mockScanPredicate.operatorID);
       expect(fixture.debugElement.query(By.css("texera-operator-result-preview"))).toBeTruthy();
 
       component.paper.trigger("element:mouseleave", view, new MouseEvent("mouseleave"));
       // the card lingers a moment, so the pointer can cross into it
       tick(RESULT_PREVIEW_HIDE_MS);
-      fixture.detectChanges();
       expect(component.resultPreview).toBeNull();
       expect(fixture.debugElement.query(By.css("texera-operator-result-preview"))).toBeNull();
     }));
@@ -567,7 +562,6 @@ describe("WorkflowEditorComponent", () => {
         pinScan();
 
         (pinnedWindows()[0].componentInstance as PinnedResultWindowComponent).closed.emit();
-        fixture.detectChanges();
 
         expect(component.pinnedResults).toEqual([]);
         expect(pinnedWindows().length).toBe(0);
@@ -839,7 +833,6 @@ describe("WorkflowEditorComponent", () => {
     });
 
     it("should react to operator validation and change the color of operator box if the operator is valid ", () => {
-      workflowActionService.getJointGraphWrapper();
       workflowActionService.addOperator(mockScanPredicate, mockPoint);
       workflowActionService.addOperator(mockResultPredicate, mockPoint);
       workflowActionService.addLink(mockScanResultLink);
@@ -941,7 +934,6 @@ describe("WorkflowEditorComponent", () => {
         showAdvanced: false,
         isDisabled: false,
       };
-      workflowActionService.getJointGraphWrapper();
       workflowActionService.addOperator(mockScanPredicate, mockPoint);
       workflowActionService.addOperator(mockSentimentPredicate, mockPoint);
       workflowActionService.addOperator(mockUnionPredicate, mockPoint);
@@ -1117,7 +1109,6 @@ describe("WorkflowEditorComponent", () => {
       vi.spyOn(workflowVersionService, "getDisplayParticularVersionStream").mockReturnValue(of(false));
       vi.spyOn(undoRedoService, "canUndo").mockReturnValue(true);
       let undoSpy = vi.spyOn(undoRedoService, "undoAction");
-      fixture.detectChanges();
       const commandZEvent = new KeyboardEvent("keydown", { key: "Z", metaKey: true, shiftKey: false });
       (document.activeElement as HTMLElement)?.blur();
       document.dispatchEvent(commandZEvent);
@@ -1136,7 +1127,6 @@ describe("WorkflowEditorComponent", () => {
       vi.spyOn(workflowVersionService, "getDisplayParticularVersionStream").mockReturnValue(of(false));
       vi.spyOn(undoRedoService, "canRedo").mockReturnValue(true);
       let redoSpy = vi.spyOn(undoRedoService, "redoAction");
-      fixture.detectChanges();
       const commandYEvent = new KeyboardEvent("keydown", { key: "y", metaKey: true, shiftKey: false });
       (document.activeElement as HTMLElement)?.blur();
       document.dispatchEvent(commandYEvent);
@@ -1190,7 +1180,6 @@ describe("WorkflowEditorComponent", () => {
         vi.spyOn(validationWorkflowService, "validateOperator").mockReturnValue({ isValid: true });
 
         workflowActionService.addOperator(mockScanPredicate, mockPoint);
-        fixture.detectChanges();
 
         expect(getStroke(mockScanPredicate.operatorID)).toBe("green");
       });
@@ -1260,7 +1249,6 @@ describe("WorkflowEditorComponent", () => {
         // result must paint red.
         vi.spyOn(workflowStatusService, "getCurrentState").mockReturnValue({});
         workflowActionService.addOperator(mockScanPredicate, mockPoint);
-        fixture.detectChanges();
 
         (component as any).applyOperatorStateAndBorder(mockScanPredicate.operatorID, { isValid: false, messages: {} });
 
@@ -1278,7 +1266,6 @@ describe("WorkflowEditorComponent", () => {
         const applyBorderSpy = vi.spyOn(component as any, "applyOperatorStateAndBorder");
 
         workflowActionService.addOperator(mockScanPredicate, mockPoint);
-        fixture.detectChanges();
 
         expect(applyBorderSpy).toHaveBeenCalledWith(mockScanPredicate.operatorID, { isValid: true });
       });
@@ -2342,7 +2329,6 @@ describe("WorkflowEditorComponent editor wiring", () => {
     });
 
     it("refuses to guess a color for an unrecognized transition out of recovering", () => {
-      workflowActionService.addOperator(mockScanPredicate, mockPoint);
       // By default rxjs reports an error thrown inside a subscriber asynchronously, which would
       // slip past the assertion and surface as an unhandled error; this flag makes it rethrow
       // out of the next() call instead. Restored in the finally so later specs are unaffected.
@@ -2531,7 +2517,6 @@ describe("WorkflowEditorComponent editor wiring", () => {
     it("toggles a comment box in and out of a shift-selection", () => {
       const wrapper = workflowActionService.getJointGraphWrapper();
       workflowActionService.addCommentBox(commentBox);
-      wrapper.unhighlightCommentBoxes(...wrapper.getCurrentHighlightedCommentBoxIDs());
       const view = component.paper.findViewByModel(commentBox.commentBoxID);
 
       (component.paper as any).trigger("cell:pointerdown", view, { shiftKey: true });
@@ -2545,7 +2530,6 @@ describe("WorkflowEditorComponent editor wiring", () => {
       const wrapper = workflowActionService.getJointGraphWrapper();
       workflowActionService.addOperator(mockScanPredicate, mockPoint);
       workflowActionService.addCommentBox(commentBox);
-      wrapper.unhighlightCommentBoxes(...wrapper.getCurrentHighlightedCommentBoxIDs());
       wrapper.highlightOperators(mockScanPredicate.operatorID);
       const view = component.paper.findViewByModel(commentBox.commentBoxID);
 

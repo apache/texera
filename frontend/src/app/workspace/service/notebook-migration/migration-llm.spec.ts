@@ -113,11 +113,7 @@ describe("NotebookMigrationLLM", () => {
       },
     } as unknown as GuiConfigService;
 
-    const util = {
-      getNewOperatorPredicate: vi.fn(),
-    } as unknown as WorkflowUtilService;
-
-    return new NotebookMigrationLLM(stubConfig, util);
+    return new NotebookMigrationLLM(stubConfig, {} as WorkflowUtilService);
   }
 
   function codeCell(uuid: string | undefined, source: string) {
@@ -692,8 +688,7 @@ describe("NotebookMigrationLLM", () => {
           pythonNotebookMigrationTimeoutMinutes: 0,
         },
       } as unknown as GuiConfigService;
-      const util = { getNewOperatorPredicate: vi.fn() } as unknown as WorkflowUtilService;
-      const llm = new NotebookMigrationLLM(stubConfig, util);
+      const llm = new NotebookMigrationLLM(stubConfig, {} as WorkflowUtilService);
       llm.initialize("gpt-5-mini", "test-token");
 
       callModelSpy.mockReturnValue(new Promise<{ text: string }>(() => {}));

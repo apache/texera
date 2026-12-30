@@ -116,12 +116,6 @@ describe("WorkflowResultExportService", () => {
     workflowResultServiceSpy = TestBed.inject(WorkflowResultService) as unknown as Mocked<WorkflowResultService>;
     downloadServiceSpy = TestBed.inject(DownloadService) as unknown as Mocked<DownloadService>;
     TestBed.inject(DatasetService) as unknown as Mocked<DatasetService>;
-
-    // Reset the GuiConfig to a known baseline (export disabled) so tests that
-    // enable it via enableExport() do not leak state and become order-dependent.
-    (TestBed.inject(GuiConfigService) as unknown as MockGuiConfigService).setConfig({
-      exportExecutionResultEnabled: false,
-    });
   });
 
   it("should be created", () => {

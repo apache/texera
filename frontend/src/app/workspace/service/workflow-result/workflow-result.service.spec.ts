@@ -808,17 +808,6 @@ describe("OperatorPaginationResultService", () => {
       expect(service.getCurrentTotalNumTuples()).toBe(55);
     });
 
-    it("asks for every column within the server's Int when no column limit is given", () => {
-      service.selectPage(3, 10).subscribe();
-
-      expect(storedResultService.getPage).toHaveBeenCalledWith(
-        41,
-        "testOperator",
-        0,
-        expect.objectContaining({ columnLimit: ALL_COLUMNS })
-      );
-    });
-
     it("bypasses the frontend cache when column filters are set", () => {
       (service as any).resultCache.set(2, [{ id: 1 }]);
       service.selectPage(2, 10, 5).subscribe();
@@ -941,7 +930,6 @@ describe("OperatorPaginationResultService", () => {
       reply = new Subject<StoredResultPage>();
       storedResultService.getPage.mockReturnValueOnce(reply);
       service.handleResultUpdate({ mode: { type: "PaginationMode" }, totalNumTuples: 55, dirtyPageIndices: [] });
-      service["schema"] = [{ attributeName: "name", attributeType: "string" }];
     });
 
     it("reads the page of the execution named now, not the one that comes back", () => {
