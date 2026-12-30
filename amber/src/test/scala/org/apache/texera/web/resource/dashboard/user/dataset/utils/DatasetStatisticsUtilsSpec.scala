@@ -62,7 +62,12 @@ class DatasetStatisticsUtilsSpec extends DatabaseFlatSpec() with UserDashboardFi
       isPublic: Boolean = false,
       isDownloadable: Boolean = true
   ): Dataset = {
-    val dataset = newDataset("stats_ds_" + uniqueSuffix, uid, isPublic = isPublic)
+    val dataset = newDataset(
+      "stats_ds_" + uniqueSuffix,
+      uid,
+      repositoryName = "repo-" + uniqueSuffix,
+      isPublic = isPublic
+    )
     dataset.setIsDownloadable(isDownloadable)
     dataset.setCreationTime(creationTime)
     datasetDao.insert(dataset)

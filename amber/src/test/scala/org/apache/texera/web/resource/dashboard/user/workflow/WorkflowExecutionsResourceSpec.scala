@@ -104,6 +104,9 @@ class WorkflowExecutionsResourceSpec
 
   private val testWorkflowWid = 3000 + scala.util.Random.nextInt(1000)
   private val testUserId = 1000 + scala.util.Random.nextInt(1000)
+  // A second user, stored before each test. With only one, `getWorkflowExecutions` would return
+  // the right rows even without its join on the user.
+  private val otherUid = testUserId + 1
   // A second workflow, so a test can hand an endpoint an execution id that is real
   // but belongs to a workflow other than the one in the request.
   private val foreignWid = 20000 + scala.util.Random.nextInt(1000)
@@ -139,6 +142,7 @@ class WorkflowExecutionsResourceSpec
     cleanupTestData()
 
     userDao.insert(testUser)
+    userDao.insert(newUser("other_user", otherUid, "owner@example.com"))
     workflowDao.insert(testWorkflow)
     workflowVersionDao.insert(testVersion)
   }
@@ -164,7 +168,7 @@ class WorkflowExecutionsResourceSpec
 
     getDSLContext
       .deleteFrom(USER)
-      .where(USER.UID.eq(testUserId))
+      .where(USER.UID.between(testUserId, testUserId + 10))
       .execute()
   }
 
@@ -227,6 +231,7 @@ class WorkflowExecutionsResourceSpec
     workflowDao.insert(
       newWorkflow("foreign_workflow_" + UUID.randomUUID().toString.substring(0, 8), foreignWid)
     )
+    grantAccess(testUserId, PrivilegeEnum.READ, foreignWid)
     val version = newWorkflowVersion(foreignWid)
     workflowVersionDao.insert(version)
     insertExecution(
@@ -304,6 +309,8 @@ class WorkflowExecutionsResourceSpec
       )
       executionIds.append(execution.getEid)
     }
+    // Distractor of another workflow — should be ignored.
+    insertForeignExecution()
 
     val result = WorkflowExecutionsResource.getWorkflowExecutions(testWorkflowWid, getDSLContext)
 
@@ -614,15 +621,18 @@ class WorkflowExecutionsResourceSpec
     assert(logged.head.getThrowableProxy.getMessage == "catalog unavailable")
   }
 
-  private def grantAccess(uid: Integer, privilege: PrivilegeEnum): Unit =
+  private def grantAccess(
+      uid: Integer,
+      privilege: PrivilegeEnum,
+      wid: Integer = testWorkflowWid
+  ): Unit =
     new WorkflowUserAccessDao(getDSLContext.configuration())
-      .insert(new WorkflowUserAccess(uid, testWorkflowWid, privilege))
+      .insert(new WorkflowUserAccess(uid, wid, privilege))
 
   "validateUserCanAccessExecutions" should "authorize by the execution's workflow" in {
     grantAccess(testUserId, PrivilegeEnum.WRITE)
     val execution = insertExecution()
     val eid = execution.getEid
-    val otherUserUid = testUserId + 100000
 
     WorkflowExecutionsResource.validateUserCanAccessExecutions(
       testUserId,
@@ -632,7 +642,7 @@ class WorkflowExecutionsResourceSpec
 
     intercept[ForbiddenException] {
       WorkflowExecutionsResource.validateUserCanAccessExecutions(
-        otherUserUid,
+        otherUid,
         Seq(eid),
         requireWrite = true
       )
@@ -648,22 +658,12 @@ class WorkflowExecutionsResourceSpec
   }
 
   it should "handle read" in {
-    val readUid = testUserId + 1
-    userDao.insert(newUser("read_only_user", readUid))
-    grantAccess(readUid, PrivilegeEnum.READ)
+    grantAccess(otherUid, PrivilegeEnum.READ)
     val execution = insertExecution()
     val eid = execution.getEid
 
-    try {
-      assert(WorkflowExecutionsResource.userCanAccessExecution(readUid, eid, requireWrite = false))
-      assert(!WorkflowExecutionsResource.userCanAccessExecution(readUid, eid, requireWrite = true))
-    } finally {
-      getDSLContext
-        .deleteFrom(WORKFLOW_USER_ACCESS)
-        .where(WORKFLOW_USER_ACCESS.UID.eq(readUid))
-        .execute()
-      getDSLContext.deleteFrom(USER).where(USER.UID.eq(readUid)).execute()
-    }
+    assert(WorkflowExecutionsResource.userCanAccessExecution(otherUid, eid, requireWrite = false))
+    assert(!WorkflowExecutionsResource.userCanAccessExecution(otherUid, eid, requireWrite = true))
   }
 
   // ─── new: updateResultSizeAndCount ────────────────────────────────────────
@@ -822,9 +822,7 @@ class WorkflowExecutionsResourceSpec
   // ─── new: getNonDownloadableOperatorMap (private — via PrivateMethodTester) ─
 
   "getNonDownloadableOperatorMap" should "flag operators reading non-downloadable datasets they don't own" in {
-    // Owner of the non-downloadable dataset is a *different* user than testUser.
-    val otherUid = testUserId + 1
-    userDao.insert(newUser("dataset-owner", otherUid, "owner@example.com"))
+    // The non-downloadable dataset is owned by owner@example.com, a *different* user than testUser.
     seedForeignDataset(otherUid, "LockedDS", downloadable = false)
 
     // Workflow content: scan op A reading the locked dataset, then a downstream op B.
@@ -877,7 +875,7 @@ class WorkflowExecutionsResourceSpec
     // The dataset is owned by testUser (test@example.com), and the operator points
     // to /test@example.com/MyDS/v1/file.csv → no restriction even though
     // is_downloadable=false.
-    val dataset = newDataset("MyDS", testUserId)
+    val dataset = newDataset("MyDS", testUserId, repositoryName = "repo-my")
     dataset.setIsDownloadable(false)
     datasetDao.insert(dataset)
 
@@ -981,6 +979,7 @@ class WorkflowExecutionsResourceSpec
   private def userWithoutAccess(): User = newUser("no_access_user", testUserId + 5000)
 
   "retrieveExecutionsOfWorkflow" should "return an empty list when the user lacks read access" in {
+    insertExecution()
     val result =
       resource.retrieveExecutionsOfWorkflow(testWorkflowWid, session(userWithoutAccess()), null)
     assert(result.isEmpty)
@@ -1032,8 +1031,10 @@ class WorkflowExecutionsResourceSpec
     grantReadAccess()
     insertExecution(name = "first")
     val latest = insertExecution(name = "second")
+    // Distractor of another workflow, newer than both — should be ignored.
+    insertForeignExecution()
     val entry = resource.retrieveLatestExecutionEntry(testWorkflowWid, session(testUser))
-    // same VID, so the highest EID is the latest
+    // "first" and "second" have the same VID, so the higher EID is the latest
     assert(entry.eId == latest.getEid)
     assert(entry.name == "second")
   }
@@ -1304,13 +1305,12 @@ class WorkflowExecutionsResourceSpec
 
   private def seedForeignDatasetOwner(): Integer = {
     val ownerUid = Integer.valueOf(testUserId + 2)
-    getDSLContext.deleteFrom(USER).where(USER.UID.eq(ownerUid)).execute()
     userDao.insert(newUser("restricted_ds_owner", ownerUid, foreignOwnerEmail))
     ownerUid
   }
 
   private def seedForeignDataset(ownerUid: Integer, name: String, downloadable: Boolean): Unit = {
-    val dataset = newDataset(name, ownerUid)
+    val dataset = newDataset(name, ownerUid, repositoryName = "repo-" + name)
     dataset.setIsDownloadable(downloadable)
     datasetDao.insert(dataset)
   }

@@ -21,7 +21,6 @@ package org.apache.texera.web.resource.dashboard.user.quota
 
 import org.apache.texera.auth.SessionUser
 import org.apache.texera.dao.DatabaseFlatSpec
-import org.apache.texera.dao.TestRows.newUser
 import org.apache.texera.dao.jooq.generated.Tables._
 import org.apache.texera.dao.jooq.generated.enums.PrivilegeEnum
 import org.apache.texera.dao.jooq.generated.tables.pojos.{
@@ -40,8 +39,11 @@ class UserQuotaResourceSpec extends DatabaseFlatSpec() with UserDashboardFixture
 
   private val testUid = 4000 + scala.util.Random.nextInt(1000)
   private val testWid = 5000 + scala.util.Random.nextInt(1000)
+  private val otherUid = testUid + 1
+  private val otherWid = testWid + 1
 
   private var testUser: User = _
+  private var otherUser: User = _
   private var testWorkflow: Workflow = _
   private var testVersion: WorkflowVersion = _
   private val resource = new UserQuotaResource
@@ -52,12 +54,18 @@ class UserQuotaResourceSpec extends DatabaseFlatSpec() with UserDashboardFixture
     testUser = insertUser(testUid, "quota_user")
     testWorkflow = insertWorkflow(testWid, "quota_workflow_" + uniqueSuffix, description = "desc")
     testVersion = insertWorkflowVersion(testWid)
+
+    // Another user's workflow and execution, which no query for `testUid` may return.
+    otherUser = insertUser(otherUid, "other_quota_user")
+    insertWorkflow(otherWid, "other_workflow_" + uniqueSuffix)
+    insertWorkflowOfUser(otherUid, otherWid)
+    insertWorkflowExecution(insertWorkflowVersion(otherWid).getVid, otherUid)
   }
 
   // Deleting the executions also deletes their operator and port rows.
   override protected def cleanup(): Unit = {
     getDSLContext.deleteFrom(DATASET).where(DATASET.OWNER_UID.eq(testUid)).execute()
-    cleanupWorkflowRecords(Seq(testWid), Seq(testUid), includeUserAccess = true)
+    cleanupWorkflowRecords(Seq(testWid, otherWid), Seq(testUid, otherUid), includeUserAccess = true)
   }
 
   // ─── helpers ──────────────────────────────────────────────────────────────
@@ -233,8 +241,6 @@ class UserQuotaResourceSpec extends DatabaseFlatSpec() with UserDashboardFixture
   it should "reject a caller who has mistaken the eid" in {
     insertWriteAccess()
     val execution = insertExecution()
-
-    val otherUser = newUser("otherUser", testUid + 100000)
 
     val refused = intercept[WebApplicationException] {
       resource.deleteCollection(execution.getEid, new SessionUser(otherUser))

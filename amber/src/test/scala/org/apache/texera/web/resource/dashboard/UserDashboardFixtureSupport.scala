@@ -37,7 +37,8 @@ private[dashboard] trait UserDashboardFixtureSupport extends ExecutionDatabaseTe
   protected def uniqueSuffix: String = UUID.randomUUID().toString.substring(0, 8)
 
   protected def seedDataset(uid: Int, namePrefix: String): Dataset = {
-    val dataset = newDataset(namePrefix + uniqueSuffix, uid)
+    val dataset =
+      newDataset(namePrefix + uniqueSuffix, uid, repositoryName = "repo-" + uniqueSuffix)
     datasetDao.insert(dataset)
     dataset
   }
