@@ -21,27 +21,6 @@ name := "util"
 
 enablePlugins(JavaAppPackaging)
 
-// Enable semanticdb for Scalafix
-ThisBuild / semanticdbEnabled := true
-ThisBuild / semanticdbVersion := scalafixSemanticdb.revision
-
-// Manage dependency conflicts by always using the latest revision
-ThisBuild / conflictManager := ConflictManager.latestRevision
-
-// Restrict parallel execution of tests to avoid conflicts
-Global / concurrentRestrictions += Tags.limit(Tags.Test, 1)
-
-/////////////////////////////////////////////////////////////////////////////
-// Compiler Options
-/////////////////////////////////////////////////////////////////////////////
-
-// Scala compiler options
-Compile / scalacOptions ++= Seq(
-  "-feature",                       // Check feature warnings
-  "-deprecation",                   // Check deprecation warnings
-  "-Ywarn-unused:imports"           // Check for unused imports
-)
-
 /////////////////////////////////////////////////////////////////////////////
 // Dependencies
 /////////////////////////////////////////////////////////////////////////////

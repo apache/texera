@@ -34,9 +34,8 @@ import scala.jdk.CollectionConverters._
   * for that tail to show up on its own would make the suite flaky and slow, so the
   * tests below swap the private static `freqMap` for a table they control and restore
   * the original in a `finally`. That is a process-wide mutation, which is safe here
-  * only because this module runs its suites strictly serially
-  * (`Global / concurrentRestrictions += Tags.limit(Tags.Test, 1)` in build.sbt) and
-  * because the swap never outlives a single test.
+  * only because this module's forked test JVM runs one suite at a time (sbt's default,
+  * `testForkedParallel := false`) and because the swap never outlives a single test.
   *
   * Deliberately NOT covered: the class's implicit default constructor. `RandomUserAgent`
   * is a static-only utility that nothing instantiates, so `new RandomUserAgent()` would
