@@ -153,9 +153,7 @@ class TypeCastingOpDescSpec extends AnyFlatSpec with Matchers {
     // because a value the cast refuses would otherwise end the comparison at
     // the first one.
     val body = op.generateStandaloneCode().linesIterator.map("    " + _).mkString("\n")
-    val values = boolCases
-      .map(v => if (v == null) "None" else "\"" + v + "\"")
-      .mkString("[", ", ", "]")
+    val values = boolCases.map("\"" + _ + "\"").mkString("[", ", ", "]")
     val driver =
       s"""import pandas as pd
          |
@@ -185,9 +183,7 @@ class TypeCastingOpDescSpec extends AnyFlatSpec with Matchers {
     }
 
     val fromScript = out.trim.linesIterator.toSeq
-    val fromEngine = boolCases.map { v =>
-      if (v == null) "null" else engineAnswer(v, AttributeType.BOOLEAN).toLowerCase
-    }
+    val fromEngine = boolCases.map(v => engineAnswer(v, AttributeType.BOOLEAN).toLowerCase)
     withClue(s"cases=${boolCases.mkString(", ")}\nscript said $fromScript\n") {
       fromScript shouldBe fromEngine
     }

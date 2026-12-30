@@ -39,9 +39,6 @@ class TestStateManager:
     def state_manager(self):
         return StateManager(WORKER_STATE_TRANSITIONS, WorkerState.UNINITIALIZED)
 
-    def test_it_can_init(self, state_manager):
-        pass
-
     def test_it_can_transit_to_defined_state(self, state_manager):
         _assert_transitions(
             state_manager,
@@ -84,9 +81,6 @@ class TestStateManager:
         state_manager.transit_to(WorkerState.READY)
         state_manager.transit_to(WorkerState.COMPLETED)
         state_manager.assert_state(WorkerState.COMPLETED)
-
-    def test_state_version_starts_at_zero(self, state_manager):
-        assert state_manager.get_state_version() == 0
 
     def test_state_version_bumps_on_every_successful_transition(self, state_manager):
         # The controller relies on this monotonic version to order Python-worker

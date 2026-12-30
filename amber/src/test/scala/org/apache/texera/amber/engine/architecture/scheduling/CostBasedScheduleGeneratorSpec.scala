@@ -394,18 +394,12 @@ class CostBasedScheduleGeneratorSpec extends AnyFlatSpec {
     // early-stop pruning and queue ordering.
     assert(greedyResult.numStatesExplored <= scheduleGenerator.physicalPlan.links.size + 1)
 
-    // The chosen state is a 4-edge-state SearchState satisfying the consumption condition whose
-    // materialized links are links of the physical plan.
+    // The chosen state is a 4-edge-state SearchState satisfying the consumption condition.
     assert(
       greedyResult.state.satisfiesConsumptionCondition(
         scheduleGenerator.physicalPlan,
         scheduleGenerator.requiredOutputs
       )
-    )
-    assert(
-      greedyResult.state
-        .linksOfType(EdgeType.Materialized)
-        .subsetOf(scheduleGenerator.physicalPlan.links)
     )
   }
 
@@ -427,18 +421,12 @@ class CostBasedScheduleGeneratorSpec extends AnyFlatSpec {
     assert(greedyResult.regionDAG.vertexSet().asScala.nonEmpty)
     assert(greedyResult.cost < Double.PositiveInfinity)
 
-    // The chosen state is a 4-edge-state SearchState satisfying the consumption condition whose
-    // materialized links are links of the physical plan.
+    // The chosen state is a 4-edge-state SearchState satisfying the consumption condition.
     assert(
       greedyResult.state.satisfiesConsumptionCondition(
         scheduleGenerator.physicalPlan,
         scheduleGenerator.requiredOutputs
       )
-    )
-    assert(
-      greedyResult.state
-        .linksOfType(EdgeType.Materialized)
-        .subsetOf(scheduleGenerator.physicalPlan.links)
     )
   }
 

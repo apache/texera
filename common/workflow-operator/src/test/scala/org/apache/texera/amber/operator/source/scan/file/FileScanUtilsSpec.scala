@@ -225,7 +225,6 @@ class FileScanUtilsSpec extends AnyFlatSpec with BeforeAndAfterAll {
   private def failingStream(failure: Throwable): InputStream =
     new InputStream {
       override def read(): Int = throw failure
-      override def read(b: Array[Byte], off: Int, len: Int): Int = throw failure
     }
 
   private def memoryFailureMessage(

@@ -365,7 +365,6 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
       TestOperators.localFileUri(TestOperators.CountrySalesSmallCsvPath)
     }
     val scan = csvOp("a-name-only-the-resolver-understands")
-    scan.hasHeader = true
 
     val result = newCompiler(resolver).compile(
       LogicalPlanPojo(
@@ -1700,7 +1699,6 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     val udf = new PythonUDFOpDescV2
     udf.code = code
     udf.envName = "$i"
-    udf.retainInputColumns = true
     assertOnlyError(
       oneInputLoop(udf),
       udf,
@@ -2240,7 +2238,6 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     val src = textInputOp("1\n2")
     val rename = new ProjectionOpDesc()
     rename.attributes = List(new AttributeUnit("line", "$col"))
-    rename.isDrop = false
     val start = loopStartOp()
     val body = labelReading(readsInProcessTuple)
     body.label = "$col"

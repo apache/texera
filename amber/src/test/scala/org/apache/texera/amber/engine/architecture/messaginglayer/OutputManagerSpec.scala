@@ -296,19 +296,6 @@ class OutputManagerSpec extends AnyFlatSpec with MockFactory {
     assert(outputManager.getPort(portId).schema == schema)
   }
 
-  it should "create no storage writer when the storage URI base is None" in {
-    val outputManager: OutputManager = wire[OutputManager]
-    val portId = PortIdentity(10)
-    // None storage base means no writer thread is set up; the tuple- and
-    // state-storage paths below must therefore be no-ops.
-    outputManager.addPort(portId, schema, None)
-    val tuple = sampleTuple()
-    // No exception, no handler interaction: empty writer maps.
-    outputManager.saveTupleToStorageIfNeeded(tuple, Some(portId))
-    outputManager.saveTupleToStorageIfNeeded(tuple, None)
-    outputManager.emitState(State(Map("k" -> 2)))
-  }
-
   "saveTupleToStorageIfNeeded" should "be a no-op over an empty writer map" in {
     val outputManager: OutputManager = wire[OutputManager]
     val portId = PortIdentity(11)

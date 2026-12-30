@@ -355,8 +355,6 @@ class KubernetesClientSpec extends AnyFlatSpec with Matchers {
     val captor = ArgumentCaptor.forClass(classOf[Pod])
     when(client.resource(any(classOf[Pod]))).thenReturn(namespaceable)
     when(namespaceable.inNamespace(namespace)).thenReturn(resource)
-    // create()'s return value is not asserted; the pod is inspected through the captor.
-    when(resource.create()).thenReturn(null)
 
     create(client, cuid)
     verify(client).resource(captor.capture())

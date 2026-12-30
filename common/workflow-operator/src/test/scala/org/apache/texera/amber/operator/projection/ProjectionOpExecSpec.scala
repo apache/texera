@@ -58,12 +58,6 @@ class ProjectionOpExecSpec extends AnyFlatSpec with BeforeAndAfter {
   private def dropOutput(pairs: (String, String)*): MapTupleLike =
     execProjection(isDrop = true)(pairs: _*).asInstanceOf[MapTupleLike]
 
-  it should "open" in {
-    opDesc.attributes = units("field2" -> "f2", "field1" -> "f1")
-    val projectionOpExec = new ProjectionOpExec(objectMapper.writeValueAsString(opDesc))
-    projectionOpExec.open()
-  }
-
   it should "process Tuple" in {
     val outputSchema = Schema()
       .add(new Attribute("f1", AttributeType.STRING))

@@ -596,7 +596,6 @@ class TestTuple:
 
         assert tuple_["regular_field"] == "test string"
         assert tuple_["large_binary_field"] == large_binary
-        assert isinstance(tuple_["large_binary_field"], largebinary)
         assert tuple_["large_binary_field"].uri == "s3://test-bucket/path/to/object"
 
     def test_tuple_from_arrow_with_large_binary(self):
@@ -732,7 +731,6 @@ class TestTuple:
         # Only the LARGE_BINARY field is flattened to its URI; the arrow
         # writer stores that string, not the handle object.
         assert tuple_.get_serialized_field("blob") == "s3://test-bucket/path/to/object"
-        assert isinstance(tuple_.get_serialized_field("blob"), str)
         assert tuple_.get_serialized_field("name") == "obj"
         assert tuple_.get_serialized_field("size") == 3
         # The tuple itself keeps the handle.

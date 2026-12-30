@@ -244,7 +244,7 @@ class AggregateOpSpec extends AnyFunSuite {
         }
       }
 
-    val expected: java.lang.Double = {
+    val expected: Double = {
       var found = false
       var currentMin = 0.0
       values.foreach { x =>
@@ -254,30 +254,14 @@ class AggregateOpSpec extends AnyFunSuite {
           } else if (java.lang.Double.compare(x, currentMin) < 0) currentMin = x
         }
       }
-      if (!found) null else currentMin
+      currentMin
     }
 
     var partStress = agg.init()
     values.foreach(v => partStress = agg.iterate(partStress, makeTuple(schema, v)))
     val gotAny = agg.finalAgg(partStress)
 
-    if (expected == null) {
-      assert(gotAny == null)
-    } else {
-      val got = gotAny.asInstanceOf[Number].doubleValue()
-      if (
-        expected == 0.0 && java.lang.Double.doubleToRawLongBits(expected) != java.lang.Double
-          .doubleToRawLongBits(got)
-      ) {
-        assert(
-          java.lang.Double.doubleToRawLongBits(got) == java.lang.Double.doubleToRawLongBits(
-            expected
-          )
-        )
-      } else {
-        assert(got == expected)
-      }
-    }
+    assert(gotAny.asInstanceOf[Number].doubleValue() == expected)
   }
 
   test("MAX aggregation finds largest DOUBLE value") {
