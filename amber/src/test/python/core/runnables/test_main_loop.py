@@ -740,7 +740,6 @@ class TestMainLoop:
     def test_main_loop_thread_can_process_messages(
         self,
         mock_link,
-        mock_data_input_channel,
         mock_data_output_channel,
         mock_control_input_channel,
         mock_control_output_channel,
@@ -857,17 +856,12 @@ class TestMainLoop:
     @pytest.mark.timeout(5)
     def test_batch_dp_thread_can_process_batch(
         self,
-        mock_control_input_channel,
         mock_control_output_channel,
-        mock_data_input_channel,
         mock_data_output_channel,
-        mock_link,
         input_queue,
         output_queue,
-        mock_receiver_actor,
         main_loop,
         launch_worker,
-        mock_query_statistics,
         mock_pause,
         mock_resume,
         mock_initialize_batch_count_executor,
@@ -992,10 +986,7 @@ class TestMainLoop:
     @pytest.mark.timeout(5)
     def test_main_loop_thread_can_process_single_tuple_with_binary(
         self,
-        mock_link,
-        mock_data_input_channel,
         mock_data_output_channel,
-        mock_control_input_channel,
         input_queue,
         output_queue,
         mock_binary_tuple,
@@ -1004,8 +995,6 @@ class TestMainLoop:
         mock_assign_input_port_binary,
         mock_assign_output_port_binary,
         mock_initialize_executor,
-        mock_end_of_upstream,
-        mock_query_statistics,
         reraise,
     ):
         # can process the setup requests
@@ -1151,7 +1140,6 @@ class TestMainLoop:
     @pytest.mark.timeout(5)
     def test_main_loop_thread_can_align_ecm(
         self,
-        mock_link,
         mock_data_input_channel,
         mock_data_output_channel,
         mock_control_input_channel,
@@ -1163,8 +1151,6 @@ class TestMainLoop:
         mock_assign_input_port_binary,
         mock_assign_output_port_binary,
         mock_initialize_executor,
-        mock_end_of_upstream,
-        mock_query_statistics,
         reraise,
     ):
         # can process the setup requests
@@ -1796,7 +1782,6 @@ class TestMainLoop:
         mock_data_element,
         input_queue,
         output_queue,
-        main_loop,
         main_loop_thread,
         launch_worker,
         mock_assign_second_input_port,
