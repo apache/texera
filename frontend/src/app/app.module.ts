@@ -63,6 +63,8 @@ registerLocaleData(en);
         tokenGetter: AuthService.getAccessToken,
         skipWhenExpired: true,
         throwNoTokenError: false,
+        // The React frontend has its own copy of the two api/config addresses, which must match: anonymousPaths in
+        // frontend-react/src/lib/api.ts.
         disallowedRoutes: ["forum/api/users", "api/config/pre-login", "api/config/settings/public"],
       },
     }),
