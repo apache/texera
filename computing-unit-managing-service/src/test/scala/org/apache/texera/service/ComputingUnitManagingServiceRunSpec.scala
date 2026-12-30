@@ -21,13 +21,13 @@ package org.apache.texera.service
 
 import io.dropwizard.auth.AuthDynamicFeature
 import org.apache.texera.auth.RoleAnnotationEnforcer
-import org.apache.texera.common.config.StorageConfig
 import org.apache.texera.dao.SqlServer
 import org.apache.texera.service.ComputingUnitManagingServiceRunSpec.SpecPayload
 import org.apache.texera.service.resource.{
   AdminComputingUnitResource,
   ComputingUnitAccessResource,
   ComputingUnitManagingResource,
+  CuratedImageResource,
   HealthCheckResource
 }
 import org.glassfish.jersey.server.filter.RolesAllowedDynamicFeature
@@ -36,28 +36,10 @@ import org.mockito.Mockito.verify
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
-import java.sql.DriverManager
-
 class ComputingUnitManagingServiceRunSpec
     extends AnyFlatSpec
     with Matchers
     with ServiceRunBehaviors {
-
-  // Booting the service opens a real connection pool, so this path is only exercisable where
-  // Postgres is provisioned at the configured JDBC URL (as in CI).
-  private def databaseReachable: Boolean =
-    try {
-      DriverManager
-        .getConnection(
-          StorageConfig.jdbcUrl,
-          StorageConfig.jdbcUsername,
-          StorageConfig.jdbcPassword
-        )
-        .close()
-      true
-    } catch {
-      case _: Throwable => false
-    }
 
   // Every endpoint this service registers declares @RolesAllowed/@PermitAll/@DenyAll.
   "ComputingUnitManagingService's registered resources" should "all declare access control" in {
@@ -66,6 +48,7 @@ class ComputingUnitManagingServiceRunSpec
         classOf[ComputingUnitManagingResource],
         classOf[ComputingUnitAccessResource],
         classOf[AdminComputingUnitResource],
+        classOf[CuratedImageResource],
         classOf[HealthCheckResource]
       )
     ) shouldBe empty
@@ -80,9 +63,11 @@ class ComputingUnitManagingServiceRunSpec
     try {
       val Wiring(jersey, _, _) = runMocked(new ComputingUnitManagingService)
 
+      verify(jersey).register(classOf[HealthCheckResource])
       verify(jersey).register(isA(classOf[ComputingUnitManagingResource]))
       verify(jersey).register(isA(classOf[ComputingUnitAccessResource]))
       verify(jersey).register(isA(classOf[AdminComputingUnitResource]))
+      verify(jersey).register(isA(classOf[CuratedImageResource]))
       verify(jersey).setUrlPattern("/api/*")
       // Without these two, Jersey never enforces AdminComputingUnitResource's
       // @RolesAllowed(ADMIN) and the cross-user listing is readable by any authenticated user.

@@ -23,13 +23,12 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import io.dropwizard.configuration.ConfigurationSourceProvider
 import io.dropwizard.core.{Application, Configuration}
 import io.dropwizard.core.setup.{Bootstrap, Environment}
-import io.dropwizard.jersey.DropwizardResourceConfig
 import io.dropwizard.jersey.setup.JerseyEnvironment
 import io.dropwizard.jetty.MutableServletContextHandler
 import io.dropwizard.jetty.setup.ServletEnvironment
 import org.apache.texera.common.config.StorageConfig
 import org.apache.texera.dao.SqlServer
-import org.mockito.Mockito.{mock, when}
+import org.mockito.Mockito.{mock, spy, verify, when}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -40,23 +39,28 @@ import scala.reflect.{ClassTag, classTag}
 import scala.util.{Try, Using}
 
 /**
-  * What the RunSpecs of the Dropwizard services share: a run() against mocked Dropwizard wiring,
-  * and checks of initialize() for a spec to pick from. It lives in this module because every
-  * service depends on it.
+  * What the RunSpecs of the Dropwizard services share: a run() without a server, and checks of
+  * initialize() for a spec to pick from. It lives in this module because every service depends on
+  * it.
   */
 trait ServiceRunBehaviors { this: AnyFlatSpec with Matchers =>
 
-  /** The mocked Dropwizard environment a run() registered on. */
+  /** The Dropwizard environment a run() registered on: mocks, and a spy on a real Jersey one. */
   protected case class Wiring(
       jersey: JerseyEnvironment,
       servlets: ServletEnvironment,
       context: MutableServletContextHandler
   )
 
-  /** One run() of `service` against mocks, so its wiring can be asserted without a server. */
+  /**
+    * One run() of `service` against mocks and a real Jersey environment, so its wiring can be
+    * asserted without a server. It fails for a run() that does not check the access annotations.
+    */
   protected def runMocked[C <: Configuration: ClassTag](service: Application[C]): Wiring = {
+    postgresDriverLoaded
     val wiring = Wiring(
-      mock(classOf[JerseyEnvironment]),
+      // Real, so that RoleAnnotationEnforcer in run() sees the endpoints the service registered.
+      spy(new Environment("service-run-spec").jersey),
       mock(classOf[ServletEnvironment]),
       mock(classOf[MutableServletContextHandler])
     )
@@ -64,9 +68,10 @@ trait ServiceRunBehaviors { this: AnyFlatSpec with Matchers =>
     when(env.jersey).thenReturn(wiring.jersey)
     when(env.servlets).thenReturn(wiring.servlets)
     when(env.getApplicationContext).thenReturn(wiring.context)
-    when(wiring.jersey.getResourceConfig).thenReturn(DropwizardResourceConfig.forTesting())
 
     service.run(mock(classTag[C].runtimeClass.asInstanceOf[Class[C]]), env)
+    // Read only by RoleAnnotationEnforcer.enforce.
+    verify(wiring.jersey).getResourceConfig
     wiring
   }
 
@@ -155,13 +160,17 @@ trait ServiceRunBehaviors { this: AnyFlatSpec with Matchers =>
     * Registering the driver is explicit because the tests that run in sbt's own JVM get a layered
     * classloader that DriverManager's own ServiceLoader scan does not always reach; a forked test
     * JVM and a deployed service have one flat classpath and never hit this. Both the probe below
-    * and HikariCP resolve the driver through DriverManager, so this has to happen before
-    * initialize() runs. A missing class throws out of here rather than reading as "no database".
+    * and HikariCP resolve the driver through DriverManager, so this has to happen before the
+    * service opens its pool, in initialize() or in run(). A missing class throws out of here rather
+    * than reading as "no database".
     */
   private lazy val postgresDriverLoaded: Class[_] = Class.forName("org.postgresql.Driver")
 
-  // Only the pool assertion needs the deployment's own database.
-  private def databaseReachable: Boolean =
+  /**
+    * Whether the deployment's own database answers. Of the checks of initialize(), only the pool
+    * assertion needs it.
+    */
+  protected def databaseReachable: Boolean =
     try {
       postgresDriverLoaded
       DriverManager

@@ -57,6 +57,7 @@ libraryDependencies ++= Seq(
 
 // For ServiceRunBehaviors, which the tests of the services reuse
 libraryDependencies ++= Seq(
-  "io.dropwizard" % "dropwizard-core" % "4.0.7" % Test,      // the Environment and Bootstrap of a service
+  // The Environment and Bootstrap of a service. Without Logback, which logs at DEBUG by default.
+  "io.dropwizard" % "dropwizard-core" % "4.0.7" % Test exclude("ch.qos.logback", "logback-classic"),
   "org.mockito" % "mockito-core" % "5.4.0" % Test            // for mocking the Environment
 )

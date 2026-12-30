@@ -24,6 +24,7 @@ import org.apache.texera.service.AccessControlServiceRunSpec.SpecPayload
 import org.apache.texera.service.activity.UserActivityEventListener
 import org.apache.texera.service.resource.{
   AccessControlResource,
+  ComputingUnitMountResource,
   HealthCheckResource,
   LiteLLMModelsResource,
   LiteLLMProxyResource
@@ -39,6 +40,11 @@ class AccessControlServiceRunSpec extends AnyFlatSpec with Matchers with Service
   "AccessControlService.run" should "register UserActivityEventListener on the Jersey environment" in {
     val Wiring(jersey, _, _) = runMocked(new AccessControlService)
 
+    verify(jersey).register(classOf[HealthCheckResource])
+    verify(jersey).register(classOf[AccessControlResource])
+    verify(jersey).register(classOf[LiteLLMProxyResource])
+    verify(jersey).register(classOf[LiteLLMModelsResource])
+    verify(jersey).register(classOf[ComputingUnitMountResource])
     verify(jersey).register(isA(classOf[UserActivityEventListener]))
     verify(jersey).register(classOf[UnauthorizedExceptionMapper])
     // Without this feature Jersey ignores @RolesAllowed on the LiteLLM proxies.
@@ -53,6 +59,7 @@ class AccessControlServiceRunSpec extends AnyFlatSpec with Matchers with Service
         classOf[AccessControlResource],
         classOf[LiteLLMProxyResource],
         classOf[LiteLLMModelsResource],
+        classOf[ComputingUnitMountResource],
         classOf[HealthCheckResource]
       )
     ) shouldBe empty

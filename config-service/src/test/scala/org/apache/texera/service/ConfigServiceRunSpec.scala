@@ -30,6 +30,7 @@ import org.eclipse.jetty.server.session.SessionHandler
 import org.eclipse.jetty.servlet.FilterHolder
 import org.glassfish.jersey.server.filter.RolesAllowedDynamicFeature
 import org.jooq.{ConnectionProvider, SQLDialect}
+import org.jooq.exception.DataAccessException
 import org.jooq.impl.{DSL, DefaultConfiguration}
 import org.mockito.ArgumentMatchers.{any, eq => eqTo, isA}
 import org.mockito.Mockito.verify
@@ -114,7 +115,7 @@ class ConfigServiceRunSpec
 
     // Rethrown rather than swallowed: a service that came up with no settings would look
     // healthy while serving none of them.
-    a[RuntimeException] should be thrownBy runMocked(new ConfigService)
+    a[DataAccessException] should be thrownBy runMocked(new ConfigService)
   }
 
   // Every endpoint this service registers declares @RolesAllowed/@PermitAll/@DenyAll.
