@@ -22,9 +22,8 @@ import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { By } from "@angular/platform-browser";
 import { NoopAnimationsModule } from "@angular/platform-browser/animations";
 import { ActivatedRoute, Router } from "@angular/router";
-import { concat, isObservable, Observable, of, Subject, throwError } from "rxjs";
+import { isObservable, Observable, of, Subject, throwError } from "rxjs";
 import { NzModalService } from "ng-zorro-antd/modal";
-import { NzTooltipDirective } from "ng-zorro-antd/tooltip";
 import { MarkdownService } from "ngx-markdown";
 import { DatasetDetailComponent } from "./dataset-detail.component";
 import { DatasetService } from "../../../../service/user/dataset/dataset.service";
@@ -35,13 +34,11 @@ import { UserService } from "../../../../../common/service/user/user.service";
 import { MOCK_USER, StubUserService } from "../../../../../common/service/user/stub-user.service";
 import { ActionType, EntityType, HubService } from "../../../../../hub/service/hub.service";
 import { AdminSettingsService } from "../../../../service/admin/settings/admin-settings.service";
-import { FileUploadItem } from "../../../../type/dashboard-file.interface";
 import { DatasetFileNode, getFullPathFromDatasetFileNode } from "../../../../../common/type/datasetVersionFileTree";
-import { DatasetStagedObject } from "../../../../../common/type/dataset-staged-object";
 import { commonTestImports, commonTestProviders } from "../../../../../common/testing/test-utils";
 import { Contributor, Dataset, DatasetVersion } from "../../../../../common/type/dataset";
 import { DashboardDataset } from "../../../../type/dashboard-dataset.interface";
-import { HttpErrorResponse, HttpStatusCode } from "@angular/common/http";
+import { HttpErrorResponse } from "@angular/common/http";
 import { format } from "date-fns";
 import { USER_DATASET } from "../../../../../app-routing.constant";
 
@@ -2018,15 +2015,6 @@ describe("DatasetDetailComponent rendered template", () => {
   const aVersion = (over: Partial<DatasetVersion> = {}): DatasetVersion =>
     ({ dvid: 11, did: 5, creatorUid: 9, name: "v1", ...over }) as DatasetVersion;
 
-  const makeFileItem = (name: string): FileUploadItem => ({
-    file: new File(["x"], name),
-    name,
-    description: "",
-    uploadProgress: 0,
-    isUploadingFlag: false,
-    restart: false,
-  });
-
   beforeEach(() => {
     datasetService = {
       getDataset: vi.fn(() =>
@@ -2134,16 +2122,6 @@ describe("DatasetDetailComponent rendered template", () => {
     tab!.click();
     fixture.detectChanges();
     return fixture.nativeElement as HTMLElement;
-  };
-
-  /** Expands the collapse panel whose header contains the given text. */
-  const openPanel = (header: string): void => {
-    const found = Array.from(
-      (fixture.nativeElement as HTMLElement).querySelectorAll<HTMLElement>(".ant-collapse-header")
-    ).find(h => (h.textContent ?? "").includes(header));
-    expect(found, `expected a collapse panel headed "${header}"`).toBeDefined();
-    found!.click();
-    fixture.detectChanges();
   };
 
   /** The toolbar button carrying the given nz-tooltip title. */
