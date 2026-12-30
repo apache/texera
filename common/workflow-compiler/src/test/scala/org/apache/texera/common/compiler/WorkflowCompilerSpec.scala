@@ -209,26 +209,30 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     op
   }
 
+  private def pojo(
+      operators: List[LogicalOp],
+      links: List[LogicalLink],
+      opsToViewResult: List[String] = List.empty
+  ): LogicalPlanPojo =
+    LogicalPlanPojo(operators, links, opsToViewResult, List.empty)
+
+  private def linked(upstream: LogicalOp, downstream: LogicalOp, toPort: Int = 0): LogicalLink =
+    LogicalLink(
+      upstream.operatorIdentifier,
+      PortIdentity(0),
+      downstream.operatorIdentifier,
+      PortIdentity(toPort)
+    )
+
+  private def chain(operators: LogicalOp*): List[LogicalLink] =
+    operators.sliding(2).map(pair => linked(pair.head, pair.last)).toList
+
   // -------------------- happy path --------------------
 
   "WorkflowCompiler" should "produce a populated physicalPlan and no errors for a well-formed plan" in {
     val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
     val proj = projectOp(List("Region", "Total Profit"))
-    val result = newCompiler().compile(
-      LogicalPlanPojo(
-        operators = List(csv, proj),
-        links = List(
-          LogicalLink(
-            csv.operatorIdentifier,
-            PortIdentity(0),
-            proj.operatorIdentifier,
-            PortIdentity(0)
-          )
-        ),
-        opsToViewResult = List.empty,
-        opsToReuseResult = List.empty
-      )
-    )
+    val result = newCompiler().compile(pojo(List(csv, proj), List(linked(csv, proj))))
 
     assert(result.physicalPlan.isDefined, "happy path should yield a physical plan")
     assert(result.operatorIdToError.isEmpty, s"unexpected errors: ${result.operatorIdToError}")
@@ -254,42 +258,9 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     val limit2 = limitOp(5)
 
     val result = newCompiler().compile(
-      LogicalPlanPojo(
-        operators = List(csv, proj, limit1, filter1, filter2, limit2),
-        links = List(
-          LogicalLink(
-            csv.operatorIdentifier,
-            PortIdentity(0),
-            proj.operatorIdentifier,
-            PortIdentity(0)
-          ),
-          LogicalLink(
-            proj.operatorIdentifier,
-            PortIdentity(0),
-            limit1.operatorIdentifier,
-            PortIdentity(0)
-          ),
-          LogicalLink(
-            limit1.operatorIdentifier,
-            PortIdentity(0),
-            filter1.operatorIdentifier,
-            PortIdentity(0)
-          ),
-          LogicalLink(
-            filter1.operatorIdentifier,
-            PortIdentity(0),
-            filter2.operatorIdentifier,
-            PortIdentity(0)
-          ),
-          LogicalLink(
-            filter2.operatorIdentifier,
-            PortIdentity(0),
-            limit2.operatorIdentifier,
-            PortIdentity(0)
-          )
-        ),
-        opsToViewResult = List.empty,
-        opsToReuseResult = List.empty
+      pojo(
+        List(csv, proj, limit1, filter1, filter2, limit2),
+        chain(csv, proj, limit1, filter1, filter2, limit2)
       )
     )
 
@@ -317,14 +288,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
   "WorkflowCompiler" should "accumulate, not throw, when a scan source has no fileName" in {
     val orphan = csvOpNoFile()
 
-    val result = newCompiler().compile(
-      LogicalPlanPojo(
-        operators = List(orphan),
-        links = List.empty,
-        opsToViewResult = List.empty,
-        opsToReuseResult = List.empty
-      )
-    )
+    val result = newCompiler().compile(pojo(List(orphan), List.empty))
 
     assert(result.physicalPlan.isEmpty, "any error must clear the physical plan")
     val err = result.operatorIdToError(orphan.operatorIdentifier)
@@ -337,14 +301,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
   it should "accumulate when a scan source's fileName points to a non-existent path" in {
     val broken = csvOp("/does/not/exist/missing.csv")
 
-    val result = newCompiler().compile(
-      LogicalPlanPojo(
-        operators = List(broken),
-        links = List.empty,
-        opsToViewResult = List.empty,
-        opsToReuseResult = List.empty
-      )
-    )
+    val result = newCompiler().compile(pojo(List(broken), List.empty))
 
     assert(result.physicalPlan.isEmpty)
     assert(result.operatorIdToError.contains(broken.operatorIdentifier))
@@ -367,14 +324,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     val scan = csvOp("a-name-only-the-resolver-understands")
     scan.hasHeader = true
 
-    val result = newCompiler(resolver).compile(
-      LogicalPlanPojo(
-        operators = List(scan),
-        links = List.empty,
-        opsToViewResult = List.empty,
-        opsToReuseResult = List.empty
-      )
-    )
+    val result = newCompiler(resolver).compile(pojo(List(scan), List.empty))
 
     assert(asked.toList == List("a-name-only-the-resolver-understands"))
     assert(result.operatorIdToError.isEmpty, s"unexpected errors: ${result.operatorIdToError}")
@@ -393,14 +343,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
       fileName => throw new org.apache.commons.vfs2.FileNotFoundException(fileName)
     val scan = csvOp(TestOperators.CountrySalesSmallCsvPath)
 
-    val result = newCompiler(refuseAll).compile(
-      LogicalPlanPojo(
-        operators = List(scan),
-        links = List.empty,
-        opsToViewResult = List.empty,
-        opsToReuseResult = List.empty
-      )
-    )
+    val result = newCompiler(refuseAll).compile(pojo(List(scan), List.empty))
 
     assert(result.physicalPlan.isEmpty)
     assert(result.operatorIdToError.contains(scan.operatorIdentifier))
@@ -418,19 +361,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     val badProjection = projectOp(List("DoesNotExist"))
 
     val result = newCompiler().compile(
-      LogicalPlanPojo(
-        operators = List(csv, badProjection),
-        links = List(
-          LogicalLink(
-            csv.operatorIdentifier,
-            PortIdentity(0),
-            badProjection.operatorIdentifier,
-            PortIdentity(0)
-          )
-        ),
-        opsToViewResult = List.empty,
-        opsToReuseResult = List.empty
-      )
+      pojo(List(csv, badProjection), List(linked(csv, badProjection)))
     )
 
     assert(result.physicalPlan.isEmpty)
@@ -447,14 +378,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
   }
 
   it should "not throw when given an empty plan" in {
-    val result = newCompiler().compile(
-      LogicalPlanPojo(
-        operators = List.empty,
-        links = List.empty,
-        opsToViewResult = List.empty,
-        opsToReuseResult = List.empty
-      )
-    )
+    val result = newCompiler().compile(pojo(List.empty, List.empty))
     assert(result.operatorIdToError.isEmpty)
     assert(result.operatorIdToOutputSchemas.isEmpty)
     assert(result.physicalPlan.isDefined, "an empty plan compiles to an empty physical plan")
@@ -469,14 +393,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     val orphan1 = csvOpNoFile()
     val orphan2 = csvOpNoFile()
 
-    val result = newCompiler().compile(
-      LogicalPlanPojo(
-        operators = List(orphan1, orphan2),
-        links = List.empty,
-        opsToViewResult = List.empty,
-        opsToReuseResult = List.empty
-      )
-    )
+    val result = newCompiler().compile(pojo(List(orphan1, orphan2), List.empty))
 
     assert(result.physicalPlan.isEmpty)
     // Both ops must appear in the error map — the frontend renders per-op
@@ -503,19 +420,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     val unconfiguredSort = sortOp() // no sort keys -> generatePythonCode throws
 
     val result = newCompiler().compile(
-      LogicalPlanPojo(
-        operators = List(csv, unconfiguredSort),
-        links = List(
-          LogicalLink(
-            csv.operatorIdentifier,
-            PortIdentity(0),
-            unconfiguredSort.operatorIdentifier,
-            PortIdentity(0)
-          )
-        ),
-        opsToViewResult = List.empty,
-        opsToReuseResult = List.empty
-      )
+      pojo(List(csv, unconfiguredSort), List(linked(csv, unconfiguredSort)))
     )
 
     assert(result.physicalPlan.isEmpty, "any error must clear the physical plan")
@@ -551,25 +456,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     val blankKey = sortOp("" -> SortPreference.ASC)
 
     val result = newCompiler().compile(
-      LogicalPlanPojo(
-        operators = List(csv, noKeys, blankKey),
-        links = List(
-          LogicalLink(
-            csv.operatorIdentifier,
-            PortIdentity(0),
-            noKeys.operatorIdentifier,
-            PortIdentity(0)
-          ),
-          LogicalLink(
-            csv.operatorIdentifier,
-            PortIdentity(0),
-            blankKey.operatorIdentifier,
-            PortIdentity(0)
-          )
-        ),
-        opsToViewResult = List.empty,
-        opsToReuseResult = List.empty
-      )
+      pojo(List(csv, noKeys, blankKey), List(linked(csv, noKeys), linked(csv, blankKey)))
     )
 
     assert(
@@ -604,14 +491,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
   it should "trim the marker's message and report it as a plain RuntimeException" in {
     val padded = new PaddedFailurePyOp
 
-    val result = newCompiler().compile(
-      LogicalPlanPojo(
-        operators = List(padded),
-        links = List.empty,
-        opsToViewResult = List.empty,
-        opsToReuseResult = List.empty
-      )
-    )
+    val result = newCompiler().compile(pojo(List(padded), List.empty))
 
     // `message` is the RuntimeException's toString, so the extracted payload is
     // the tail of it: exactly the raised message with its padding removed, and
@@ -640,19 +520,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     val configuredSort = sortOp("Region" -> SortPreference.ASC)
 
     val result = newCompiler().compile(
-      LogicalPlanPojo(
-        operators = List(csv, configuredSort),
-        links = List(
-          LogicalLink(
-            csv.operatorIdentifier,
-            PortIdentity(0),
-            configuredSort.operatorIdentifier,
-            PortIdentity(0)
-          )
-        ),
-        opsToViewResult = List.empty,
-        opsToReuseResult = List.empty
-      )
+      pojo(List(csv, configuredSort), List(linked(csv, configuredSort)))
     )
 
     assert(result.operatorIdToError.isEmpty, s"unexpected errors: ${result.operatorIdToError}")
@@ -678,21 +546,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
         "        yield tuple_\n"
     )
 
-    val result = newCompiler().compile(
-      LogicalPlanPojo(
-        operators = List(csv, udf),
-        links = List(
-          LogicalLink(
-            csv.operatorIdentifier,
-            PortIdentity(0),
-            udf.operatorIdentifier,
-            PortIdentity(0)
-          )
-        ),
-        opsToViewResult = List.empty,
-        opsToReuseResult = List.empty
-      )
-    )
+    val result = newCompiler().compile(pojo(List(csv, udf), List(linked(csv, udf))))
 
     assert(result.operatorIdToError.isEmpty, s"unexpected errors: ${result.operatorIdToError}")
     assert(result.physicalPlan.isDefined, "a valid UDF must keep the physical plan")
@@ -706,14 +560,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
   it should "ignore the marker when it is not at the start of a Python operator's code" in {
     val op = new MarkerInCommentPyOp
 
-    val result = newCompiler().compile(
-      LogicalPlanPojo(
-        operators = List(op),
-        links = List.empty,
-        opsToViewResult = List.empty,
-        opsToReuseResult = List.empty
-      )
-    )
+    val result = newCompiler().compile(pojo(List(op), List.empty))
 
     assert(result.operatorIdToError.isEmpty, s"unexpected errors: ${result.operatorIdToError}")
     assert(result.physicalPlan.isDefined)
@@ -722,14 +569,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
   it should "report the exception type when a code-generation failure has no message" in {
     val op = new NullMessageFailurePyOp
 
-    val result = newCompiler().compile(
-      LogicalPlanPojo(
-        operators = List(op),
-        links = List.empty,
-        opsToViewResult = List.empty,
-        opsToReuseResult = List.empty
-      )
-    )
+    val result = newCompiler().compile(pojo(List(op), List.empty))
 
     val message = result.operatorIdToError(op.operatorIdentifier).message
     assert(
@@ -741,14 +581,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
   it should "report every line of a multi-line code-generation failure message" in {
     val op = new MultiLineFailurePyOp
 
-    val result = newCompiler().compile(
-      LogicalPlanPojo(
-        operators = List(op),
-        links = List.empty,
-        opsToViewResult = List.empty,
-        opsToReuseResult = List.empty
-      )
-    )
+    val result = newCompiler().compile(pojo(List(op), List.empty))
 
     val message = result.operatorIdToError(op.operatorIdentifier).message
     assert(
@@ -763,21 +596,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
     val udf = pythonUdfOp("#EXCEPTION DURING CODE GENERATION: user wrote this")
 
-    val result = newCompiler().compile(
-      LogicalPlanPojo(
-        operators = List(csv, udf),
-        links = List(
-          LogicalLink(
-            csv.operatorIdentifier,
-            PortIdentity(0),
-            udf.operatorIdentifier,
-            PortIdentity(0)
-          )
-        ),
-        opsToViewResult = List.empty,
-        opsToReuseResult = List.empty
-      )
-    )
+    val result = newCompiler().compile(pojo(List(csv, udf), List(linked(csv, udf))))
 
     // The marker at the very start of the code is indistinguishable from a failed generation.
     val message = result.operatorIdToError(udf.operatorIdentifier).message
@@ -795,21 +614,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
         "function(t) t\n"
     )
 
-    val result = newCompiler().compile(
-      LogicalPlanPojo(
-        operators = List(csv, udf),
-        links = List(
-          LogicalLink(
-            csv.operatorIdentifier,
-            PortIdentity(0),
-            udf.operatorIdentifier,
-            PortIdentity(0)
-          )
-        ),
-        opsToViewResult = List.empty,
-        opsToReuseResult = List.empty
-      )
-    )
+    val result = newCompiler().compile(pojo(List(csv, udf), List(linked(csv, udf))))
 
     assert(result.operatorIdToError.isEmpty, s"unexpected errors: ${result.operatorIdToError}")
     assert(result.physicalPlan.isDefined, "a valid R UDF must keep the physical plan")
@@ -822,14 +627,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
   it should "report a CRLF multi-line code-generation failure message in full" in {
     val op = new CrlfFailurePyOp
 
-    val result = newCompiler().compile(
-      LogicalPlanPojo(
-        operators = List(op),
-        links = List.empty,
-        opsToViewResult = List.empty,
-        opsToReuseResult = List.empty
-      )
-    )
+    val result = newCompiler().compile(pojo(List(op), List.empty))
 
     val message = result.operatorIdToError(op.operatorIdentifier).message
     assert(
@@ -845,21 +643,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
     val filter = filterOp(new FilterPredicate("Region", ComparisonType.EQUAL_TO, "Asia"))
 
-    val result = newCompiler().compile(
-      LogicalPlanPojo(
-        operators = List(csv, filter),
-        links = List(
-          LogicalLink(
-            csv.operatorIdentifier,
-            PortIdentity(0),
-            filter.operatorIdentifier,
-            PortIdentity(0)
-          )
-        ),
-        opsToViewResult = List.empty,
-        opsToReuseResult = List.empty
-      )
-    )
+    val result = newCompiler().compile(pojo(List(csv, filter), List(linked(csv, filter))))
 
     assert(result.operatorIdToError.isEmpty, s"unexpected errors: ${result.operatorIdToError}")
     val physicalOps = result.physicalPlan.get.operators
@@ -871,31 +655,12 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
 
   // -------------------- physical-plan shape --------------------
 
-  private def pojo(
-      operators: List[org.apache.texera.amber.operator.LogicalOp],
-      links: List[LogicalLink],
-      opsToViewResult: List[String] = List.empty
-  ): LogicalPlanPojo =
-    LogicalPlanPojo(operators, links, opsToViewResult, List.empty)
-
   // Re-anchor the subject after the sub-section.
   "WorkflowCompiler" should "produce a physical plan that contains at least one physical op per logical op" in {
     val csv = TestOperators.smallCsvScanOpDesc()
     val keyword = TestOperators.keywordSearchOpDesc("Region", "Asia")
 
-    val result = newCompiler().compile(
-      pojo(
-        List(csv, keyword),
-        List(
-          LogicalLink(
-            csv.operatorIdentifier,
-            PortIdentity(),
-            keyword.operatorIdentifier,
-            PortIdentity()
-          )
-        )
-      )
-    )
+    val result = newCompiler().compile(pojo(List(csv, keyword), List(linked(csv, keyword))))
 
     assert(result.logicalPlan.operators.size == 2)
     val physicalPlan = result.physicalPlan.get
@@ -907,19 +672,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     val csv = TestOperators.smallCsvScanOpDesc()
     val keyword = TestOperators.keywordSearchOpDesc("Region", "Asia")
 
-    val result = newCompiler().compile(
-      pojo(
-        List(csv, keyword),
-        List(
-          LogicalLink(
-            csv.operatorIdentifier,
-            PortIdentity(),
-            keyword.operatorIdentifier,
-            PortIdentity()
-          )
-        )
-      )
-    )
+    val result = newCompiler().compile(pojo(List(csv, keyword), List(linked(csv, keyword))))
 
     val physicalPlan = result.physicalPlan.get
     val csvPhysIds =
@@ -948,14 +701,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     val result = newCompiler().compile(
       pojo(
         List(csv, keyword),
-        List(
-          LogicalLink(
-            csv.operatorIdentifier,
-            PortIdentity(),
-            keyword.operatorIdentifier,
-            PortIdentity()
-          )
-        )
+        List(linked(csv, keyword))
       )
     )
 
@@ -977,14 +723,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     val result = newCompiler().compile(
       pojo(
         List(csv, keyword),
-        List(
-          LogicalLink(
-            csv.operatorIdentifier,
-            PortIdentity(),
-            keyword.operatorIdentifier,
-            PortIdentity()
-          )
-        ),
+        List(linked(csv, keyword)),
         opsToViewResult = List(csv.operatorIdentifier.id)
       )
     )
@@ -1149,17 +888,6 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
   /** An operator as the frontend sends it: its properties, then its type, "$..." whatever the type. */
   private def parsed(json: String): LogicalOp = objectMapper.readValue(json, classOf[LogicalOp])
 
-  private def linked(upstream: LogicalOp, downstream: LogicalOp, toPort: Int = 0): LogicalLink =
-    LogicalLink(
-      upstream.operatorIdentifier,
-      PortIdentity(0),
-      downstream.operatorIdentifier,
-      PortIdentity(toPort)
-    )
-
-  private def chain(operators: LogicalOp*): List[LogicalLink] =
-    operators.sliding(2).map(pair => linked(pair.head, pair.last)).toList
-
   private def textInputOp(text: String): TextInputSourceOpDesc = {
     val op = new TextInputSourceOpDesc()
     op.textInput = text
@@ -1241,14 +969,9 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
 
   it should "find a '$i' literal on a descriptor built in Scala inside a loop block" in {
     // No parse step ran: the compiler finds the whole-string '$i' in the operator's own JSON.
-    val src = textInputOp("0\n1")
-    val start = loopStartOp()
     val filter = filterOp(new FilterPredicate("line", ComparisonType.EQUAL_TO, "$i"))
-    val end = loopEndOp()
 
-    val result = newCompiler().compile(
-      pojo(List(src, start, filter, end), chain(src, start, filter, end))
-    )
+    val result = newCompiler().compile(insideLoopBlock(filter))
 
     assert(result.operatorIdToError.isEmpty, s"unexpected errors: ${result.operatorIdToError}")
     val (className, descString) = executorInit(result, filter)
@@ -1491,16 +1214,11 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     // Sort generates its Python from its properties before the loop runs, but pyb renders the
     // "$col" key as an expression evaluated inside the operator, which now reads `col` instead.
     // Outside every block "$USD" is the column name it is on main.
-    val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
-    val start = loopStartOp()
     val sortJson =
       """{"attributes":[{"attribute":"$%s","sortPreference":"ASC"}],"operatorType":"Sort"}"""
     val sort = parsed(sortJson.format("col"))
-    val end = loopEndOp()
 
-    val result = newCompiler().compile(
-      pojo(List(csv, start, sort, end), chain(csv, start, sort, end))
-    )
+    val result = newCompiler().compile(csvLoop(sort))
 
     assert(result.operatorIdToError.isEmpty, s"unexpected errors: ${result.operatorIdToError}")
     assert(sort.stateReferences == Map("/attributes/0/attribute" -> "col"))
@@ -1509,6 +1227,7 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     assert(!code.contains(decoderExpression("$col")))
     assert(!code.contains("$col"))
 
+    val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
     val outside = parsed(sortJson.format("USD"))
     val outsideResult = newCompiler().compile(
       pojo(List(csv, outside), List(linked(csv, outside)))
@@ -1733,14 +1452,11 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
 
   it should "report a text reference that an operator whose code is generated pastes in as it is" in {
     // Python Lambda Function writes its expressions into its code verbatim, not through pyb.
-    val src = textInputOp("1\n2")
-    val start = loopStartOp()
     val lambda = new PythonLambdaFunctionOpDesc
     lambda.lambdaAttributeUnits =
       List(new LambdaAttributeUnit("line", "$i", null, AttributeType.STRING))
-    val end = loopEndOp()
     assertOnlyError(
-      pojo(List(src, start, lambda, end), chain(src, start, lambda, end)),
+      oneInputLoop(lambda),
       lambda,
       s"Python Lambda Function cannot refer to loop variables in " +
         s"/lambdaAttributeUnits/0/expression yet: $embeddedTextReason"
@@ -1768,13 +1484,10 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
   }
 
   it should "report a text reference that generated code both reads and pastes in as it is" in {
-    val src = textInputOp("1\n2")
-    val start = loopStartOp()
     val both = new DecodedAndPastedPyOp
     both.label = "$i"
     both.raw = "$i"
-    val end = loopEndOp()
-    val plan = pojo(List(src, start, both, end), chain(src, start, both, end))
+    val plan = oneInputLoop(both)
     assertOnlyError(
       plan,
       both,
