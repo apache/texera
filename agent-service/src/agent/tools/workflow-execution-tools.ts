@@ -304,7 +304,8 @@ function executeLogicalPlan(
       ...(config.warehouseId !== undefined ? { warehouseId: config.warehouseId } : {}),
     },
     {
-      timeoutMs: config.executionTimeoutMs ?? DEFAULT_AGENT_SETTINGS.executionTimeoutMs,
+      // Zero counts as unset, as it does when an agent is created (server.ts).
+      timeoutMs: config.executionTimeoutMs || DEFAULT_AGENT_SETTINGS.executionTimeoutMs,
       abortSignal: options.abortSignal,
       ...limits,
     }

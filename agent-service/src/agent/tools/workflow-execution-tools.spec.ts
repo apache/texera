@@ -756,6 +756,15 @@ describe("executeOperatorAndFormat - request construction", () => {
     expect(executeCall().request.computingUnitId).toBe(0);
   });
 
+  test("counts a configured time limit of 0 as none", async () => {
+    const state = makeState(makeOperator("dst"));
+    setExecutionResolving(completedWithoutOperators);
+
+    await executeOperatorAndFormat(state, makeConfig({ executionTimeoutMs: 0 }), "dst");
+
+    expect(executeCall().options.timeoutMs).toBe(240000);
+  });
+
   test("addresses the unit's own endpoint when the deployment gives one per unit", async () => {
     const state = makeState(makeOperator("dst"));
     setExecutionResolving(completedWithoutOperators);

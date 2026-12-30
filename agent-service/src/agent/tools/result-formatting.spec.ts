@@ -19,13 +19,19 @@
 
 import { describe, expect, test } from "bun:test";
 import { formatOperatorOutput } from "./tools-utility";
-import { ConsoleMessageType, OperatorState, type IndexedTuple, type WebOutputMode } from "../../types/execution";
+import {
+  ConsoleMessageType,
+  OperatorState,
+  type ConsoleMessageSummary,
+  type IndexedTuple,
+  type WebOutputMode,
+} from "../../types/execution";
 import { completedResult, recordToTuple, sampleRows } from "../execution-result.test-utils";
 
 interface OpInfoOverrides {
   readonly outputTuples?: number;
   readonly totalTuplesCount?: number;
-  readonly warnings?: ReadonlyArray<string>;
+  readonly warnings?: ReadonlyArray<Omit<ConsoleMessageSummary, "msgType">>;
   readonly result?: ReadonlyArray<Record<string, unknown>>;
   readonly sampleTuples?: ReadonlyArray<IndexedTuple>;
   readonly resultMode?: WebOutputMode;
@@ -40,11 +46,7 @@ function formatResult(overrides: OpInfoOverrides = {}): string {
           overrides.resultMode
         )
       : { state: OperatorState.COMPLETED, errorMessages: [] };
-  const consoleMessages = overrides.warnings?.map(warning => ({
-    msgType: ConsoleMessageType.PRINT,
-    title: warning,
-    message: "",
-  }));
+  const consoleMessages = overrides.warnings?.map(warning => ({ msgType: ConsoleMessageType.PRINT, ...warning }));
 
   return formatOperatorOutput("op1", {
     ...base,
@@ -85,16 +87,21 @@ describe("formatOperatorOutput - table shape and metadata", () => {
     expect(out).toContain("Output table shape: (1, 2)");
   });
 
-  test("appends warnings after metadata lines", () => {
+  test("appends warnings after metadata lines, whole where the title was cut", () => {
+    const skipped = `WARNING: skipped 3 of 1000 rows: ${"a long reason ".repeat(10)}`;
     const out = formatResult({
       outputTuples: 1,
       result: [{ a: 1 }],
-      warnings: ["WARNING: truncated to 1 row", "WARNING: something else"],
+      warnings: [
+        { title: `${skipped.slice(0, 97)}...`, message: skipped },
+        // As a UDF prints one.
+        { title: "WARNING: something else", message: "" },
+      ],
     });
     const lines = out.split("\n");
     expect(lines[0]).toBe("Executed operator op1");
     expect(lines[1]).toBe("Output table shape: (1, 1)");
-    expect(lines[2]).toBe("WARNING: truncated to 1 row");
+    expect(lines[2]).toBe(skipped);
     expect(lines[3]).toBe("WARNING: something else");
   });
 });

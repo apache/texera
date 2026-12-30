@@ -80,7 +80,10 @@ export enum ConsoleMessageType {
 // workerId/timestamp/source; this summary keeps only the fields consumed by agent-service.
 export interface ConsoleMessageSummary {
   readonly msgType: ConsoleMessageType;
+  // The computing unit cuts a long title, which then ends in "...".
   readonly title: string;
+  // The whole text of an operator's error or of a warning from the engine. Empty for a line that a
+  // UDF printed, which is in the title only.
   readonly message: string;
 }
 

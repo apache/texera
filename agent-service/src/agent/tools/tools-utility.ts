@@ -103,7 +103,7 @@ export function formatSampleTuplesAsTsv(sampleTuples: ReadonlyArray<IndexedTuple
 // Warnings are the console messages the engine tags with a "WARNING: " title
 // prefix; derive them rather than carrying a separate field on the summary.
 export function getOperatorWarnings(opInfo: OperatorExecutionSummary): string[] {
-  return (opInfo.consoleMessages ?? []).filter(m => m.title.startsWith("WARNING: ")).map(m => m.title);
+  return (opInfo.consoleMessages ?? []).filter(m => m.title.startsWith("WARNING: ")).map(m => m.message || m.title);
 }
 
 // The agent-facing rendering of an operator's materialized result, shared by the
