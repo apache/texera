@@ -17,7 +17,7 @@
  * under the License.
  */
 import { testMacro, expansionFixture, setMacroGraph } from "../../../../common/testing/macro-graph";
-import { testBinding } from "../../../../common/testing/workflow-graph";
+import { testBinding, testField } from "../../../../common/testing/workflow-graph";
 
 import { MacroExpansionService } from "../../macro/macro-expansion.service";
 import { macroWorkspaceTestProviders } from "../../macro/macro-workspace.spec-harness";
@@ -237,6 +237,71 @@ describe("WorkflowActionService", () => {
     syncSharedDoc();
     undoRedo.undoAction();
     expect(service.getFormBinding()).toEqual(original);
+  });
+
+  it("remaps forwarded permissions on the first list override, undo and reset to child defaults", () => {
+    syncSharedDoc();
+    const source = {
+      ...mockScanPredicate,
+      operatorType: "KeywordSource",
+      operatorProperties: { attributes: ["price", "cost"] },
+    };
+    const child = testMacro("child", [source], { formBinding: testBinding(source.operatorID, "attributes", "keys") });
+    service.setMacroDependencies([child]);
+    service.addOperator(macroInstance(child, "call"), mockPoint);
+    function forwardOnlyFirst() {
+      service.setFormBinding({
+        fields: [{ ...testField("call", "keys"), permissions: { editable: ["/0"], add: [], remove: [] } }],
+      });
+    }
+    const editable = () => service.getFormBinding().fields[0].permissions!.editable;
+    forwardOnlyFirst();
+    undoRedo.clearUndoStack();
+    service.setOperatorProperty("call", { keys: ["cost"] });
+    expect(editable()).toEqual([]);
+    undoRedo.undoAction();
+    expect(editable()).toEqual(["/0"]);
+    expect(texeraGraph.getOperator("call").operatorProperties).toEqual({});
+    undoRedo.redoAction();
+    expect(editable()).toEqual([]);
+    forwardOnlyFirst();
+    service.setOperatorProperty("call", {});
+    expect(editable()).toEqual(["/1"]);
+  });
+
+  it("keeps the forwarded grant on the edited survivor when reset restores a locked row", () => {
+    const source = {
+      ...mockScanPredicate,
+      operatorType: "KeywordSource",
+      operatorProperties: { attributes: ["price", "cost"] },
+    };
+    const child = testMacro("child", [source], {
+      formBinding: {
+        fields: [
+          {
+            ...testField(source.operatorID, "attributes", "keys"),
+            permissions: { editable: ["/1"], add: [], remove: [""] },
+          },
+        ],
+      },
+    });
+    service.setMacroDependencies([child]);
+    service.addOperator(macroInstance(child, "call"), mockPoint);
+    service.setOperatorProperty("call", { keys: ["tax"] });
+    service.setFormBinding({
+      fields: [{ ...testField("call", "keys"), permissions: { editable: ["/0"], add: [], remove: [] } }],
+    });
+    const grants = () => service.getFormBinding().fields[0].permissions!.editable;
+    service.setOperatorProperty("call", {});
+    expect(grants()).toEqual(["/1"]);
+    service.setOperatorProperty("call", { keys: ["tax"] });
+    expect(grants()).toEqual(["/0"]);
+    service.setOperatorProperty("call", { keys: ["price", "fee"] });
+    expect(grants()).toEqual(["/1"]);
+    service.setOperatorProperty("call", { keys: ["tax"] });
+    expect(grants()).toEqual(["/0"]);
+    service.setOperatorProperty("call", { keys: ["price"] });
+    expect(grants()).toEqual([]);
   });
 
   // The operator canvas and the Form View hand one open workflow between them; the arriving view

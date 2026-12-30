@@ -19,6 +19,7 @@
 
 import { NullTypeComponent } from "./null.type";
 import { ArrayTypeComponent } from "./array.type";
+import { ParameterAccessComponent, parameterUnitExtension } from "./parameter-access.component";
 import { ObjectTypeComponent } from "./object.type";
 import { MultiSchemaTypeComponent } from "./multischema.type";
 import { FormlyFieldConfig } from "@ngx-formly/core";
@@ -88,6 +89,7 @@ export const TEXERA_FORMLY_CONFIG = {
     { name: "enum", extends: "select", component: SearchableSelectTypeComponent },
     { name: "null", component: NullTypeComponent, wrappers: ["form-field"] },
     { name: "array", component: ArrayTypeComponent },
+    { name: "parameter-list", component: ArrayTypeComponent },
     { name: "object", component: ObjectTypeComponent },
     { name: "multischema", component: MultiSchemaTypeComponent },
     { name: "codearea", component: CodeareaCustomTemplateComponent },
@@ -119,7 +121,9 @@ export const TEXERA_FORMLY_CONFIG = {
       },
     },
   ],
+  extensions: [{ name: "parameter-unit", extension: parameterUnitExtension }],
   wrappers: [
+    { name: "parameter-unit", component: ParameterAccessComponent },
     { name: "preset-wrapper", component: PresetWrapperComponent },
     { name: "collab-wrapper", component: CollabWrapperComponent },
     { name: "expose-property-wrapper", component: ExposePropertyWrapperComponent },

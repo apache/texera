@@ -16,7 +16,9 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { testPort, setMacroGraph } from "../../../common/testing/macro-graph";
+import { testMacro, testPort, setMacroGraph } from "../../../common/testing/macro-graph";
+import { testBinding } from "../../../common/testing/workflow-graph";
+import { macroInstance } from "../../../common/util/workflow-macro";
 
 import { inject, TestBed } from "@angular/core/testing";
 import { Validation, ValidationError, ValidationWorkflowService } from "./validation-workflow.service";
@@ -46,6 +48,40 @@ import { commonTestProviders } from "../../../common/testing/test-utils";
 describe("ValidationWorkflowService", () => {
   let validationWorkflowService: ValidationWorkflowService;
   let workflowActionservice: WorkflowActionService;
+  it("validates each call against the child's defaults without saving those defaults as overrides", () => {
+    const child = testMacro("limit", [mockScalaExecutorPredicate], {
+      formBinding: testBinding(mockScalaExecutorPredicate.operatorID, "limit", "maximum"),
+    });
+    workflowActionservice.setMacroDependencies([child]);
+    workflowActionservice.addOperator(macroInstance(child, "inherited"), mockPoint);
+    workflowActionservice.addOperator(macroInstance(child, "override"), mockPoint);
+    workflowActionservice.setOperatorProperty("override", { maximum: "bad" });
+
+    const valid = validationWorkflowService.getValidTexeraGraph();
+    expect(valid.hasOperator("inherited")).toBe(true);
+    expect(valid.getOperator("inherited").operatorProperties).toEqual({});
+    expect(valid.hasOperator("override")).toBe(false);
+    expect(validationWorkflowService.validateOperator("override")).toMatchObject({
+      isValid: false,
+      messages: { type: "must be integer" },
+    });
+    workflowActionservice.setOperatorProperty("override", { maximum: 0 });
+    expect(validationWorkflowService.validateOperator("override")).toEqual({ isValid: true });
+    expect(workflowActionservice.getTexeraGraph().getOperator("inherited").operatorProperties).toEqual({});
+  });
+
+  it("still requires an exposed field when neither the child nor the caller supplies a value", () => {
+    const child = testMacro("incomplete", [{ ...mockScalaExecutorPredicate, operatorProperties: {} }], {
+      formBinding: testBinding(mockScalaExecutorPredicate.operatorID, "limit", "maximum"),
+    });
+    workflowActionservice.setMacroDependencies([child]);
+    workflowActionservice.addOperator(macroInstance(child, "call"), mockPoint);
+    expect(validationWorkflowService.validateOperator("call")).toMatchObject({
+      isValid: false,
+      messages: { required: "must have required property 'maximum'" },
+    });
+  });
+
   it("accepts declared macro inputs as external connections without accepting undeclared ports", () => {
     workflowActionservice.addOperator(mockSentimentPredicate, mockPoint);
     const inputs = [testPort("external", mockSentimentPredicate.operatorID, "input-0")];

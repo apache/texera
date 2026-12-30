@@ -201,7 +201,7 @@ describe("VersionsListComponent", () => {
       const retrieve = vi.spyOn(workflowVersionService, "retrieveWorkflowByVersion").mockReturnValue(of(mockWorkflow));
       vi.spyOn(workflowVersionService, "displayParticularVersion").mockImplementation(() => {});
       component.getVersion(7, 2, 0);
-      expect(retrieve).toHaveBeenCalledWith(0, 8);
+      expect(retrieve).toHaveBeenCalledWith(0, 7);
     });
 
     it("should select the row, fetch the version and display it", () => {

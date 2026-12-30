@@ -17,6 +17,7 @@
  * under the License.
  */
 import { Text } from "yjs";
+import { HttpErrorResponse } from "@angular/common/http";
 import type { MockInstance } from "vitest";
 import { updateYTypeFromObject } from "../../types/shared-editing.interface";
 import { testPort, testMacro, setMacroGraph, expansionFixture } from "../../../common/testing/macro-graph";
@@ -280,6 +281,19 @@ describe("MacroNavigationService", () => {
     expect(root).toEqual(originalRoot); // Every edit must preserve the submitted graph and all its pins.
   });
 
+  it("ignores omitted help text in a shared child but detects a real change", async () => {
+    forwardedSettings();
+    await openPath("selected", "child");
+    const binding = actions.getFormBinding();
+    const field = binding.fields[0];
+    actions.setFormBinding({ ...binding, fields: [{ ...field, helpText: undefined }] });
+    expect(service.hasUnsavedChanges).toBe(false);
+    await service.save();
+    expectNoSave();
+    actions.setFormBinding({ ...binding, fields: [{ ...field, helpText: "Select a table" }] });
+    expect(service.hasUnsavedChanges).toBe(true);
+  });
+
   it.each(["property", "interface"] as const)("saves a nested %s edit along only the selected path", async edit => {
     const rootDoc = actions.suspendWorkflow().shared;
     await openPath("selected", "child");
@@ -504,6 +518,7 @@ describe("MacroNavigationService", () => {
     expect(service.breadcrumb(1)).toBe("Outer alias · Revision 1");
     expect(service.current!.instanceName).toBe("Macro3");
     expect(service.hint).toContain("Revision 1");
+    expect(service.hint).toContain("Other workflows keep their pinned revisions.");
     expectEditablePin(leaf);
     await service.save();
     expectNoSave();
@@ -641,7 +656,9 @@ describe("MacroNavigationService", () => {
       const context = service.compilationContext(run);
       expect(context.local.content.operators).toEqual([]);
       expect(context.inputLinks(mockScanPredicate.operatorID)).toEqual([]);
-      expect(TestBed.inject(MacroExpansionService).get(context.content)).toBe(active.local);
+      const cache = TestBed.inject(MacroExpansionService);
+      expect(cache.get(active.content, active.doc)).toBe(active.local);
+      expect(cache.get(context.content, context.doc)).toBeUndefined();
       expect(status.getCurrentStatistics()).toEqual({});
       expect(service.resultAliases()[mockScanPredicate.operatorID]).toBeNull();
       expect(actions.checkWorkflowModificationEnabled()).toBe(true);
@@ -649,6 +666,49 @@ describe("MacroNavigationService", () => {
       expect(actions.getWorkflowContent().operators[0].operatorProperties.tableName).toBe("edited while disabled");
     }
   );
+
+  it.each([false, true])("inspects the resolved revision of only a followed occurrence (reopen=%s)", async reopened => {
+    const savedRoot = siblingRoot(leaf);
+    savedRoot.operators[0] = { ...savedRoot.operators[0], followLatest: true };
+    install(savedRoot);
+    const next = {
+      ...parent,
+      version: parent.version + 1,
+      content: testWorkflow([mockScanPredicate], [], {
+        macroInterface: { id: parent.id, implicitPorts: true },
+      }),
+    };
+    const frozen = testWorkflow(
+      [{ ...macroInstance(next, "selected"), followLatest: true }, savedRoot.operators[1]],
+      [],
+      {
+        macroDependencies: [next, parent, leaf],
+      }
+    );
+    const runtime = cacheExpansion(frozen, [
+      [["selected", mockScanPredicate.operatorID], mockScanPredicate],
+      ...scanLeaves().filter(([path]) => path[0] === "other"),
+    ]);
+    const samples = {
+      selected: completedScan,
+      other: completedScan,
+      [macroRuntimeID(["selected"], mockScanPredicate.operatorID)]: completedScan,
+    };
+    if (reopened) {
+      vi.mocked(TestBed.inject(WorkflowExecutionsService).retrieveMacroContent).mockReturnValue(of(frozen));
+      status.setExternalStatus(samples, 1234);
+      await vi.waitFor(() => expect(status.getRuntimeContent()).toEqual(frozen));
+    } else status.setExternalStatus(samples, frozen);
+    expect(status.getCurrentStatistics().selected).toBeDefined();
+    expect(actions.getMacroExpansion()?.paths).toEqual(runtime.paths);
+    await openPath("selected");
+    expect(service.compilationDraft()?.content).toEqual(frozen);
+    service.compilationContext(runtime);
+    expect(status.getCurrentStatistics()[mockScanPredicate.operatorID]?.aggregatedOutputRowCount).toBe(4);
+    expect(bodyTypes(actions.getWorkflowContent())).toEqual([mockScanPredicate.operatorType]);
+    expect(actions.checkWorkflowModificationEnabled()).toBe(false);
+    expect(service.rootWorkflow.content.operators[1].operatorType).toBe(macroType(parent));
+  });
 
   it("does not roll old worker counts onto a root usage after its input changes", () => {
     forwardedSettings(true);
@@ -660,6 +720,7 @@ describe("MacroNavigationService", () => {
     cacheExpansion(actions.getWorkflowContent(), scanLeaves("another table"));
     publishStatistics(run);
     expect(status.getCurrentStatistics()["selected"]).toBeUndefined();
+    expect(actions.getMacroExpansion()).toBeUndefined();
   });
 
   it("hides macro results during an incomplete root graph edit", () => {
@@ -732,6 +793,44 @@ describe("MacroNavigationService", () => {
       expect(status.runtimeExecutionId).toBe(19);
     }
   );
+
+  it("keeps the value and counts for this occurrence when a standalone expansion finishes later", async () => {
+    const id = mockScanPredicate.operatorID;
+    const run = cacheExpansion(root.content, scanLeaves("used"));
+    publishStatistics(run);
+    await openPath("selected", "child");
+    service.compilationContext(run);
+    cacheExpansion(actions.getWorkflowContent(), [[[id], leaf.content.operators[0]]]);
+    expect(status.getCurrentStatistics()[id]?.aggregatedOutputRowCount).toBe(4);
+    expect(actions.runtimeProperties?.(id)?.["tableName"]).toBe("used");
+    expect(actions.getTexeraGraph().getOperator(id).operatorProperties["tableName"]).not.toBe("used");
+    editScan("new");
+    expect(actions.runtimeProperties?.(id)).toBeUndefined();
+  });
+
+  it("does not offer retries for a native run that predates the first macro", async () => {
+    const api = vi.mocked(TestBed.inject(WorkflowExecutionsService).retrieveMacroContent);
+    api.mockReturnValueOnce(throwError(() => new HttpErrorResponse({ status: 404 })));
+    status.setExternalStatus({ native: completedScan }, 41);
+    await Promise.resolve();
+    status.refresh();
+    expect(api).toHaveBeenCalledTimes(1);
+    expect(service.restoreFailed).toBe(false);
+    expect(status.getRuntimeContent()).toBeUndefined();
+  });
+
+  it("allows retry after a transient failure without retrying on every statistics event", async () => {
+    cacheExpansion(root.content);
+    const api = vi.mocked(TestBed.inject(WorkflowExecutionsService).retrieveMacroContent);
+    api.mockReturnValueOnce(throwError(() => new Error("offline"))).mockReturnValueOnce(of(root.content));
+    status.setExternalStatus({}, 42);
+    await vi.waitFor(() => expect(service.restoreFailed).toBe(true));
+    status.refresh();
+    expect(api).toHaveBeenCalledTimes(1);
+    await service.retryRestore();
+    expect(status.getRuntimeContent()).toEqual(root.content);
+    expect(service.restoreFailed).toBe(false);
+  });
 
   it("projects live statistics onto the selected nested instance and clears them as its draft changes", async () => {
     const expanded = cacheExpansion(root.content);
@@ -816,6 +915,63 @@ describe("MacroNavigationService", () => {
     expect(actions.getWorkflowContent().operators[1].operatorType).toBe(macroType(parent));
     const updated = actions.getWorkflowContent();
     expect(pinned(updated, updated.operators[1]).content).toEqual({ ...parent.content, macroDependencies: undefined });
+  });
+
+  it("keeps Discard unavailable until the last queued write completes", async () => {
+    await editNestedScan("first");
+    const { saving, release } = await startPendingSave();
+    expect(service).toMatchObject({ isSaving: true, dirty: true });
+    editScan("second");
+    const queued = service.save();
+    release();
+    await saving;
+    expect(service).toMatchObject({ isSaving: true, dirty: true });
+    await queued;
+    expect(service).toMatchObject({ isSaving: false, dirty: false });
+    expect(saved.get(20)!.content.operators[0].operatorProperties.tableName).toBe("second");
+  });
+
+  it("makes a failed draft discardable immediately and clears it after retry", async () => {
+    await expectRejectedSave("parent save failed", 1);
+    expect(service).toMatchObject({ isSaving: false, dirty: true });
+    const retry = service.save();
+    expect(service).toMatchObject({ isSaving: true });
+    await retry;
+    expect(service).toMatchObject({ isSaving: false, dirty: false });
+  });
+
+  it("withdraws discarded edits from the child document and preserves the last successful save", async () => {
+    await editNestedScan("saved");
+    const { saving, release } = await startPendingSave();
+    editScan("unsaved");
+    release();
+    await saving;
+    const shared = actions.suspendWorkflow().shared;
+    const scan = shared.operatorIDMap.get(mockScanPredicate.operatorID)!;
+    shared.yDoc.transact(() => scan.set("customDisplayName", new Text("Coeditor")), "remote");
+    persist.persistMacroPath.mockReturnValueOnce(throwError(() => new Error("offline")));
+    await expect(service.save()).rejects.toThrow("offline");
+    expect(scan.toJSON().operatorProperties.tableName).toBe("unsaved");
+    await service.back(0, true);
+    expect(scan.toJSON().operatorProperties.tableName).toBe("saved");
+    expect(scan.toJSON().customDisplayName).toBe("Coeditor");
+  });
+
+  it.each(["new", "existing"])("preserves a remote edit to a %s text field on discard", async state => {
+    await openPath("selected", "child");
+    if (state === "existing") {
+      editScan("original");
+      await service.save();
+    }
+    editScan("draft");
+    const shared = actions.suspendWorkflow().shared;
+    const scan = shared.operatorIDMap.get(mockScanPredicate.operatorID)!;
+    shared.yDoc.transact(() => {
+      updateYTypeFromObject(scan, { ...scan.toJSON(), operatorProperties: { tableName: "remote" } });
+    }, "remote");
+    editScan("second draft");
+    await service.back(0, true);
+    expect(scan.toJSON().operatorProperties.tableName).toBe("remote");
   });
 
   it("waits for an in-flight save before discarding a draft and restoring its parent", async () => {

@@ -60,6 +60,35 @@ import scala.collection.mutable
 import scala.jdk.CollectionConverters._
 
 object WorkflowExecutionsResource {
+
+  /** Determine if the user is authorized to access the workflow, if not raise 401 */
+  private def validateUserCanAccessWorkflow(uid: Integer, wid: Integer): Unit = {
+    if (!WorkflowAccess.hasReadAccess(wid, uid))
+      throw new WebApplicationException(Response.Status.UNAUTHORIZED)
+  }
+
+  /** Distinguish a visible native execution (no macro graph) from a missing or inaccessible run. */
+  private[web] def recordedMacroContent(
+      wid: Integer,
+      eid: Integer,
+      uid: Integer
+  ): Option[com.fasterxml.jackson.databind.JsonNode] = {
+    validateUserCanAccessWorkflow(uid, wid)
+    val visible =
+      if (WorkflowAccess.hasGrantedAccess(wid, uid))
+        org.jooq.impl.DSL.trueCondition()
+      else WORKFLOW_EXECUTIONS.UID.eq(uid)
+    val row = context
+      .select(WORKFLOW_EXECUTIONS.MACRO_CONTENT)
+      .from(WORKFLOW_EXECUTIONS)
+      .join(WORKFLOW_VERSION)
+      .on(WORKFLOW_VERSION.VID.eq(WORKFLOW_EXECUTIONS.VID))
+      .where(WORKFLOW_VERSION.WID.eq(wid).and(WORKFLOW_EXECUTIONS.EID.eq(eid)).and(visible))
+      .fetchOne()
+    if (row == null) throw new NotFoundException()
+    Option(row.value1()).map(value => objectMapper.readTree(value))
+  }
+
   def ownsExecution(wid: WorkflowIdentity, cuid: Int, eid: Long): Boolean =
     eid > 0 && eid <= Int.MaxValue && context.fetchExists(
       context
@@ -699,21 +728,7 @@ class WorkflowExecutionsResource {
       @PathParam("eid") eid: Integer,
       @Auth user: SessionUser
   ): com.fasterxml.jackson.databind.JsonNode = {
-    validateUserCanAccessWorkflow(user.getUid, wid)
-    val visible =
-      if (WorkflowAccess.hasGrantedAccess(wid, user.getUid))
-        org.jooq.impl.DSL.trueCondition()
-      else WORKFLOW_EXECUTIONS.UID.eq(user.getUid)
-    val content = context
-      .select(WORKFLOW_EXECUTIONS.MACRO_CONTENT)
-      .from(WORKFLOW_EXECUTIONS)
-      .join(WORKFLOW_VERSION)
-      .on(WORKFLOW_VERSION.VID.eq(WORKFLOW_EXECUTIONS.VID))
-      .where(WORKFLOW_VERSION.WID.eq(wid).and(WORKFLOW_EXECUTIONS.EID.eq(eid)).and(visible))
-      .fetchOne(WORKFLOW_EXECUTIONS.MACRO_CONTENT)
-    Option(content)
-      .map(objectMapper.readTree(_))
-      .getOrElse(throw new javax.ws.rs.NotFoundException())
+    recordedMacroContent(wid, eid, user.getUid).getOrElse(throw new NotFoundException())
   }
 
   @GET
@@ -831,12 +846,6 @@ class WorkflowExecutionsResource {
         .execute()
     }
 
-  }
-
-  /** Determine if the user is authorized to access the workflow, if not raise 401 */
-  private def validateUserCanAccessWorkflow(uid: Integer, wid: Integer): Unit = {
-    if (!WorkflowAccess.hasReadAccess(wid, uid))
-      throw new WebApplicationException(Response.Status.UNAUTHORIZED)
   }
 
   private def workflowAccessDeniedResponse: Response =

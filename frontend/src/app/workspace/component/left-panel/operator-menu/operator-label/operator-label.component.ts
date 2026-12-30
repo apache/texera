@@ -35,6 +35,7 @@ import { NgClass } from "@angular/common";
 })
 export class OperatorLabelComponent implements AfterContentInit {
   @Input() operator?: OperatorSchema;
+  @Input() tooltip?: string;
   public draggable = true;
 
   constructor(

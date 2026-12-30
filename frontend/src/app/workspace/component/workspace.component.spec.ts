@@ -85,6 +85,7 @@ describe("WorkspaceComponent", () => {
     const changed$ = new Subject<void>();
     return {
       parents,
+      busy: false,
       changed$,
       changing$: EMPTY,
       get rootWorkflow() {
@@ -253,6 +254,19 @@ describe("WorkspaceComponent", () => {
   }
 
   describe("leaving a nested canvas", () => {
+    it("keeps the draft open while a breadcrumb navigation is saving it", async () => {
+      await renderWorkspace();
+      navigation.parents.push({ operatorID: "child" });
+      navigation.busy = true;
+      expect(await component.canLeave()).toBe(false);
+      expect(navigation.back).not.toHaveBeenCalled();
+      expect(navigation.parents).toHaveLength(1);
+
+      navigation.busy = false;
+      expect(await component.canLeave()).toBe(true);
+      expect(navigation.back).toHaveBeenCalledWith(0);
+    });
+
     it.each([true, false])("restores the parent only if the draft saves (%s)", async saved => {
       const route = configureRoute();
       route.queryParamMap = EMPTY;

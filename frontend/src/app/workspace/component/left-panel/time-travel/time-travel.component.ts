@@ -28,8 +28,7 @@ import {
   WorkflowExecutionsService,
 } from "../../../../dashboard/service/user/workflow-executions/workflow-executions.service";
 import { HttpClient } from "@angular/common/http";
-import { Observable, timer } from "rxjs";
-import { map } from "rxjs/operators";
+import { catchError, EMPTY, forkJoin, map, Observable, of, Subscription, switchMap, throwError, timer } from "rxjs";
 import { ReplayExecutionInfo } from "../../../types/workflow-websocket.interface";
 import { NotificationService } from "../../../../common/service/notification/notification.service";
 import { NgIf, NgFor, DatePipe } from "@angular/common";
@@ -66,6 +65,8 @@ export class TimeTravelComponent implements OnInit, OnDestroy {
   public executionList: WorkflowExecutionsEntry[] = [];
   expandedRows = new Set<number>(); // Tracks expanded rows by execution ID
   public revertedToInteraction: ReplayExecutionInfo | undefined = undefined;
+  private selection?: Subscription;
+  private previewOpen = false;
 
   constructor(
     private workflowActionService: WorkflowActionService,
@@ -90,14 +91,23 @@ export class TimeTravelComponent implements OnInit, OnDestroy {
   }
 
   ngOnDestroy() {
-    if (this.revertedToInteraction !== undefined) {
-      this.workflowVersionService.closeReadonlyWorkflowDisplay();
+    this.closeReplay();
+  }
+
+  private closeReplay(): void {
+    this.selection?.unsubscribe();
+    if (!this.previewOpen) return;
+    this.previewOpen = false;
+    const cancelled = this.executeWorkflowService.cancelPendingReplay();
+    this.workflowVersionService.closeReadonlyWorkflowDisplay();
+    if (this.revertedToInteraction && !cancelled) {
       try {
         this.executeWorkflowService.killWorkflow();
-      } catch (e) {
-        // ignore exception.
+      } catch {
+        // The replay may already have finished.
       }
     }
+    this.revertedToInteraction = undefined;
   }
 
   public getWid(): number | undefined {
@@ -152,19 +162,45 @@ export class TimeTravelComponent implements OnInit, OnDestroy {
   }
 
   onInteractionClick(vid: number, eid: number, interaction: string) {
-    let wid = this.getWid();
+    const wid = this.getWid();
     if (wid === undefined) {
       return;
     }
-    this.workflowVersionService
-      .retrieveWorkflowByVersion(wid, vid)
-      .pipe(untilDestroyed(this))
-      .subscribe(workflow => {
-        this.workflowVersionService.displayReadonlyWorkflow(workflow);
-        let replayExecutionInfo = { eid: eid, interaction: interaction };
-        this.revertedToInteraction = replayExecutionInfo;
-        this.notificationService.info(`start replay to interaction ${interaction} at execution ${eid}`);
-        this.executeWorkflowService.executeWorkflowWithReplay(replayExecutionInfo);
+    // A new preview would otherwise save the previous preview as the user's draft.
+    this.closeReplay();
+    const replay = { eid, interaction };
+    this.selection = forkJoin({
+      workflow: this.workflowVersionService.retrieveWorkflowByVersion(wid, vid),
+      snapshot: this.workflowExecutionsService
+        .retrieveMacroContent(wid, eid)
+        .pipe(
+          catchError((error: unknown) =>
+            (error as { status?: number })?.status === 404 ? of(undefined) : throwError(() => error)
+          )
+        ),
+    })
+      .pipe(
+        switchMap(({ workflow, snapshot }) => {
+          if (wid !== this.getWid()) return EMPTY;
+          this.previewOpen = true;
+          this.workflowVersionService.displayReadonlyWorkflow(
+            snapshot ? { ...workflow, content: { ...workflow.content, ...snapshot } } : workflow
+          );
+          const started = this.executeWorkflowService.executeWorkflowWithReplay(replay);
+          return typeof started === "boolean" ? of(started) : started;
+        }),
+        untilDestroyed(this)
+      )
+      .subscribe({
+        error: () => {
+          this.closeReplay();
+          this.notificationService.error("Could not replay the recorded workflow. Try again.");
+        },
+        next: started => {
+          if (!started) return this.closeReplay();
+          this.revertedToInteraction = replay;
+          this.notificationService.info(`start replay to interaction ${interaction} at execution ${eid}`);
+        },
       });
   }
 

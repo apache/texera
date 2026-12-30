@@ -9,52 +9,85 @@
 
 import { Component } from "@angular/core";
 import { FieldArrayType, FormlyModule } from "@ngx-formly/core";
-import { NgFor } from "@angular/common";
 import { NzSpaceCompactItemDirective } from "ng-zorro-antd/space";
 import { NzButtonComponent } from "ng-zorro-antd/button";
 import { NzWaveDirective } from "ng-zorro-antd/core/wave";
 import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patch";
-import { NzIconDirective } from "ng-zorro-antd/icon";
+import { NzIconDirective, provideNzIconsPatch } from "ng-zorro-antd/icon";
+import { DeleteOutline, PlusOutline } from "@ant-design/icons-angular/icons";
 
 @Component({
+  providers: [provideNzIconsPatch([DeleteOutline, PlusOutline])],
   template: `
-    <hr />
-    <div
-      *ngFor="let field of field.fieldGroup; let i = index"
-      style="margin: 0;">
-      <formly-field
-        [field]="field"
-        style="padding-left: 0;display:inline-block;width:calc(100% - 24px)"
-        class="dynamic-fields"></formly-field>
+    @if (field.type !== "parameter-list") {
+      <hr />
+    }
+    @if (field.type === "parameter-list" && !props["parameterEditor"]) {
+      <h4>{{ props.label }}</h4>
+    }
+    @for (row of field.fieldGroup; track row; let i = $index) {
+      <div
+        class="array-row"
+        [class.parameter-row]="field.type === 'parameter-list'">
+        <formly-field
+          [field]="row"
+          class="dynamic-fields"></formly-field>
+        @if (props["canRemove"] !== false) {
+          <button
+            nz-button
+            class="remove"
+            [attr.aria-label]="'Remove item ' + (i + 1) + ' from ' + (props.label || 'list')"
+            [disabled]="props.disabled"
+            [nzSize]="'small'"
+            [nzShape]="'circle'"
+            nzDanger
+            type="button"
+            (click)="formState?.beforeListChange?.(field); remove(i)">
+            <span
+              nz-icon
+              nzType="delete"></span>
+          </button>
+        }
+      </div>
+      <hr />
+    }
+    @if (field.type !== "parameter-list") {
+      <h4 style="display:inline-block;">{{ props.label }}</h4>
+    }
+    @if (props["canAdd"] !== false) {
       <button
         nz-button
+        class="add"
+        [attr.aria-label]="'Add item to ' + (props.label || 'list')"
+        [disabled]="props.disabled"
         [nzSize]="'small'"
+        [nzType]="'primary'"
         [nzShape]="'circle'"
-        nzDanger
         type="button"
-        (click)="remove(i)">
+        (click)="formState?.beforeListChange?.(field); add()"
+        style="display:inline-block;vertical-align: baseline;float: right;">
         <span
           nz-icon
-          nzType="delete"></span>
+          nzType="plus"></span>
       </button>
-      <hr />
-    </div>
-    <h4 style="display:inline-block;">{{ props.label }}</h4>
-    <button
-      nz-button
-      [nzSize]="'small'"
-      [nzType]="'primary'"
-      [nzShape]="'circle'"
-      type="button"
-      (click)="add()"
-      style="display:inline-block;vertical-align: baseline;float: right;">
-      <span
-        nz-icon
-        nzType="plus"></span>
-    </button>
+    }
   `,
+  styles: [
+    `
+      .array-row {
+        display: flex;
+        align-items: center;
+      }
+      .dynamic-fields {
+        flex: 1;
+        min-width: 0;
+      }
+      .parameter-row {
+        gap: 8px;
+      }
+    `,
+  ],
   imports: [
-    NgFor,
     FormlyModule,
     NzSpaceCompactItemDirective,
     NzButtonComponent,

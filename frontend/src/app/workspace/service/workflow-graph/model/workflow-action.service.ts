@@ -51,6 +51,7 @@ import { SyncTexeraModel } from "./sync-texera-model";
 import { WorkflowGraph, WorkflowGraphReadonly } from "./workflow-graph";
 import { filter } from "rxjs/operators";
 import { isDefined } from "../../../../common/util/predicate";
+import { remapParameterPermissions } from "../../../../common/util/parameter-permissions";
 import { User } from "../../../../common/type/user";
 import { SharedModelChangeHandler } from "./shared-model-change-handler";
 import { ContentMetaKey, ContentMetaValue, SharedModel } from "./shared-model";
@@ -151,7 +152,9 @@ export class WorkflowActionService {
   public readonly editorChanging$ = new Subject<void>();
   private macroDefinitionsCache?: { source: MacroDefinition[]; definitions: MacroDefinition[] };
   public executionWorkflow?: () => Workflow;
+  public runtimeMacroContent?: (current: WorkflowContent) => WorkflowContent | undefined;
   public runtimeOperatorIDs?: () => Record<string, string> | undefined;
+  public runtimeProperties?: (id: string) => OperatorPredicate["operatorProperties"] | undefined;
   public runtimeBoundaryLinks?: () => { terminal: MacroTerminal; links: OperatorLink[] }[];
   public getExecutionWorkflowMetadata(): WorkflowMetadata {
     return this.executionWorkflow?.() ?? this.getWorkflowMetadata();
@@ -632,7 +635,30 @@ export class WorkflowActionService {
    */
   public setOperatorProperty(operatorID: string, newProperty: object): void {
     this.texeraGraph.bundleActions(() => {
+      const binding = this.getFormBinding();
+      const operator = this.texeraGraph.getOperator(operatorID);
+      const previous = operator.operatorProperties;
+      const next = newProperty as Record<string, unknown>;
+      // Remap list grants in the same undo transaction as the author's change.
+      const fields = binding.fields.map(field => {
+        const { propertyKey, permissions } = field;
+        if (field.operatorID !== operatorID || !permissions || previous[propertyKey] === next[propertyKey])
+          return field;
+        const schema = isMacro(operator)
+          ? this.operatorMetadataService.getOperatorSchema(operator.operatorType).jsonSchema.properties?.[propertyKey]
+          : undefined;
+        const property = typeof schema === "object" ? schema : undefined;
+        const child = property?.widget?.formlyConfig.props?.["parameterPermissions"];
+        const updated = remapParameterPermissions(
+          permissions,
+          previous[propertyKey] ?? property?.default,
+          next[propertyKey] ?? property?.default,
+          child && { child, defaults: property?.default }
+        );
+        return isEqual(permissions, updated) ? field : { ...field, permissions: updated };
+      });
       this.texeraGraph.setOperatorProperty(operatorID, newProperty);
+      if (fields.some((field, i) => field !== binding.fields[i])) this.setFormBinding({ ...binding, fields });
     });
   }
 
@@ -817,7 +843,7 @@ export class WorkflowActionService {
     }
   }
 
-  public openWorkflowDraft(workflow: Workflow, sharedEditing = false): void {
+  public openWorkflowDraft(workflow: Workflow, sharedEditing = false): Y.UndoManager {
     this.jointGraphWrapper.setReloadingWorkflow(true);
     this.jointGraphWrapper.unhighlightElements(this.jointGraphWrapper.getCurrentHighlights());
     const previous = this.texeraGraph.getAllOperators();
@@ -831,6 +857,7 @@ export class WorkflowActionService {
     previous.forEach(op => this.texeraGraph.operatorDeleteSubject.next({ deletedOperatorID: op.operatorID }));
     this.undoRedoService.setUndoManager(this.texeraGraph.sharedModel.undoManager);
     this.reloadWorkflow(workflow, false);
+    return this.texeraGraph.sharedModel.undoManager;
   }
 
   public resumeWorkflow(session: WorkflowEditorSession): void {
@@ -1247,8 +1274,10 @@ export class WorkflowActionService {
 
   public getMacroExpansion(): MacroExpansion | undefined {
     try {
-      const content = this.getWorkflowContent();
-      return content.macroInterface || content.operators.some(isMacro) ? this.macroExpansion.get(content) : undefined;
+      const current = this.getWorkflowContent();
+      if (!current.macroInterface && !current.operators.some(isMacro)) return;
+      const content = this.runtimeMacroContent ? this.runtimeMacroContent(current) : current;
+      return content && this.macroExpansion.get(content, this.editorDocument);
     } catch {
       return undefined; // Compilation reports malformed edits; runtime streams stay alive.
     }

@@ -19,6 +19,7 @@
 
 import { isMacroTerminal } from "../../../common/util/workflow-macro";
 import { setFieldBehavior, setFieldDependencies } from "../../../common/formly/formly-utils";
+import { expandParameterList } from "../../../common/formly/parameter-access.component";
 import { CustomJSONSchema7 } from "../../types/custom-json-schema.interface";
 import { ChangeDetectorRef, Component, ElementRef, HostListener, OnDestroy, OnInit } from "@angular/core";
 import { CommonModule, DatePipe } from "@angular/common";
@@ -41,7 +42,7 @@ import { CdkDragDrop, DragDropModule } from "@angular/cdk/drag-drop";
 import { isLeavingWorkspace, USER_WORKFLOW, workspaceCanvasUrl } from "../../../app-routing.constant";
 import { EditableLabelWrapperComponent } from "../../../common/formly/editable-label-wrapper/editable-label-wrapper.component";
 import { SUB_FIELD_VIEW_PROP, SubFieldView } from "../../../common/formly/sub-field-view";
-import { FormFieldBinding, Workflow, WorkflowContent } from "../../../common/type/workflow";
+import { FormFieldBinding, Workflow, WorkflowContent, ParameterPermissions } from "../../../common/type/workflow";
 import { ComputingUnitStatusService } from "../../../common/service/computing-unit/computing-unit-status/computing-unit-status.service";
 import { ComputingUnitState } from "../../../common/type/computing-unit-connection.interface";
 import { unavailableComputingUnitReason } from "../../../common/util/computing-unit.util";
@@ -1234,6 +1235,7 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
     const subFieldView: Record<string, SubFieldView> = {};
     this.subFieldViewByBinding.set(binding.id, subFieldView);
     const walk = (node: FormlyFieldConfig, path: string, root: boolean): void => {
+      if (this.authoring) expandParameterList(node);
       // Drop the schema's own description on every field, nested ones included: on this page the
       // one piece of guidance is the help text the form's author writes, rendered once by the card.
       node.props = { ...(node.props ?? {}), description: "" };
@@ -1377,6 +1379,16 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
       }
     };
     walk(field, "", true);
+    if (this.authoring) {
+      field.props ??= {};
+      field.props["parameterEditor"] = {
+        read: () => this.formBindingService.getConfig().fields.find(f => f.id === binding.id),
+        write: (permissions: ParameterPermissions) => {
+          if (this.mayUnlock())
+            this.reflectLocally(() => this.formBindingService.updateBinding(binding.id, { permissions }));
+        },
+      };
+    }
     // On the input's own field, where a widget drawing its own chrome reads it. Written after the
     // walk so it carries every path, including the ones a repeated section's builder adds.
     // The walk set props on the root before anything else, so there is always an object here.
@@ -1680,11 +1692,6 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
     this.readConfig();
   }
 
-  /**
-   * Only presentation is editable here (the input's shown name and its help text). Which operator
-   * property an input drives is decided by ticking it in the property panel, so there is nothing to
-   * type and no way to point an input at a property that does not exist.
-   */
   public onEditHelpText(resolved: ResolvedField, value: string): void {
     // Help text is presentation only and does not change which inputs the form has, so it is NOT
     // followed by readConfig: rebuilding the whole form on every keystroke would churn every card
@@ -1939,7 +1946,7 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
    * button's only run control.
    */
   public get runButtonState(): { label: string; icon: string; disabled: boolean } {
-    if (this.workflowActionService.getMacroInterface()) {
+    if (this.workflowActionService.getMacroInterface()?.inputs.length) {
       return { label: "Run in workflow", icon: "caret-right", disabled: true };
     }
     // Connecting is checked before Stop on purpose: if the socket drops mid-run, a "Stop" would

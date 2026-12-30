@@ -22,6 +22,7 @@ export interface OperatorPredicate {
   readonly operatorID: string;
   readonly operatorType: string;
   readonly operatorVersion: string;
+  readonly followLatest?: boolean;
   readonly operatorProperties: Readonly<Record<string, any>>;
   readonly inputPorts: PortDescription[];
   readonly outputPorts: PortDescription[];
@@ -73,7 +74,7 @@ export interface MacroContent {
   operators: OperatorPredicate[];
   links: OperatorLink[];
   commentBoxes?: { commentBoxID: string }[];
-  macroInterface?: { id: string };
+  macroInterface?: { id: string; implicitPorts?: boolean };
   macroDependencies?: MacroDefinition[];
   formBinding?: unknown;
 }
@@ -130,7 +131,7 @@ export interface MacroDefinition<C extends MacroContent = MacroContent> {
   content: C;
 }
 
-export const isMacro = (op: OperatorPredicate): boolean =>
+export const isMacro = (op: Pick<OperatorPredicate, "operatorType">): boolean =>
   op.operatorType.startsWith("WorkflowMacro:");
 export const isMacroTerminal = (
   op: Pick<OperatorPredicate, "operatorType">,

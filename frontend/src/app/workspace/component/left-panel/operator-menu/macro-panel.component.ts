@@ -17,10 +17,12 @@
  * under the License.
  */
 import { Component } from "@angular/core";
-import { NgFor, NgIf } from "@angular/common";
+import { NgIf } from "@angular/common";
 import { FormsModule } from "@angular/forms";
 import { NzButtonModule } from "ng-zorro-antd/button";
 import { NzInputModule } from "ng-zorro-antd/input";
+import { ReloadOutline } from "@ant-design/icons-angular/icons";
+import { NzIconDirective, provideNzIconsPatch } from "ng-zorro-antd/icon";
 import { NzCollapseModule } from "ng-zorro-antd/collapse";
 import { MacroService } from "../../../service/macro/macro.service";
 import { WorkflowActionService } from "../../../service/workflow-graph/model/workflow-action.service";
@@ -31,7 +33,16 @@ import { MacroDefinition, macroType, macroRevisionLabel } from "../../../../comm
 
 @Component({
   selector: "texera-macro-panel",
-  imports: [NgIf, NgFor, FormsModule, NzButtonModule, NzInputModule, NzCollapseModule, OperatorLabelComponent],
+  providers: [provideNzIconsPatch([ReloadOutline])],
+  imports: [
+    NgIf,
+    FormsModule,
+    NzButtonModule,
+    NzInputModule,
+    NzIconDirective,
+    NzCollapseModule,
+    OperatorLabelComponent,
+  ],
   templateUrl: "./macro-panel.component.html",
   styleUrls: ["./macro.component.scss"],
 })
@@ -40,7 +51,9 @@ export class MacroPanelComponent {
   public busy = false;
   public readonly type = macroType;
   public readonly revisionLabel = macroRevisionLabel;
-  public readonly trackDefinition = (_: number, d: MacroDefinition) => macroType(d);
+  public get available(): MacroDefinition[] {
+    return this.macros.library$.value.filter(d => this.macros.canInsert(d));
+  }
   public get canModify(): boolean {
     return this.actions.checkWorkflowModificationEnabled();
   }
@@ -60,6 +73,9 @@ export class MacroPanelComponent {
   ) {}
   public async refresh(): Promise<void> {
     await this.perform(() => this.macros.refresh());
+  }
+  public async exposePorts(): Promise<void> {
+    await this.perform(async () => this.macros.exposePorts());
   }
   public async create(): Promise<void> {
     await this.perform(async () => {

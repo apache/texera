@@ -20,70 +20,35 @@
   display: block;
   min-width: 0;
 }
-.macro-interface {
-  padding: 12px;
-  border-bottom: 1px solid #f0f0f0;
+nz-collapse-panel {
+  background: white;
 }
-summary {
-  cursor: pointer;
-  font-weight: 600;
-}
-.badge {
-  display: inline-block;
-  padding: 1px 8px;
-  border-radius: 12px;
-  background: #f0f5ff;
-  color: #597ef7;
-  font-size: 12px;
-  font-weight: 400;
-  white-space: nowrap;
-}
-.section-header,
-.actions {
+form {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 8px 8px;
 }
 .section-header {
+  display: flex;
+  align-items: center;
   justify-content: space-between;
-}
-.actions {
-  flex-wrap: wrap;
-}
-.content-section {
-  margin-top: 16px;
-  padding-top: 12px;
-  border-top: 1px solid #f0f0f0;
+  padding: 6px 8px 0;
+  border-top: 1px solid #e0e0e0;
 }
 .muted,
-.empty-state {
-  color: #8c8c8c;
+small {
+  color: #595959;
   font-size: 12px;
-  line-height: 1.6;
+  margin: 0;
 }
-p {
-  margin: 8px 0;
-}
-.empty-state {
-  padding: 12px;
-  border: 1px dashed #d9d9d9;
-  border-radius: 6px;
-  background: #fafafa;
-}
-.operator-label {
-  padding-left: 7px;
-  height: 32px;
-}
-label {
+.workflow-name {
   display: block;
-  font-weight: 600;
+  padding: 4px 8px;
+  line-height: 20px;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
-input,
-nz-select {
-  width: 100%;
-  min-width: 0;
-  margin: 8px 0;
-}
-form button {
-  margin-top: 4px;
+small {
+  display: block;
 }

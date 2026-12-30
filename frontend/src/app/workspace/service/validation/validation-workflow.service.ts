@@ -34,6 +34,7 @@ import {
   valueAtPointer,
 } from "../../util/loop-variable-field.util";
 import { loopScopeChangeStream, loopVariablesInScope } from "../../util/loop-variable.util";
+import { isMacro } from "../../../common/util/workflow-macro";
 
 export type ValidationError = {
   isValid: false;
@@ -310,7 +311,16 @@ export class ValidationWorkflowService {
       throw new Error("operatorSchema doesn't exist");
     }
 
-    const properties = operator.operatorProperties;
+    let properties = operator.operatorProperties;
+    if (isMacro(operator)) {
+      // A call stores only its overrides. Validate the effective values without writing defaults
+      // into the parent or filling in missing fields inside a replacement list.
+      const defaults: Record<string, unknown> = {};
+      for (const [key, field] of Object.entries(operatorSchema.jsonSchema.properties ?? {})) {
+        if (typeof field !== "boolean" && field.default !== undefined) defaults[key] = field.default;
+      }
+      properties = { ...defaults, ...properties };
+    }
     const isValid = this.ajv.validate(operatorSchema.jsonSchema, properties);
     let errors = isValid ? [] : this.ajv.errors ?? [];
     const validationError: Record<string, string> = {};

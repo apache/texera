@@ -41,11 +41,19 @@ export interface FormFieldBinding {
   operatorID: string;
   /** The operator property this input writes to. */
   propertyKey: string;
+  /** JSON pointers relative to this property's default. Older bindings expose the whole value. */
+  permissions?: ParameterPermissions;
   displayName: string;
   helpText?: string;
   /** Per-sub-field overrides within the property, keyed by field path (`alias`, `predicates.value`
    *  -- array indices dropped, so one entry covers every row). Only where the author changed it. */
   overrides?: { [path: string]: FormFieldOverride };
+}
+
+export interface ParameterPermissions {
+  editable: string[];
+  add: string[];
+  remove: string[];
 }
 
 export interface FormFieldOverride {
@@ -102,8 +110,8 @@ export interface WorkflowContent
     /** Present once an author set up the Form View. Rides in the content (like `settings`),
      *  so it is saved/cloned/versioned/published with the workflow for free. */
     formBinding?: FormBindingConfig;
-    /** A reusable definition; this graph runs only as part of a workflow. */
-    macroInterface?: { id: string };
+    /** Public ports for callers. Required inputs must be connected by a parent. */
+    macroInterface?: { id: string; implicitPorts?: boolean };
     /** Immutable, transitively bundled versions, keyed by definition id and version. */
     macroDependencies?: MacroDefinition[];
   }> {}

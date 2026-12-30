@@ -17,10 +17,9 @@
  * under the License.
  */
 
-/* Only the checkbox is new; the field itself keeps the property editor's own layout. */
 .expose-row {
   display: flex;
-  align-items: flex-start;
+  flex-direction: column;
   gap: 8px;
 }
 
@@ -30,12 +29,14 @@
 }
 
 .expose-box {
-  padding-top: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
   cursor: pointer;
   flex: none;
 
   input {
-    accent-color: #1890ff;
     width: 14px;
     height: 14px;
     cursor: pointer;

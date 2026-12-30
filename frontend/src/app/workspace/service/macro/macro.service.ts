@@ -32,6 +32,7 @@ import { OperatorMetadataService } from "../operator-metadata/operator-metadata.
 import { WorkflowContent } from "../../../common/type/workflow";
 import {
   extractMacro,
+  dependenciesFor,
   readMacroInterface,
   isMacroTerminal,
   MacroDefinition,
@@ -46,6 +47,7 @@ import { LogicalPort } from "../../types/workflow-common.interface";
 export class MacroService {
   public readonly library$ = new BehaviorSubject<MacroDefinition[]>([]);
   public readonly usages$ = new BehaviorSubject<MacroCatalog["usages"]>([]);
+  public catalogState: "ready" | "partial" | "failed" = "ready";
   public readonly inspect$ = new Subject<string>();
   private refreshing?: Promise<MacroDefinition[]>;
 
@@ -63,7 +65,15 @@ export class MacroService {
   }
 
   private async loadLibrary(): Promise<MacroDefinition[]> {
-    const catalog = await firstValueFrom(this.persist.retrieveMacroCatalog());
+    let catalog: MacroCatalog;
+    try {
+      catalog = await firstValueFrom(this.persist.retrieveMacroCatalog());
+    } catch (error) {
+      this.catalogState = "failed";
+      this.library$.next([]);
+      this.usages$.next([]);
+      throw error;
+    }
     const errors = [...catalog.errors];
     const definitions = catalog.definitions.filter(definition => {
       try {
@@ -75,10 +85,10 @@ export class MacroService {
       }
     });
     this.metadata.registerMacros(definitions.flatMap(d => [d, ...(d.content.macroDependencies ?? [])]));
+    this.catalogState = errors.length ? "partial" : "ready";
     this.library$.next(definitions);
     this.usages$.next(catalog.usages);
-    if (errors.length)
-      throw new Error(`Could not load library entries: ${errors.join(", ")}. Fix them or refresh to retry.`);
+    if (errors.length) throw new Error(`Could not load ${errors.join(", ")}. Refresh the library to try again.`);
     return definitions;
   }
 
@@ -88,7 +98,7 @@ export class MacroService {
   }
 
   public async pin(source?: Pick<MacroDefinition, "id" | "wid">, version?: number): Promise<MacroDefinition> {
-    if (!source?.wid) throw new Error("Macro source unavailable; refresh the library before inserting it");
+    if (!source?.wid) throw new Error("This macro is unavailable. Refresh the library and try again.");
     return this.checkPin(await firstValueFrom(this.versions.pinMacro(source.wid, source.id, version)));
   }
 
@@ -99,7 +109,10 @@ export class MacroService {
     return this.saveDefinition(
       {
         ...definition.content,
-        macroDependencies: mergeMacroDefinitions(dependencies),
+        macroDependencies: dependenciesFor(definition.content.operators, [
+          ...dependencies,
+          ...(definition.content.macroDependencies ?? []),
+        ]),
         macroInterface: { ...definition.content.macroInterface!, id: uuid() },
       },
       definition.name + " copy"
@@ -111,10 +124,23 @@ export class MacroService {
     return firstValueFrom(this.versions.macroSource(definition.wid, definition.id, head));
   }
 
-  public async latestFor(type: string): Promise<MacroDefinition> {
-    const latest = await this.pin(this.metadata.getMacroDefinition(type));
-    this.metadata.registerMacros([latest, ...(latest.content.macroDependencies ?? [])]);
-    return latest;
+  public canInsert(definition: MacroDefinition): boolean {
+    const wid = this.actions.getWorkflowMetadata().wid;
+    return !wid || definition.wid !== wid;
+  }
+
+  /** Drag and search both pin the revision shown when the user selected it. */
+  public async pinForInsertion(type: string): Promise<MacroDefinition | undefined> {
+    const selected = this.library$.value.find(d => macroType(d) === type);
+    if (!selected || !this.canInsert(selected) || !this.actions.checkWorkflowModificationEnabled()) return;
+    const document = this.actions.editorDocument;
+    const before = this.snapshot();
+    const pinned = await this.pin(selected, selected.version);
+    if (document !== this.actions.editorDocument || !this.actions.checkWorkflowModificationEnabled()) return;
+    if (!this.unchanged(before)) throw new Error("The workflow changed while loading the macro. Try again.");
+    if (macroType(pinned) !== type) throw new Error("This revision is unavailable. Refresh the library.");
+    this.metadata.registerMacros([pinned, ...(pinned.content.macroDependencies ?? [])]);
+    return pinned;
   }
 
   private async saveDefinition(content: WorkflowContent, name: string): Promise<MacroDefinition> {
@@ -123,6 +149,30 @@ export class MacroService {
     this.metadata.registerMacros([definition, ...(definition.content.macroDependencies ?? [])]);
     this.library$.next([...this.library$.value, definition]);
     return definition;
+  }
+
+  public exposePorts(): void {
+    if (!this.actions.checkWorkflowModificationEnabled()) throw new Error("Workflow is read-only");
+    const content = this.actions.getWorkflowContent();
+    if (content.macroInterface) throw new Error("This workflow already has public ports");
+    const wid = this.actions.getWorkflowMetadata().wid;
+    if (!wid) throw new Error("Save this workflow before exposing ports");
+    const child = extractMacro(
+      content,
+      content.operators.map(op => op.operatorID),
+      `workflow-${wid}`
+    );
+    const terminals = child.operators.filter(isMacroTerminal);
+    const links = child.links.filter(link =>
+      terminals.some(t => t.operatorID === link.source.operatorID || t.operatorID === link.target.operatorID)
+    );
+    this.actions.bundleMacroActions(() => {
+      this.actions.setMacroInterface(child.macroInterface!);
+      this.actions.addOperatorsAndLinks(
+        terminals.map(op => ({ op, pos: child.operatorPositions[op.operatorID] })),
+        links
+      );
+    });
   }
 
   public async createFromSelection(name: string): Promise<MacroDefinition> {
@@ -137,7 +187,7 @@ export class MacroService {
     const body = extractMacro(content, selected, uuid());
     const d = await this.saveDefinition(body, name.trim());
     if (!this.unchanged(before)) {
-      throw new Error("The workflow changed while saving. The macro was saved; add it from the Macros panel.");
+      throw new Error("The macro was saved, but the workflow changed. Add it from the Macros panel.");
     }
     const instance = macroInstance(d, `WorkflowMacro-${uuid()}`);
     const ids = new Set(selected);

@@ -28,7 +28,7 @@ import {
   macroSchema,
 } from "../util/workflow-macro";
 import type { WorkflowActionService } from "../../workspace/service/workflow-graph/model/workflow-action.service";
-import { WorkflowContent } from "../type/workflow";
+import { ParameterPermissions, WorkflowContent } from "../type/workflow";
 import { testField, testOperator, testWorkflow } from "./workflow-graph";
 
 import { OperatorLink, OperatorPredicate } from "../../workspace/types/workflow-common.interface";
@@ -71,7 +71,11 @@ export function testMacro(
 }
 
 /** Expose every native field through two saved macro levels for rendered Formly tests. */
-export function testNestedMacroSchema(native: OperatorSchema, values = {}): OperatorSchema {
+export function testNestedMacroSchema(
+  native: OperatorSchema,
+  values = {},
+  permissions?: ParameterPermissions
+): OperatorSchema {
   let schema = native;
   for (const depth of [1, 2]) {
     const previous = schema;
@@ -79,9 +83,10 @@ export function testNestedMacroSchema(native: OperatorSchema, values = {}): Oper
       operatorType: previous.operatorType,
       operatorProperties: depth === 1 ? values : {},
     });
-    const fields = Object.keys(previous.jsonSchema.properties ?? {}).map((key, index) =>
-      testField(inner.operatorID, key, `field-${depth}-${index}`, key)
-    );
+    const fields = Object.keys(previous.jsonSchema.properties ?? {}).map((key, index) => ({
+      ...testField(inner.operatorID, key, `field-${depth}-${index}`, key),
+      ...(permissions && depth === 1 ? { permissions } : {}),
+    }));
     const definition = testMacro(`macro-${depth}`, [inner], { version: depth, formBinding: { fields } });
     schema = macroSchema(definition, () => previous);
   }

@@ -57,13 +57,14 @@ import { NotificationService } from "src/app/common/service/notification/notific
 import { exhaustiveGuard } from "../../../common/util/switch";
 import { WorkflowStatusService } from "../workflow-status/workflow-status.service";
 import { intersection } from "../../../common/util/set";
-import { WorkflowSettings } from "../../../common/type/workflow";
+import { WorkflowContent, WorkflowSettings } from "../../../common/type/workflow";
+import { OperatorPredicate } from "../../types/workflow-common.interface";
 
 import { ComputingUnitStatusService } from "../../../common/service/computing-unit/computing-unit-status/computing-unit-status.service";
 import { unavailableComputingUnitReason } from "../../../common/util/computing-unit.util";
 import { WarehouseService } from "../../../common/service/warehouse/warehouse.service";
 import { GuiConfigService } from "../../../common/service/gui-config.service";
-import { isMacro, MacroDefinition } from "../../../common/util/workflow-macro";
+import { isMacro, MacroDefinition, macroType, mergeMacroDefinitions } from "../../../common/util/workflow-macro";
 import { toLogicalGraph } from "@texera/workflow-macros";
 import { MacroTerminal } from "../macro/macro-terminals";
 
@@ -122,6 +123,7 @@ export class ExecuteWorkflowService {
   /** Ticks while a run is going; replays the current value to a view that mounts mid-run. */
   private readonly executionDuration = new BehaviorSubject<number>(0);
   private durationTicker?: Subscription;
+  private pendingReplay?: symbol;
 
   constructor(
     private workflowActionService: WorkflowActionService,
@@ -224,14 +226,7 @@ export class ExecuteWorkflowService {
       case "WorkflowErrorEvent":
         return {
           state: ExecutionState.Failed,
-          errorMessages: event.fatalErrors.map(err => {
-            const path = this.workflowActionService.getMacroExpansion?.()?.paths[err.operatorId];
-            return {
-              ...err,
-              operatorId: path && path.length > 1 ? path[0] : err.operatorId,
-              message: err.message.replace("\\n", "<br>"),
-            };
-          }),
+          errorMessages: event.fatalErrors.map(err => ({ ...err, message: err.message.replace("\\n", "<br>") })),
         };
       default:
         return undefined;
@@ -285,11 +280,24 @@ export class ExecuteWorkflowService {
     this.updateWorkflowActionLock(this.currentState);
   }
 
+  private runtimeProjection(): (operatorId: string) => string | undefined {
+    const paths = this.workflowActionService.getMacroExpansion?.()?.paths;
+    const ids = this.workflowActionService.runtimeOperatorIDs?.();
+    const localIDs = ids && Object.fromEntries(Object.entries(ids).map(([local, runtime]) => [runtime, local]));
+    return id => {
+      const local = localIDs ? localIDs[id] : id;
+      return local === undefined ? undefined : paths?.[local]?.[0] ?? local;
+    };
+  }
+
   public getErrorMessages(): ReadonlyArray<WorkflowFatalError> {
-    if (this.currentState?.state === ExecutionState.Failed) {
-      return this.currentState.errorMessages;
-    }
-    return [];
+    if (this.currentState?.state !== ExecutionState.Failed) return [];
+    // A failure can arrive before the run snapshot, or while inspecting a different occurrence.
+    const project = this.runtimeProjection();
+    return this.currentState.errorMessages.flatMap(err => {
+      const operatorId = project(err.operatorId);
+      return operatorId === undefined ? [] : [{ ...err, operatorId }];
+    });
   }
 
   /**
@@ -316,6 +324,19 @@ export class ExecuteWorkflowService {
     return this.startExecution(name, false, undefined, replayExecutionInfo);
   }
 
+  private trackReplay(): symbol {
+    // Retrying the same interaction must invalidate the earlier async work too.
+    this.pendingReplay = Symbol();
+    return this.pendingReplay;
+  }
+
+  /** A replay still compiling or waiting for form debounce has no remote run to kill. */
+  public cancelPendingReplay(): boolean {
+    if (!this.pendingReplay) return false;
+    this.pendingReplay = undefined;
+    return true;
+  }
+
   private startExecution(
     name: string,
     notify: boolean,
@@ -332,11 +353,13 @@ export class ExecuteWorkflowService {
       return true;
     };
     if (!plan.macroContent) return execute();
+    const pending = replay && this.trackReplay();
     const content = this.workflowActionService.getWorkflowContent();
     const doc = this.workflowActionService.editorDocument;
     return this.workflowActionService.macroExpansion
       .expand(content)
       .then(() => {
+        if (pending && pending !== this.pendingReplay) return false;
         if (
           this.workflowActionService.editorDocument !== doc ||
           !isEqual(this.workflowActionService.getWorkflowContent(), content)
@@ -345,6 +368,7 @@ export class ExecuteWorkflowService {
         return execute();
       })
       .catch(error => {
+        if (pending && pending !== this.pendingReplay) return false;
         this.notificationService.error(error instanceof Error ? error.message : String(error));
         return false;
       });
@@ -374,15 +398,17 @@ export class ExecuteWorkflowService {
   }
 
   private executionPlan(targetOperatorId?: string): LogicalPlan | undefined {
-    if (this.workflowActionService.getMacroInterface?.()) {
-      this.notificationService.error("A macro runs through a workflow. Add it to a workflow to execute it.");
+    const boundary = this.workflowActionService.getMacroInterface?.();
+    if (boundary?.inputs.length) {
+      this.notificationService.error("Add this macro to a workflow, then run that workflow.");
       return;
     }
     try {
       return ExecuteWorkflowService.getLogicalPlanRequest(
         this.workflowActionService.getTexeraGraph(),
         targetOperatorId,
-        this.workflowActionService.getMacroDependencies?.() ?? []
+        this.workflowActionService.getMacroDependencies?.() ?? [],
+        boundary
       );
     } catch (error) {
       if (!this.workflowActionService.getTexeraGraph().getAllOperators().some(isMacro)) throw error;
@@ -438,7 +464,12 @@ export class ExecuteWorkflowService {
       warehouseId: warehouseId,
     };
     // wait for the form debounce to complete, then send
+    const pending = replayExecutionInfo && this.trackReplay();
     window.setTimeout(() => {
+      if (pending) {
+        if (this.pendingReplay !== pending) return;
+        this.pendingReplay = undefined;
+      }
       this.workflowWebsocketService.send("WorkflowExecuteRequest", workflowExecuteRequest);
     }, FORM_DEBOUNCE_TIME_MS);
 
@@ -502,15 +533,43 @@ export class ExecuteWorkflowService {
     this.workflowWebsocketService.send("RetryRequest", { workers });
   }
 
+  /** A paused edit can change parameters, but must target the same child revisions as the run. */
+  private checkMacroRevisions(content: WorkflowContent, operator: OperatorPredicate): void {
+    const run = this.workflowStatusService.getRuntimeContent();
+    const byType = (graph?: WorkflowContent) =>
+      new Map(mergeMacroDefinitions(graph?.macroDependencies ?? []).map(d => [macroType(d), d.content]));
+    const preview = byType(content);
+    const recorded = byType(run);
+    const checked = new Set<string>();
+    const verify = (call: OperatorPredicate, parent?: WorkflowContent): void => {
+      const type = call.operatorType;
+      const executed = parent?.operators.find(op => op.operatorID === call.operatorID);
+      if (run ? executed?.operatorType !== type : call.followLatest) {
+        throw new Error(
+          "The editor cannot verify this workflow revision against the paused run. Reopen the run to inspect it."
+        );
+      }
+      if (checked.has(type)) return;
+      checked.add(type);
+      preview
+        .get(type)
+        ?.operators.filter(isMacro)
+        .forEach(child => verify(child, recorded.get(type)));
+    };
+    verify(operator, run);
+  }
+
   public async modifyOperatorLogic(operatorID: string): Promise<void> {
     if (this.currentState.state !== ExecutionState.Paused) {
       throw new Error("cannot modify logic, the current execution state is " + this.currentState.state);
     }
     const op = this.workflowActionService.getTexeraGraph().getOperator(operatorID);
-    const expanded = isMacro(op)
-      ? await this.workflowActionService.macroExpansion.expand(this.workflowActionService.getWorkflowContent())
-      : undefined;
-    if (this.currentState.state !== ExecutionState.Paused) throw new Error("Execution is no longer paused");
+    const epoch = this.workflowStatusService.runtimeEpoch;
+    const content = isMacro(op) ? this.workflowActionService.getWorkflowContent() : undefined;
+    const expanded = content && (await this.workflowActionService.macroExpansion.expand(content));
+    if (this.currentState.state !== ExecutionState.Paused || epoch !== this.workflowStatusService.runtimeEpoch)
+      throw new Error("Execution is no longer paused");
+    if (content) this.checkMacroRevisions(content, op);
     const operators = expanded
       ? expanded.content.operators.filter(o => expanded.paths[o.operatorID][0] === operatorID)
       : [op];
@@ -537,9 +596,7 @@ export class ExecuteWorkflowService {
       this.workflowStatusService.getStatisticsUpdateStream().pipe(startWith(undefined)),
     ]).pipe(
       map(([event]) => {
-        const paths = this.workflowActionService.getMacroExpansion?.()?.paths ?? {};
-        const ids = this.workflowActionService.runtimeOperatorIDs?.();
-        const localIDs = ids && Object.fromEntries(Object.entries(ids).map(([local, runtime]) => [runtime, local]));
+        const project = this.runtimeProjection();
         const boundaries = this.workflowActionService.runtimeBoundaryLinks?.() ?? [];
         return {
           ...event,
@@ -561,14 +618,7 @@ export class ExecuteWorkflowService {
             : {}),
           regions: event.regions.map(([id, ops]): [number, string[]] => [
             id,
-            [
-              ...new Set(
-                ops.flatMap(op => {
-                  const local = localIDs ? localIDs[op] : op;
-                  return local === undefined ? [] : [paths[local]?.[0] ?? local];
-                })
-              ),
-            ],
+            [...new Set(ops.map(project).filter(op => op !== undefined))],
           ]),
         };
       }),
@@ -690,12 +740,13 @@ export class ExecuteWorkflowService {
   public static getLogicalPlanRequest(
     workflowGraph: WorkflowGraphReadonly,
     targetOperatorId?: string,
-    dependencies: MacroDefinition[] = []
+    dependencies: MacroDefinition[] = [],
+    boundary?: { id: string }
   ): LogicalPlan {
     let subDAG = workflowGraph.getSubDAG(targetOperatorId);
     let resultIDs = [...workflowGraph.getOperatorsToViewResult()];
     let reuseIDs = [...workflowGraph.getOperatorsMarkedForReuseResult()];
-    if (workflowGraph.getAllOperators().some(isMacro)) {
+    if (boundary || workflowGraph.getAllOperators().some(isMacro)) {
       return {
         operators: [],
         links: [],
@@ -705,6 +756,7 @@ export class ExecuteWorkflowService {
           operators: workflowGraph.getAllOperators(),
           links: workflowGraph.getAllLinks(),
           macroDependencies: dependencies,
+          ...(boundary ? { macroInterface: { id: boundary.id } } : {}),
         },
         executeOperatorIds: subDAG.operators.map(op => op.operatorID),
       };

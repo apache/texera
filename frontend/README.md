@@ -55,9 +55,16 @@ The full testing reference (Vitest stack, recipes, anti-patterns, coverage troub
 
 ## Workflow macros
 
-Select operators, open **Operators → Macros**, enter a name, and choose **Create from selection**.
-Drag saved macros from that panel into any workflow. Macros may contain other macros.
-Dragging a macro captures its latest saved revision. Each usage keeps that immutable snapshot until explicitly updated.
+Open **Operators → Macros** and drag a saved workflow onto the canvas as an M-node.
+To connect it to other operators, open the child and choose **Expose this workflow’s ports**.
+This adds Inputs and Outputs to the same workflow. A workflow without public ports can still run its own graph.
+To extract a selection into a new workflow, enter a name and choose **Create from selection**.
+
+Each M-node starts pinned to one saved revision. **Follow latest** resolves the published revision on
+each new run or export. When there is no frozen publication, the latest saved revision applies.
+Turning it off restores the saved pin. The parent stores this choice separately for each occurrence.
+The caller needs read access to each referenced workflow. If a source disappears or access is revoked,
+the parent remains saved, but a new run or export can fail. Reopening a run uses its recorded graph.
 Double-click a usage to open its pinned graph on the main canvas; title-bar breadcrumbs return to its parents.
 Any pinned revision is editable with write access to its source and parent; saving creates new revisions without
 changing historical snapshots. Older revisions use isolated drafts, including an older revision of the same macro.
@@ -66,7 +73,7 @@ selector and **Use latest** action preserve connections to surviving ports and v
 Removed ports disconnect their links; removed parameters stop forwarding through ancestors. Normal validation reports
 disconnected inputs or incompatible retained values. Undo restores the previous pin, wiring and forwarded interface.
 Saving through a parent creates normal workflow revisions along that breadcrumb path and updates only that usage.
-Editing the definition directly at `/user/macros/:id` leaves all existing usages pinned.
+Editing the definition directly leaves existing pins unchanged.
 The regular history panel supports preview and restore; restoring creates a new latest revision.
 The canvas shows the selected instance's live row counts, workers, execution state and runtime, including nested macros.
 Changing the viewed graph clears its execution statistics. **Save editable copy** creates an independent definition,
@@ -78,18 +85,25 @@ Unconnected ports remain visible and must be wired or removed before expansion.
 The port's Property panel also exposes an existing operator port. Replacing an internal input connection requires an explicit action.
 Inputs can fan out; each output port has one source. Ports, links and positions use the normal shared graph and Undo/Redo.
 The backend compiles these boundary operators away; they never create runtime workers.
-Use **Choose Form View fields** in the Property panel, or **Edit** in Form View, to select a definition's public
-parameters. The same fields appear on macro usages; a parent can select them for its own Form View.
+In the child’s Property panel, choose **Form View**, then **Show in Form View** on the property.
+Click a lock beside a field to let a parent edit it. This also works while editing a nested child and
+in the Form View **Edit** mode. Purple marks editable fields. A parent can use **Reset to child defaults**
+to clear the overrides on that M-node. For a list, grant
+**Add items** and **Remove items** separately. For example, enable only the value in a Filter predicate to
+let a caller change the limit while keeping the attribute and comparison fixed. Grant both list actions
+to allow replacing the entire list. New structured fields start locked. Existing fields without permission
+settings retain whole-property editing. Each caller's values apply to its own copy during expansion.
+A parent can forward fields to its own Form View subject to the child's restrictions.
 Removing a macro parameter also removes its forwarding Form View fields and saved overrides along the edited parent path.
 Undo/Redo restores those bindings and values, including after autosave; other usages keep their saved revisions.
-A macro definition runs through a workflow. Compilation recursively expands it into ordinary operators.
-Workflow JSON exports include pinned definitions, so importing does not depend on the original deployment.
+Run a workflow directly if it needs no external inputs. Otherwise, supply them through a parent.
+The dashboard and canvas export a flat JSON graph with bound values and ordinary operator links.
+Importing this graph requires no child workflows and does not restore the hierarchy or revision history.
 External datasets and connections still need access on the destination deployment.
 The editor and agent send pinned graphs to the shared Scala compiler in `common/workflow-compiler`.
 Compilation and execution use the same expansion; its returned paths and port mappings drive nested schemas, results and statistics.
 The TypeScript macro package retains the snapshot contract and presentation helpers.
 Agent edits preserve pinned snapshots, and agent compilation and execution use the same expanded operators as the editor.
-Exports share one immutable definition body per version, including the saved boundary operators and connections.
 
 ## Project layout
 

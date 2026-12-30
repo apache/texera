@@ -635,13 +635,17 @@ describe("PropertyEditorComponent", () => {
 
     it("remounts the operator frame when the expose-choosing input changes after first render", fakeAsync(() => {
       component.currentComponent = OperatorPropertyEditFrameComponent;
+      const resize = vi.spyOn(component as any, "updateHeightBasedOnContent");
 
+      const flush = vi.spyOn(workflowActionService.editorChanging$, "next");
       component.ngOnChanges({
         exposeChoosing: { firstChange: false, currentValue: true, previousValue: false, isFirstChange: () => false },
       });
+      expect(flush).toHaveBeenCalled();
       expect(component.currentComponent).toBeNull();
       tick();
 
+      expect(resize).toHaveBeenCalled();
       expect(component.currentComponent).toBe(OperatorPropertyEditFrameComponent);
     }));
 

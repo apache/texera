@@ -18,6 +18,8 @@
  */
 
 import { testMacro } from "../../../../common/testing/macro-graph";
+import { of, throwError } from "rxjs";
+import { WorkflowPersistService } from "../../../../common/service/workflow-persist/workflow-persist.service";
 import {
   mockOperatorGroup,
   mockScanSourceSchema,
@@ -81,11 +83,13 @@ describe("OperatorPanelComponent", () => {
     component = fixture.componentInstance;
   });
 
-  it("finds loaded saved macros through the existing operator search and selection flow", () => {
+  it("pins the revision shown in search when selecting a macro", async () => {
     const actions = TestBed.inject(WorkflowActionService);
     const definition = testMacro("saved", actions.getWorkflowContent().operators, {
       ...actions.getWorkflowContent(),
       name: "Saved 清理",
+      wid: 48,
+      version: 36,
     });
     component.searchInputValue = "Saved 清理";
     component.onInput({ target: { value: "Saved 清理" } } as unknown as Event);
@@ -93,7 +97,9 @@ describe("OperatorPanelComponent", () => {
     TestBed.inject(OperatorMetadataService).registerMacros([definition]);
     TestBed.inject(MacroService).library$.next([definition]);
     expect(component.autocompleteOptions.map(op => op.operatorType)).toContain(macroType(definition));
-    component.onSelectionChange({ nzValue: component.autocompleteOptions[0] } as NzAutocompleteOptionComponent);
+    const pin = vi.spyOn(TestBed.inject(MacroService), "pin").mockResolvedValue(definition);
+    await component.onSelectionChange({ nzValue: component.autocompleteOptions[0] } as NzAutocompleteOptionComponent);
+    expect(pin).toHaveBeenCalledWith(definition, 36);
     expect(
       actions
         .getTexeraGraph()
@@ -102,6 +108,21 @@ describe("OperatorPanelComponent", () => {
     ).toBe(true);
     TestBed.inject(MacroService).library$.next([]);
     expect(component.autocompleteOptions).toEqual([]);
+  });
+
+  it("keeps the canvas unchanged when the server returns a different revision", async () => {
+    const actions = TestBed.inject(WorkflowActionService);
+    const definition = testMacro("Saved", [], { wid: 10, version: 8 });
+    const macros = TestBed.inject(MacroService);
+    TestBed.inject(OperatorMetadataService).registerMacros([definition]);
+    macros.library$.next([definition]);
+    vi.spyOn(macros, "pin").mockResolvedValue({ ...definition, version: 10 });
+    const error = vi.spyOn(TestBed.inject(NotificationService), "error").mockImplementation(() => {});
+    const before = actions.getWorkflowContent();
+    component.onInput({ target: { value: "Saved" } } as unknown as Event);
+    await component.onSelectionChange({ nzValue: component.autocompleteOptions[0] } as NzAutocompleteOptionComponent);
+    expect(actions.getWorkflowContent()).toEqual(before);
+    expect(error).toHaveBeenCalledWith(expect.stringMatching(/revision/i));
   });
 
   it("offers boundary operators only inside a macro and only while that role is missing", () => {
@@ -138,6 +159,55 @@ describe("OperatorPanelComponent", () => {
       TestBed.inject(MacroService).library$.next([definition]);
       fixture.detectChanges();
       expect(panelElement.querySelector(".operator-label[title]")?.getAttribute("title")).toBe("Macro · Revision 2");
+    });
+
+    it("keeps creation controls before the library and shows the revision on the draggable name", () => {
+      const name = "清理 · Price filter with a very long name";
+      const definition = { ...testMacro("macro", [], { version: 64, name }), revision: 2 };
+      TestBed.inject(OperatorMetadataService).registerMacros([definition]);
+      TestBed.inject(MacroService).library$.next([definition]);
+      fixture.detectChanges();
+      const row = panelElement.querySelector<HTMLElement>(".cdk-drag")!;
+      expect(createButton().compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(row.title).toBe(name + " · Revision 2");
+      expect(row.textContent).toContain(name);
+      expect(row.querySelector("small")?.textContent).toContain("Revision 2");
+      expect(row.textContent).not.toContain("64");
+    });
+
+    it("shows an empty library instead of offering a workflow as its own child", () => {
+      vi.spyOn(actions, "getWorkflowMetadata").mockReturnValue({ ...actions.getWorkflowMetadata(), wid: 42 });
+      TestBed.inject(MacroService).library$.next([testMacro("self", [], { wid: 42 })]);
+      component.searchInputValue = "self";
+      component.onInput({ target: { value: "self" } } as unknown as Event);
+      expect(
+        component.availableOperators(component.autocompleteOptions).some(op => op.operatorType.includes("self"))
+      ).toBe(false);
+      fixture.detectChanges();
+      expect(panelElement.querySelector(".operator-label")).toBeNull();
+      expect(panelElement.textContent).toContain("No saved macros yet");
+      expect(panelElement.textContent).not.toContain("Drag a workflow");
+    });
+
+    it("distinguishes a failed catalog request from an empty library and recovers on refresh", async () => {
+      const persist = TestBed.inject(WorkflowPersistService);
+      vi.spyOn(TestBed.inject(NotificationService), "error").mockImplementation(() => {});
+      vi.spyOn(persist, "retrieveMacroCatalog")
+        .mockReturnValueOnce(throwError(() => new Error("offline")))
+        .mockReturnValueOnce(of({ definitions: [], usages: [], errors: ["Unavailable"] }))
+        .mockReturnValueOnce(of({ definitions: [], usages: [], errors: [] }));
+      await panel.refresh();
+      fixture.detectChanges();
+      expect(panelElement.textContent).toContain("Could not load workflows");
+      expect(panelElement.textContent).not.toContain("No saved macros yet");
+      await panel.refresh();
+      fixture.detectChanges();
+      expect(panelElement.textContent).toContain("Some workflows are unavailable");
+      expect(panelElement.textContent).not.toContain("No saved macros yet");
+      await panel.refresh();
+      fixture.detectChanges();
+      expect(panelElement.textContent).toContain("No saved macros yet");
+      expect(panelElement.textContent).not.toContain("Some workflows are unavailable");
     });
 
     it("explains empty selection and read-only state without hiding the library", () => {

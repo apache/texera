@@ -22,37 +22,7 @@
   <nz-collapse-panel
     nzHeader="Macros"
     (nzActiveChange)="$event && refresh()">
-    <div class="section-header">
-      <span class="muted">Saved macros</span>
-      <button
-        nz-button
-        nzSize="small"
-        type="button"
-        aria-label="Refresh library"
-        (click)="refresh()"
-        [nzLoading]="busy">
-        Refresh
-      </button>
-    </div>
-    <p
-      *ngIf="!busy && !macros.library$.value.length"
-      class="empty-state">
-      No saved macros yet. Create one from a selection below.
-    </p>
-    <p
-      *ngIf="macros.library$.value.length"
-      class="muted">
-      Drag a macro onto the canvas.
-    </p>
-    <div
-      *ngFor="let definition of macros.library$.value; trackBy: trackDefinition"
-      class="operator-label"
-      [title]="definition.name + ' · ' + revisionLabel(definition)">
-      <texera-operator-label [operator]="metadata.getOperatorSchema(type(definition))"></texera-operator-label>
-    </div>
-    <form
-      class="content-section"
-      (ngSubmit)="create()">
+    <form (ngSubmit)="create()">
       <label for="macro-name">Create a macro</label>
       <p
         class="muted"
@@ -70,6 +40,7 @@
       <button
         nz-button
         nzType="primary"
+        nzSize="small"
         nzBlock
         type="submit"
         data-action="create"
@@ -77,6 +48,54 @@
         [disabled]="!canModify || busy || !name.trim() || !selected.length">
         Create from selection
       </button>
+      <button
+        *ngIf="!actions.getMacroInterface()"
+        type="button"
+        nz-button
+        nzSize="small"
+        nzBlock
+        [disabled]="busy || !canModify"
+        (click)="exposePorts()">
+        Expose workflow ports
+      </button>
     </form>
+    <div class="section-header">
+      <span>Reusable workflows</span>
+      <button
+        nz-button
+        nzType="text"
+        nzSize="small"
+        type="button"
+        title="Refresh library"
+        aria-label="Refresh library"
+        (click)="refresh()"
+        [nzLoading]="busy">
+        <span
+          nz-icon
+          nzType="reload"></span>
+      </button>
+    </div>
+    @if (macros.catalogState !== "ready" && !busy) {
+    <p
+      class="muted"
+      role="status">
+      {{ macros.catalogState === "failed" ? "Could not load workflows." : "Some workflows are unavailable." }}
+    </p>
+    } @for (definition of available; track type(definition)) {
+    <texera-operator-label
+      [operator]="metadata.getOperatorSchema(type(definition))"
+      [tooltip]="definition.name + ' · ' + revisionLabel(definition)">
+      <span class="workflow-name">
+        {{ definition.name }}
+        <small>{{ revisionLabel(definition) }}</small>
+      </span>
+    </texera-operator-label>
+    } @empty {
+    <p
+      *ngIf="!busy && macros.catalogState === 'ready'"
+      class="muted">
+      No saved macros yet.
+    </p>
+    }
   </nz-collapse-panel>
 </nz-collapse>

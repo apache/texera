@@ -43,7 +43,7 @@ import { WorkflowGraphReadonly } from "../workflow-graph/model/workflow-graph";
 import { serializePortIdentity } from "../../../common/util/port-identity-serde";
 import { addCompilationError, areAllPortSchemasEqual } from "../../../common/util/workflow-compilation-utils";
 import { parseLogicalOperatorPortID } from "../../../common/util/logical-operator-port-serde";
-import { isMacro, compiledInputLinks, macroSchema } from "../../../common/util/workflow-macro";
+import { isMacro, compiledInputLinks, macroSchema, schemaReference } from "../../../common/util/workflow-macro";
 import { portOrdinal } from "@texera/workflow-macros";
 
 import { MacroDraftRequest, MacroNavigationService } from "../macro/macro-navigation.service";
@@ -80,6 +80,7 @@ export class WorkflowCompilingService {
     doc: object;
     inputLinks: (id: string) => OperatorLink[];
     schemas: Record<string, OperatorPortSchemaMap>;
+    bound: Map<string, OperatorPredicate["operatorProperties"]>;
   };
   private compilationStateInfoChangedStream = new ReplaySubject<CompilationState>(1);
   private macroSchemas = new Map<string, OperatorSchema>();
@@ -137,7 +138,12 @@ export class WorkflowCompilingService {
                     ? this.macros.compilationContext(response.macroExpansion, content, overrides)
                     : undefined;
                 this.macroInputs = context
-                  ? { doc, inputLinks: context.inputLinks, schemas: response.operatorOutputSchemas }
+                  ? {
+                      doc,
+                      inputLinks: context.inputLinks,
+                      schemas: response.operatorOutputSchemas,
+                      bound: new Map(context.local.content.operators.map(op => [op.operatorID, op.operatorProperties])),
+                    }
                   : undefined;
                 const remap = <T>(values: Record<string, T>): Record<string, T> =>
                   Object.fromEntries(
@@ -164,6 +170,7 @@ export class WorkflowCompilingService {
           }).pipe(
             catchError((error: unknown) => {
               this.macroSchemas.clear();
+              this.macroInputs = undefined;
               const graph = this.workflowActionService.getTexeraGraph();
               const operatorID =
                 graph.getAllOperators().find(isMacro)?.operatorID ??
@@ -282,17 +289,19 @@ export class WorkflowCompilingService {
           this.macroSchemas.get(operatorID) ??
           WorkflowCompilingService.setOperatorInputAttrs(currentDynamicSchema, inputSchema);
 
-        // Now that the list of input attributes is known, drop any operator property
-        // values that reference attributes which no longer exist in the input schema (e.g. a copy-pasted
-        // operator wired to a different upstream, or an operator re-wired to a new source). Otherwise
-        // these old references cause a compile error that survives even after clearing properties.
+        // Caller schemas supply choices in a nested editor. Cleaning the saved
+        // defaults against one caller's columns would change every future use.
         const operator = this.workflowActionService.getTexeraGraph().getOperator(operatorID);
-        const { value: cleanedProperties, changed } = WorkflowCompilingService.dropInvalidAttributeValues(
-          newDynamicSchema.jsonSchema,
-          operator.operatorProperties
-        );
-        if (changed) {
-          this.workflowActionService.setOperatorProperty(operatorID, cleanedProperties);
+        if (this.macros.parents.length) {
+          const bound = this.macroInputs?.bound.get(operatorID);
+          if (bound && inputSchema && !isMacro(operator))
+            includeSavedColumns(newDynamicSchema.jsonSchema, operator.operatorProperties, bound);
+        } else {
+          const { value, changed } = WorkflowCompilingService.dropInvalidAttributeValues(
+            newDynamicSchema.jsonSchema,
+            operator.operatorProperties
+          );
+          if (changed) this.workflowActionService.setOperatorProperty(operatorID, value);
         }
       } else {
         // otherwise, the input attributes of the operator is unknown
@@ -622,4 +631,38 @@ export class WorkflowCompilingService {
   public getCompilationStateInfoChangedStream(): Observable<CompilationState> {
     return this.compilationStateInfoChangedStream.asObservable();
   }
+}
+
+/** Keep the child's selected column visible when this call binds a different one.
+ * Only the editor's fresh schema is extended. The compiler checks the bound values. */
+function includeSavedColumns(root: CustomJSONSchema7, defaults: unknown, bound: unknown): void {
+  function visit(
+    node: CustomJSONSchema7 | boolean | undefined,
+    saved: unknown,
+    used: unknown,
+    columnItem = false
+  ): void {
+    if (!node || typeof node === "boolean" || saved == null || saved === used) return;
+    const field = node.$ref ? schemaReference(root, node.$ref) : node;
+    if (!field) return;
+    if (Array.isArray(saved)) {
+      if (!Array.isArray(field.items)) {
+        const item = field.items;
+        saved.forEach((value, i) =>
+          visit(item, value, Array.isArray(used) ? used[i] : undefined, field.autofill === "attributeNameList")
+        );
+      }
+    } else if (typeof saved === "object") {
+      for (const [key, value] of Object.entries(saved))
+        visit(field.properties?.[key], value, (used as Record<string, unknown> | undefined)?.[key]);
+    } else if (
+      (columnItem || field.autofill === "attributeName") &&
+      typeof saved === "string" &&
+      field.enum &&
+      !field.enum.includes(saved)
+    ) {
+      field.enum.push(saved);
+    }
+  }
+  visit(root, defaults, bound);
 }

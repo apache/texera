@@ -24,7 +24,10 @@ import { FileSaverService } from "../file/file-saver.service";
 import { NotificationService } from "../../../../common/service/notification/notification.service";
 import { DatasetService } from "../dataset/dataset.service";
 import { ModelService } from "../model/model.service";
-import { WorkflowPersistService } from "src/app/common/service/workflow-persist/workflow-persist.service";
+import {
+  WorkflowPersistService,
+  workflowForExport,
+} from "src/app/common/service/workflow-persist/workflow-persist.service";
 import JSZip from "jszip";
 import { exportedWorkflow, Workflow } from "../../../../common/type/workflow";
 import { HttpClient, HttpResponse } from "@angular/common/http";
@@ -315,6 +318,11 @@ export class DownloadService {
    */
   private retrieveWorkflowItem(id: number, name: string): Observable<DownloadableItem> {
     return this.workflowPersistService.retrieveWorkflow(id).pipe(
+      switchMap(({ content, defaultView }) =>
+        workflowForExport(this.workflowPersistService, content).pipe(
+          map(expanded => ({ content: expanded, defaultView }))
+        )
+      ),
       map(({ content, defaultView }) => {
         // The one export shape (see exportedWorkflow), shared with the canvas menu's export, so
         // either file uploads alike.

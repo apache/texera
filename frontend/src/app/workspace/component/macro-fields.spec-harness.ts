@@ -119,6 +119,44 @@ export function nestedMacroFieldTests(
     }
   );
 
+  it("keeps the Filter column and comparison locked through two M-nodes", () => {
+    const predicates = [{ attribute: "price", condition: "<", value: "5" }];
+    const schema = testNestedMacroSchema(
+      {
+        ...mockScanSourceSchema,
+        operatorType: "Filter",
+        jsonSchema: {
+          type: "object",
+          properties: {
+            predicates: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  attribute: { type: "string" },
+                  condition: { type: "string" },
+                  value: { type: "string" },
+                },
+              },
+            },
+          },
+        },
+      },
+      { predicates },
+      { editable: ["/0/value"], add: [], remove: [] }
+    );
+    const key = "field-2-0";
+    const { field } = render(schema, { [key]: predicates }, key);
+    expect(field.type).toBe("parameter-list");
+    expect(field.props).toMatchObject({ canAdd: false, canRemove: false });
+    const row = (field.fieldArray as (f: FormlyFieldConfig) => FormlyFieldConfig)(field);
+    expect(row.fieldGroup!.map(child => [child.key, !!child.props?.disabled])).toEqual([
+      ["attribute", true],
+      ["condition", true],
+      ["value", false],
+    ]);
+  });
+
   it("evaluates nested toggle, dependency and validation rules on the exposed field", () => {
     vi.spyOn(compiler(), "getOperatorInputSchemaMap").mockReturnValue({
       "0_false": [{ attributeName: "eventTime", attributeType: "timestamp" }],

@@ -1443,6 +1443,20 @@ describe("WorkflowFormComponent", () => {
       expect(field.props.label).toBe("How many");
     });
 
+    it("offers per-item locks when the author edits a multi-select list", () => {
+      build(formViewWorkflow).ngOnInit();
+      h.formlyJsonschema.toFieldConfig = () => ({
+        fieldGroup: [{ key: "attributes", type: "enum", props: { multiple: true, options: ["price"] } }],
+      });
+      const keys = { id: "keys", operatorID: "op-1", propertyKey: "attributes", displayName: "Keys" };
+      expect(expose(keys).type).toBe("enum");
+      component.authoring = true;
+      const field = expose(keys);
+      expect(field.type).toBe("array");
+      expect(field.fieldArray.type).toBe("enum");
+      expect(field.props.labelsGroup).toBe(true);
+    });
+
     it("renames and hides an overridden sub-field of an object property", () => {
       build(formViewWorkflow).ngOnInit();
 
@@ -2274,15 +2288,19 @@ describe("WorkflowFormComponent", () => {
       h.validationStream.next({ errors: {}, workflowEmpty: false });
     };
 
-    it.each([true, false])("disables macro definition execution regardless of validity (%s)", valid => {
+    it.each([true, false])("requires a caller only for open workflow inputs (%s)", valid => {
       build(formViewWorkflow).ngOnInit();
       makeReady();
-      workflowActionService.getMacroInterface.mockReturnValue({ id: "macro", inputs: [], outputs: [] });
+      workflowActionService.getMacroInterface.mockReturnValue({
+        id: "macro",
+        inputs: [{ portID: "in", targets: [] }],
+        outputs: [],
+      });
       component.isWorkflowValid = valid;
       expect(component.runButtonState).toEqual({ label: "Run in workflow", icon: "caret-right", disabled: true });
       component.onRun();
       expect(h.executeWorkflowService.executeWorkflow).not.toHaveBeenCalled();
-      workflowActionService.getMacroInterface.mockReturnValue(undefined);
+      workflowActionService.getMacroInterface.mockReturnValue({ id: "macro", inputs: [], outputs: [] });
       component.isWorkflowValid = true;
       expect(component.runButtonState).toEqual({ label: "Run", icon: "caret-right", disabled: false });
     });

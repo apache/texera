@@ -56,7 +56,7 @@ import org.apache.texera.dao.jooq.generated.Tables.OPERATOR_EXECUTIONS
 import org.apache.texera.common.compiler.model.LogicalPlanPojo
 import org.apache.texera.web.model.websocket.request.WorkflowExecuteRequest
 import org.apache.texera.common.compiler.model.LogicalLink
-import org.apache.texera.web.service.WorkflowService
+import org.apache.texera.web.service.{WorkflowRunPlan, WorkflowService}
 import org.apache.texera.web.storage.ExecutionStateStore.updateWorkflowState
 
 import java.net.URI
@@ -155,15 +155,12 @@ class SyncExecutionResource extends LazyLogging {
 
     try {
       // Validate the complete pinned graph before touching an existing execution.
-      require(
-        !request.logicalPlan.macroContent.exists(_.hasNonNull("macroInterface")),
-        "Run macro definitions inside a workflow"
-      )
-      val normalized = request.logicalPlan.normalized
+      val plan = WorkflowRunPlan.resolve(request.logicalPlan, user.getUid)
+      val normalized = plan.normalized
       val targetOperatorIds =
         if (request.logicalPlan.macroContent.isDefined) normalized.opsToViewResult
         else request.targetOperatorIds
-      val resultPorts = request.logicalPlan.macroResultPorts
+      val resultPorts = plan.macroResultPorts
       val effectiveLogicalPlan = computeSubDAGIfNeeded(normalized, targetOperatorIds)
 
       val workflowService = WorkflowService.getOrCreate(
@@ -198,7 +195,7 @@ class SyncExecutionResource extends LazyLogging {
         executeRequest,
         Some(user.getUser),
         new URI(s"sync-execution://$workflowId"),
-        macroSnapshot = request.logicalPlan.macroContent
+        macroSnapshot = plan.macroContent
       )
 
       val executionService = workflowService.executionService.getValue

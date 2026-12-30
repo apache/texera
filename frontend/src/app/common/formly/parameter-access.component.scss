@@ -1,0 +1,83 @@
+/**
+ * Licensed to the Apache Software Foundation (ASF) under one
+ * or more contributor license agreements.  See the NOTICE file
+ * distributed with this work for additional information
+ * regarding copyright ownership.  The ASF licenses this file
+ * to you under the Apache License, Version 2.0 (the
+ * "License"); you may not use this file except in compliance
+ * with the License.  You may obtain a copy of the License at
+ *
+ *   http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing,
+ * software distributed under the License is distributed on an
+ * "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ * KIND, either express or implied.  See the License for the
+ * specific language governing permissions and limitations
+ * under the License.
+ */
+
+:host {
+  display: block;
+  min-width: 0;
+}
+
+.unit {
+  position: relative;
+}
+
+.state {
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: 24px;
+  color: rgba(0, 0, 0, 0.45);
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+:host-context(.dynamic-fields) ::ng-deep .unit > formly-wrapper-nz-form-field > .ant-form-item {
+  width: 100%;
+  padding-right: 0;
+  margin-bottom: 4px;
+}
+
+:host ::ng-deep .with-access .ant-form-item-label {
+  padding-right: 24px;
+}
+
+:host ::ng-deep .editable {
+  .state:enabled,
+  .ant-input:enabled,
+  .ant-input-number:not(.ant-input-number-disabled) input,
+  .ant-select:not(.ant-select-disabled) .ant-select-selection-item {
+    color: #722ed1;
+  }
+}
+
+.inherited-default,
+.list-policy small {
+  display: block;
+  color: rgba(0, 0, 0, 0.55);
+  overflow-wrap: anywhere;
+  font-size: 12px;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin-bottom: 4px;
+  label {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    cursor: pointer;
+  }
+}

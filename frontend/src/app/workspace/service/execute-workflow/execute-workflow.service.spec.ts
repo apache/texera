@@ -20,6 +20,7 @@ import { testPort, testMacro, expansionFixture, setMacroGraph } from "../../../c
 import { testBinding, testLink } from "../../../common/testing/workflow-graph";
 
 import { MacroExpansionService } from "../macro/macro-expansion.service";
+import { MacroNavigationService } from "../macro/macro-navigation.service";
 import "zone.js/testing";
 
 import { DOCUMENT } from "@angular/core";
@@ -208,8 +209,8 @@ describe("ExecuteWorkflowService", () => {
   });
 
   it.each([false, true])(
-    "refuses macro definition execution with external inputs %s, preserving previous results",
-    external => {
+    "checks required external inputs (%s) before preparing the root for execution",
+    async external => {
       const actions = TestBed.inject(WorkflowActionService);
       actions.addOperator(mockScanPredicate, { x: 0, y: 0 });
       setMacroGraph(actions, {
@@ -219,17 +220,57 @@ describe("ExecuteWorkflowService", () => {
       });
       const before = actions.getWorkflowContent();
       const run = watchRun();
+      if (!external) {
+        const expansion = vi
+          .spyOn(TestBed.inject(MacroExpansionService), "expand")
+          .mockRejectedValue(new Error("preflight reached"));
+        await service.executeWorkflow("root");
+        expect(expansion).toHaveBeenCalledWith(before);
+        expect(run.error).toHaveBeenCalledWith("preflight reached");
+        return;
+      }
       service.executeWorkflow("macro");
       service.executeWorkflow("macro", mockScanPredicate.operatorID);
       service.executeWorkflowWithReplay({ eid: 42, interaction: "step-3" });
       expect(run.error).toHaveBeenCalledTimes(3);
-      expect(run.error).toHaveBeenCalledWith("A macro runs through a workflow. Add it to a workflow to execute it.");
+      expect(run.error).toHaveBeenCalledWith("Add this macro to a workflow, then run that workflow.");
       expect(run.send).not.toHaveBeenCalled();
       expect(run.reset).not.toHaveBeenCalled();
       expect(run.resetStatus).not.toHaveBeenCalled();
       expect(actions.getWorkflowContent()).toEqual(before);
     }
   );
+
+  it("only sends the latest replay if selections overlap during the debounce", fakeAsync(() => {
+    const { send } = watchRun();
+    service.executeWorkflowWithReplay({ eid: 2, interaction: "first" });
+    service.executeWorkflowWithReplay({ eid: 3, interaction: "latest" });
+    tick(FORM_DEBOUNCE_TIME_MS + 1);
+    const requests = send.mock.calls.filter(([type]) => type === "WorkflowExecuteRequest");
+    expect(requests).toHaveLength(1);
+    expect(requests[0][1]).toMatchObject({ replayFromExecution: { eid: 3, interaction: "latest" } });
+  }));
+
+  it.each([false, true])("ignores superseded macro compilation (failed = %s)", async failed => {
+    const actions = TestBed.inject(WorkflowActionService);
+    actions.addOperator(mockScanPredicate, { x: 0, y: 0 });
+    setMacroGraph(actions, {
+      id: "macro",
+      inputs: [],
+      outputs: [testPort("result", mockScanPredicate.operatorID, "output-0")],
+    });
+    const expand = vi.spyOn(TestBed.inject(MacroExpansionService), "expand");
+    if (failed) expand.mockRejectedValueOnce(new Error("first"));
+    else expand.mockResolvedValueOnce(expansionFixture(actions.getWorkflowContent(), []));
+    expand.mockRejectedValueOnce(new Error("latest"));
+    const run = watchRun();
+    const first = service.executeWorkflowWithReplay({ eid: 2, interaction: "first" });
+    const latest = service.executeWorkflowWithReplay({ eid: 3, interaction: "latest" });
+    expect(await Promise.all([first, latest])).toEqual([false, false]);
+    expect(run.error).toHaveBeenCalledTimes(1);
+    expect(run.error).toHaveBeenCalledWith("latest");
+    expect(run.reset).not.toHaveBeenCalled();
+  });
 
   it("reports a missing macro bundle without throwing or resetting the execution", async () => {
     const actions = TestBed.inject(WorkflowActionService);
@@ -245,6 +286,72 @@ describe("ExecuteWorkflowService", () => {
     await service.executeWorkflow("Broken");
     expect(error).toHaveBeenCalledWith(expect.stringContaining("Missing macro version"));
     expect(reset).not.toHaveBeenCalled();
+  });
+
+  it("uses the executed revision for followed workers, regions and failures and refuses stale paused edits", async () => {
+    const actions = TestBed.inject(WorkflowActionService);
+    const status = TestBed.inject(WorkflowStatusService);
+    const expansions = TestBed.inject(MacroExpansionService);
+    TestBed.inject(MacroNavigationService);
+    const pin = testMacro("child", [mockScanPredicate], { wid: 12 });
+    const latest = testMacro("child", [mockSentimentPredicate], { wid: 12, version: 2 });
+    actions.setMacroDependencies([pin]);
+    actions.addOperator({ ...macroInstance(pin, "call"), followLatest: true }, { x: 0, y: 0 });
+    const preview = actions.getWorkflowContent();
+    const run = {
+      ...preview,
+      operators: [{ ...macroInstance(latest, "call"), followLatest: true }],
+      macroDependencies: [latest],
+    };
+    expansions.remember(preview, expansionFixture(preview, [[["call", "old"], mockScanPredicate]]));
+    const actual = expansionFixture(run, [[["call", "new"], mockSentimentPredicate]]);
+    const [operatorId] = Object.keys(actual.paths);
+    status.setExternalStatus({}, run);
+    const updates = observeRegions();
+    emitRegions([[1, [operatorId]]]);
+    emitWsEvent({ type: "WorkerAssignmentUpdateEvent", operatorId, workerIds: ["new-worker"] });
+    const error = {
+      message: "failed",
+      details: "",
+      operatorId,
+      workerId: "w",
+      type: { name: "Error" },
+      timestamp: { nanos: 0, seconds: 1 },
+    };
+    emitWsEvent({ type: "WorkflowErrorEvent", fatalErrors: [error] });
+    expect(service.getWorkerIds("call")).toEqual([]);
+    expansions.remember(run, actual);
+    expect(updates.at(-1)?.regions).toEqual([[1, ["call"]]]);
+    expect(service.getWorkerIds("call")).toEqual(["new-worker"]);
+    expect(service.getErrorMessages()).toMatchObject([{ operatorId: "call" }]);
+    (service as any).currentState = { state: ExecutionState.Paused };
+    const send = vi.spyOn(TestBed.inject(WorkflowWebsocketService), "send");
+    await expect(service.modifyOperatorLogic("call")).rejects.toThrow(/revision/);
+    expect(send).not.toHaveBeenCalled();
+  });
+
+  it("checks followed descendants even when the paused outer call is pinned", async () => {
+    const actions = TestBed.inject(WorkflowActionService);
+    const status = TestBed.inject(WorkflowStatusService);
+    const nested = (version: number) => {
+      const leaf = testMacro("leaf", [mockScanPredicate], { wid: 12, version });
+      const parent = testMacro("parent", [{ ...macroInstance(leaf, "inner"), followLatest: true }]);
+      return [parent, leaf];
+    };
+    const definitions = nested(1);
+    actions.setMacroDependencies(definitions);
+    actions.addOperator(macroInstance(definitions[0], "outer"), { x: 0, y: 0 });
+    const content = actions.getWorkflowContent();
+    const result = expansionFixture(content, [[["outer", "inner", mockScanPredicate.operatorID], mockScanPredicate]]);
+    TestBed.inject(MacroExpansionService).remember(content, result);
+    (service as any).currentState = { state: ExecutionState.Paused };
+    const send = vi.spyOn(TestBed.inject(WorkflowWebsocketService), "send");
+    status.setExternalStatus({}, { ...content, macroDependencies: nested(2) });
+    await expect(service.modifyOperatorLogic("outer")).rejects.toThrow(/revision/);
+    expect(send).not.toHaveBeenCalled();
+    status.setExternalStatus({}, content);
+    await service.modifyOperatorLogic("outer");
+    expect(send).toHaveBeenCalledOnce();
   });
 
   it("reconfigures a paused macro using backend leaves and rejects missing versions before sending", async () => {
@@ -632,7 +739,8 @@ describe("ExecuteWorkflowService", () => {
     expect(logicalPlanSpy).toHaveBeenCalledWith(
       service["workflowActionService"].getTexeraGraph(),
       targetOperatorId,
-      []
+      [],
+      undefined
     );
     expect(settingsSpy).toHaveBeenCalled();
     expect(resetExecutionStateSpy).toHaveBeenCalled();
@@ -665,7 +773,8 @@ describe("ExecuteWorkflowService", () => {
     expect(logicalPlanSpy).toHaveBeenCalledWith(
       service["workflowActionService"].getTexeraGraph(),
       targetOperatorId,
-      []
+      [],
+      undefined
     );
     expect(resetExecutionStateSpy).not.toHaveBeenCalled();
     expect(resetStatusSpy).not.toHaveBeenCalled();
@@ -945,7 +1054,12 @@ describe("ExecuteWorkflowService", () => {
 
     service.executeWorkflowWithReplay(replayInfo);
 
-    expect(logicalPlanSpy).toHaveBeenCalledWith(service["workflowActionService"].getTexeraGraph(), undefined, []);
+    expect(logicalPlanSpy).toHaveBeenCalledWith(
+      service["workflowActionService"].getTexeraGraph(),
+      undefined,
+      [],
+      undefined
+    );
     expect(resetExecutionStateSpy).toHaveBeenCalled();
     expect(resetStatusSpy).toHaveBeenCalled();
     expect(sendExecutionRequestSpy).toHaveBeenCalledWith(
@@ -958,6 +1072,22 @@ describe("ExecuteWorkflowService", () => {
   });
 
   // ---- sendExecutionRequest branches ---------------------------------------------------------
+
+  it("can cancel a queued replay and resend the same request", fakeAsync(() => {
+    const { send } = watchRun();
+    const replay = { eid: 1, interaction: "step" };
+    const settings = TestBed.inject(WorkflowActionService).getWorkflowSettings();
+    service.sendExecutionRequest("old", {} as LogicalPlan, settings, false, replay);
+    expect(service.cancelPendingReplay()).toBe(true);
+    service.sendExecutionRequest("retry", {} as LogicalPlan, settings, false, replay);
+    tick(FORM_DEBOUNCE_TIME_MS + 1);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledWith(
+      "WorkflowExecuteRequest",
+      expect.objectContaining({ executionName: "retry", replayFromExecution: replay })
+    );
+    expect(service.cancelPendingReplay()).toBe(false);
+  }));
 
   it("sendExecutionRequest includes the selected computing unit id in the request", fakeAsync(() => {
     vi.spyOn(service["computingUnitStatusService"], "getSelectedComputingUnitValue").mockReturnValue({

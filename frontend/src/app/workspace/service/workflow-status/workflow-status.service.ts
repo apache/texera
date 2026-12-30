@@ -93,10 +93,17 @@ export class WorkflowStatusService {
       if (event.type === "WorkflowStateEvent") {
         const state = ExecutionState[event.state];
         if (event.executionId && event.executionId !== this.runtimeExecutionId) {
+          // On reconnect Amber replays the statistics store before the metadata store.
+          // Associate that first packet with its ID, but never carry it into another run.
+          const replay =
+            this.wireState === ExecutionState.Uninitialized &&
+            this.runtimeExecutionId === undefined &&
+            !this.preparedExecution &&
+            !this.runtimeContent;
           this.runtimeEpoch++;
           this.runtimeContent = undefined;
           this.runtimeExecutionId = event.executionId;
-          this.ingestRuntimeStatus({});
+          this.ingestRuntimeStatus(replay ? this.rawStatus : {});
         } else if (!event.executionId && isNotInExecution(this.wireState) && !isNotInExecution(state)) {
           this.runtimeEpoch++;
           if (!this.preparedExecution) this.runtimeContent = undefined;

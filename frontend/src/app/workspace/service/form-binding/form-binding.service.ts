@@ -18,6 +18,7 @@
  */
 
 import { Injectable } from "@angular/core";
+import { memoize } from "lodash-es";
 import { BehaviorSubject, Observable } from "rxjs";
 import { v4 as uuid } from "uuid";
 import { CustomJSONSchema7 } from "../../types/custom-json-schema.interface";
@@ -26,6 +27,7 @@ import { FormFieldBinding, FormFieldOverride, FormBindingConfig } from "../../..
 import { OperatorMetadataService } from "../operator-metadata/operator-metadata.service";
 import { DynamicSchemaService } from "../dynamic-schema/dynamic-schema.service";
 import { WorkflowActionService } from "../workflow-graph/model/workflow-action.service";
+import { isMacro } from "../../../common/util/workflow-macro";
 
 /** A binding paired with the operator field that renders it. */
 export interface ResolvedField {
@@ -94,19 +96,18 @@ export class FormBindingService {
   }
 
   /** The binding for one operator property, if it is currently exposed on the form. */
-  private findBinding(operatorID: string, propertyKey: string): FormFieldBinding | undefined {
+  public findBinding(operatorID: string, propertyKey: string): FormFieldBinding | undefined {
     return this.getConfig().fields.find(p => p.operatorID === operatorID && p.propertyKey === propertyKey);
   }
 
-  /**
-   * Expose an operator property on the form. A no-op if it is already exposed; the display
-   * name starts from the schema's title so the author begins with a readable label.
-   */
+  /** A new binding starts with the schema label and the child's existing value. */
   public addBinding(operatorID: string, propertyKey: string): void {
-    if (this.findBinding(operatorID, propertyKey)) {
-      return;
-    }
-    const schema = this.propertySchema(operatorID, propertyKey);
+    if (this.findBinding(operatorID, propertyKey)) return;
+    const operator = this.getOperator(operatorID);
+    const schema = this.operatorSchemaProperties(operatorID, operator)[propertyKey];
+    const value = operator?.operatorProperties?.[propertyKey] ?? schema?.default;
+    const structured =
+      (value != null && typeof value === "object") || schema?.type === "object" || schema?.type === "array";
     this.setFields([
       ...this.getConfig().fields,
       {
@@ -114,42 +115,22 @@ export class FormBindingService {
         operatorID,
         propertyKey,
         displayName: (schema?.title as string) || propertyKey,
-        // Deliberately not seeded from the schema's description. That text describes the
-        // operator to whoever wired it up -- "Multiple string key/value pairs" -- and
-        // appearing unbidden under a reader's input it is worse than nothing: it reads
-        // as guidance the author never wrote and cannot be told apart from guidance
-        // they did. Empty until the author has something to say.
-        helpText: undefined,
+        ...(structured ? { permissions: { editable: [], add: [], remove: [] } } : {}),
       },
     ]);
   }
 
-  /**
-   * Apply an override to one field. An entry that no longer says anything is deleted
-   * rather than left as an empty object, so the saved definition stays a record of the
-   * author's decisions instead of accumulating every field they happened to look at.
-   */
+  /** Clearing the last override restores inheritance for this field. */
   public setFieldOverride(bindingId: string, path: string, patch: Partial<FormFieldOverride>): void {
     const binding = this.getConfig().fields.find(p => p.id === bindingId);
-    if (!binding) {
-      return;
-    }
+    if (!binding) return;
     const merged: FormFieldOverride = { ...(binding.overrides?.[path] ?? {}), ...patch };
-    // Keep only values that actually say something, so an explicit `undefined`/`false`/empty
-    // in the patch clears the key rather than leaving a hollow override behind.
-    if (merged.displayName === undefined || merged.displayName.trim() === "") {
-      delete merged.displayName;
-    }
-    if (merged.hidden !== true) {
-      delete merged.hidden;
-    }
+    if (!merged.displayName?.trim()) delete merged.displayName;
+    if (merged.hidden !== true) delete merged.hidden;
     const overrides = { ...(binding.overrides ?? {}) };
-    if (Object.keys(merged).length === 0) {
-      delete overrides[path];
-    } else {
-      overrides[path] = merged;
-    }
-    this.updateBinding(bindingId, { overrides: Object.keys(overrides).length > 0 ? overrides : undefined });
+    if (Object.keys(merged).length) overrides[path] = merged;
+    else delete overrides[path];
+    this.updateBinding(bindingId, { overrides: Object.keys(overrides).length ? overrides : undefined });
   }
 
   public isExposed(operatorID: string, propertyKey: string): boolean {
@@ -158,14 +139,9 @@ export class FormBindingService {
 
   /** Add or remove an input from the form, driven by the property editor's tick box. */
   public setExposed(operatorID: string, propertyKey: string, exposed: boolean): void {
-    if (exposed) {
-      this.addBinding(operatorID, propertyKey);
-      return;
-    }
+    if (exposed) return this.addBinding(operatorID, propertyKey);
     const existing = this.findBinding(operatorID, propertyKey);
-    if (existing) {
-      this.removeBinding(existing.id);
-    }
+    if (existing) this.removeBinding(existing.id);
   }
 
   /** Move an input to a new position; array order is what the form renders. */
@@ -178,29 +154,21 @@ export class FormBindingService {
     this.setFields(fields);
   }
 
-  /**
-   * Choose which steps' results the form shows after a run, as the default for everyone. The saved
-   * list (shownResultIds) is exhaustive: absent, the final steps show, as on the canvas; once the
-   * author has chosen, exactly the listed steps show, and an empty list means none. So the first
-   * choice starts from the default handed in (the final steps at that moment) and flips the one step;
-   * later choices flip within the saved list. One list means nothing can contradict it and "no
-   * results" is a state it can store; the accepted cost is that a step which becomes final after the
-   * author has chosen does not appear by itself. This records the form's own selection only and never
-   * changes the canvas's view-result flags: the picker offers steps whose results are already
-   * materialised, so nothing here needs to touch the graph.
-   */
+  /** Omitted IDs mean the final steps. After the first toggle, even an empty selection is explicit. */
   public toggleShownResult(operatorID: string, defaultIds: readonly string[]): void {
     const shown = this.getConfig().shownResultIds ?? [...defaultIds];
     const next = shown.includes(operatorID) ? shown.filter(id => id !== operatorID) : [...shown, operatorID];
     this.updateConfig({ shownResultIds: next });
   }
 
-  // ---------------------------------------------------------------------------
-  // Values. These are plain operator-property reads and writes.
-  // ---------------------------------------------------------------------------
-
   public readValue(operatorID: string, propertyKey: string): unknown {
-    return this.getOperator(operatorID)?.operatorProperties?.[propertyKey];
+    const operator = this.getOperator(operatorID);
+    return operator && this.fieldValue(operator, propertyKey);
+  }
+
+  private fieldValue(operator: OperatorPredicate, key: string, schema?: CustomJSONSchema7): unknown {
+    if (!isMacro(operator) || Object.hasOwn(operator.operatorProperties, key)) return operator.operatorProperties[key];
+    return (schema ?? this.operatorSchemaProperties(operator.operatorID, operator)[key])?.default;
   }
 
   /**
@@ -219,42 +187,25 @@ export class FormBindingService {
     });
   }
 
-  // ---------------------------------------------------------------------------
-  // Resolution against the live graph.
-  // ---------------------------------------------------------------------------
-
-  /**
-   * Pair every binding with its current value and schema, flagging the ones that no
-   * longer point anywhere. Callers decide what to do with broken ones: the author sees
-   * them so they can be fixed, everyone else does not.
-   */
+  /** Bind all fields on a step to the same live schema. A later pass sees any upstream edits. */
   public resolveFields(): ResolvedField[] {
+    const step = memoize((id: string) => {
+      const operator = this.getOperator(id);
+      const operatorLabel = operator ? this.operatorLabel(operator) : id;
+      const properties = this.operatorSchemaProperties(id, operator);
+      return { operator, operatorLabel, properties };
+    });
     return this.getConfig().fields.map(binding => {
-      const operator = this.getOperator(binding.operatorID);
-      if (!operator) {
-        return {
-          binding,
-          value: undefined,
-          operatorLabel: binding.operatorID,
-          brokenReason: "the step it belonged to was removed from the workflow",
-        };
+      const { operator, operatorLabel, properties } = step(binding.operatorID);
+      const key = binding.propertyKey;
+      const schema = properties[key];
+      if (!operator || !schema) {
+        const brokenReason = operator
+          ? `"${key}" is not a setting of ${operatorLabel}`
+          : "the step it belonged to was removed from the workflow";
+        return { binding, operatorLabel, value: undefined, brokenReason };
       }
-      const label = this.operatorLabel(operator);
-      const schema = this.propertySchema(binding.operatorID, binding.propertyKey);
-      if (!schema) {
-        return {
-          binding,
-          value: undefined,
-          operatorLabel: label,
-          brokenReason: `"${binding.propertyKey}" is not a setting of ${label}`,
-        };
-      }
-      return {
-        binding,
-        value: operator.operatorProperties?.[binding.propertyKey],
-        operatorLabel: label,
-        schema,
-      };
+      return { binding, operatorLabel, schema, value: this.fieldValue(operator, key, schema) };
     });
   }
 
@@ -274,30 +225,23 @@ export class FormBindingService {
     return graph.hasOperator(operatorID) ? graph.getOperator(operatorID) : undefined;
   }
 
-  private operatorSchemaProperties(operatorID: string): Record<string, CustomJSONSchema7> {
-    const operator = this.getOperator(operatorID);
-    if (!operator) {
-      return {};
-    }
-    // The dynamic schema, not the operator's static one. Schema propagation fills in
-    // the list of upstream attribute names, which is what turns an attribute setting
-    // into a dropdown; reading the static schema gave the form a bare text box and
-    // asked people to type a column name from memory.
+  /** Prefer propagated attribute choices. Metadata is available before propagation completes. */
+  private operatorSchemaProperties(
+    operatorID: string,
+    operator = this.getOperator(operatorID)
+  ): Record<string, CustomJSONSchema7> {
+    if (!operator) return {};
     try {
-      const jsonSchema = this.dynamicSchemaService.getDynamicSchema(operatorID).jsonSchema;
+      const { jsonSchema } = this.dynamicSchemaService.getDynamicSchema(operatorID);
       return (jsonSchema.properties ?? {}) as Record<string, CustomJSONSchema7>;
     } catch {
-      // No dynamic entry yet -- fall back so the form still renders something.
+      // The graph may still be waiting for its first schema.
     }
     try {
-      const jsonSchema = this.operatorMetadataService.getOperatorSchema(operator.operatorType).jsonSchema;
+      const { jsonSchema } = this.operatorMetadataService.getOperatorSchema(operator.operatorType);
       return (jsonSchema.properties ?? {}) as Record<string, CustomJSONSchema7>;
     } catch {
       return {};
     }
-  }
-
-  private propertySchema(operatorID: string, propertyKey: string): CustomJSONSchema7 | undefined {
-    return this.operatorSchemaProperties(operatorID)[propertyKey];
   }
 }

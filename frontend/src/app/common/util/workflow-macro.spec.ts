@@ -27,7 +27,7 @@ import {
 
 import { editMacroGraph } from "../../../../../common/workflow-core/src/test/typescript/macro-test-graph";
 
-import { WorkflowContent, exportedWorkflow } from "../type/workflow";
+import { WorkflowContent, exportedWorkflow, FormFieldBinding } from "../type/workflow";
 import { DefaultView } from "../../dashboard/type/workflow-metadata.interface";
 import { OperatorPredicate } from "../../workspace/types/workflow-common.interface";
 import {
@@ -53,6 +53,7 @@ import { mockScanSourceSchema } from "../../workspace/service/operator-metadata/
 import { setFieldBehavior, setHideExpression } from "../formly/formly-utils";
 import { propertyModel } from "../../workspace/util/custom-formly-type";
 import { FormlyFieldConfig } from "@ngx-formly/core";
+import { remapParameterPermissions } from "./parameter-permissions";
 
 const op = (id: string) => testOperator(id, { operatorProperties: { value: "default" } });
 const nativeSchema = (jsonSchema: OperatorSchema["jsonSchema"]): OperatorSchema => ({
@@ -75,7 +76,7 @@ const configuredInstance = (
   id: string,
   operatorProperties: OperatorPredicate["operatorProperties"]
 ) => ({ ...macroInstance(d, id), operatorProperties });
-const macroWithFields = (id: string, operator: OperatorPredicate, ...fields: ReturnType<typeof testField>[]) =>
+const macroWithFields = (id: string, operator: OperatorPredicate, ...fields: FormFieldBinding[]) =>
   testMacro(id, [operator], { formBinding: { fields } });
 
 function conflictingBody(definition: MacroDefinition): MacroDefinition {
@@ -85,6 +86,105 @@ function conflictingBody(definition: MacroDefinition): MacroDefinition {
 }
 
 describe("workflow macros", () => {
+  it("preserves both locks when editing a default through a duplicate value", () => {
+    const rows = (...values: string[]) => values.map(value => ({ column: "price", value }));
+    for (const item of [0, 1]) {
+      const rules = { editable: [`/${item}/value`], add: [], remove: [] };
+      const duplicate = rows("7", "7");
+      const same = remapParameterPermissions(rules, rows("5", "7"), duplicate);
+      expect(same).toEqual(rules);
+      expect(remapParameterPermissions(same, duplicate, rows("7", "11"))).toEqual(rules);
+    }
+  });
+
+  it("keeps author grants with retained rows and leaves new defaults locked", () => {
+    const first = { column: "cost", value: 5 };
+    const second = { column: "価格", value: 7 };
+    const rules = { editable: ["/0/value"], add: [""], remove: [] };
+    expect(remapParameterPermissions(rules, [first, second], [second])).toEqual({ ...rules, editable: [] });
+    expect(remapParameterPermissions(rules, [first, second], [second, first]).editable).toEqual(["/1/value"]);
+    expect(remapParameterPermissions(rules, [first], [second, first]).editable).toEqual(["/1/value"]);
+    expect(remapParameterPermissions(rules, [first], [{ ...first, value: 0 }])).toEqual(rules);
+    expect(remapParameterPermissions(rules, [first], []).editable).toEqual([]);
+  });
+
+  it("does not transfer grants when a child removes one of two indistinguishable defaults", () => {
+    const row = { column: "price", value: 5 };
+    const before = [row, { ...row }, { column: "cost", value: 7 }];
+    const after = [row, before[2]];
+    const rules = { editable: ["/0/value", "/2/column"], add: [], remove: [""] };
+    expect(remapParameterPermissions(rules, before, after)).toEqual({ ...rules, editable: ["/1/column"] });
+    const same = { ...rules, editable: ["/0/value", "/1/value", "/2/column"] };
+    expect(remapParameterPermissions(same, before, after).editable).toEqual(["/0/value", "/1/column"]);
+    expect(remapParameterPermissions(rules, before, before.slice(0, 2)).editable).toEqual(["/0/value"]);
+  });
+
+  it("keeps nested list actions on the same row when a sibling is removed", () => {
+    const row = { "a/b": [false] };
+    const rules = { editable: ["/1/a~1b/0"], add: ["/1/a~1b"], remove: [""] };
+    expect(remapParameterPermissions(rules, [{}, row], [row])).toEqual({
+      editable: ["/0/a~1b/0"],
+      add: ["/0/a~1b"],
+      remove: [""],
+    });
+  });
+
+  it("retains optional scalar and list grants when editing or resetting to omitted defaults", () => {
+    const rules = { editable: ["/0/value"], add: ["/0/keys"], remove: [] };
+    const before = [{ column: "price", value: 5, keys: ["price"] }];
+    const cleared = [{ column: "price" }];
+    expect(remapParameterPermissions(rules, before, cleared)).toEqual(rules);
+    expect(remapParameterPermissions(rules, cleared, [{ column: "cost" }])).toEqual(rules);
+    expect(remapParameterPermissions(rules, [], undefined)).toEqual({ ...rules, editable: [], add: [] });
+  });
+
+  it("restricts forwarded permissions relative to the surviving default", () => {
+    const first = { attribute: "price", value: "5" };
+    const second = { attribute: "cost", value: "6" };
+    const leaf = macroWithFields(
+      "leaf",
+      { ...op("native"), operatorProperties: { value: [first, second] } },
+      {
+        ...testField("native", "value", "rule", "Rule"),
+        permissions: { editable: ["/1/value"], add: [], remove: [""] },
+      }
+    );
+    const inner = macroSchema(leaf, () =>
+      nativeSchema({
+        type: "object",
+        properties: { value: { type: "array", items: { type: "object" } } },
+      })
+    );
+    const nested = configuredInstance(leaf, "nested", { rule: [{ ...second, value: "11" }] });
+    const outer = macroWithFields("outer", nested, {
+      ...testField("nested", "rule", "forward", "Forward"),
+      permissions: { editable: ["/0/value", "/0/attribute"], add: [""], remove: [] },
+    });
+    expect(macroSchema(outer, () => inner).jsonSchema.properties!.forward).toMatchObject({
+      widget: { formlyConfig: { props: { parameterPermissions: { editable: ["/0/value"], add: [], remove: [] } } } },
+    });
+  });
+
+  it("never widens child permissions when forwarding a structured parameter", () => {
+    const restrictions = { editable: ["/0/value"], add: [], remove: [""] };
+    const leaf = macroWithFields("leaf", op("native"), {
+      ...testField("native", "value", "rule", "Rule"),
+      permissions: restrictions,
+    });
+    const native = nativeSchema({
+      type: "object",
+      properties: { value: { type: "array", items: { type: "object" } } },
+    });
+    const inner = macroSchema(leaf, () => native);
+    const outer = macroWithFields("outer", macroInstance(leaf, "nested"), {
+      ...testField("nested", "rule", "forward", "Forward"),
+      permissions: { editable: ["/0/value", "/0/attribute"], add: [""], remove: [] },
+    });
+    expect(macroSchema(outer, () => inner).jsonSchema.properties!.forward).toMatchObject({
+      widget: { formlyConfig: { props: { parameterPermissions: { editable: ["/0/value"], add: [], remove: [] } } } },
+    });
+  });
+
   it("keeps native sibling defaults and required rules through nested exposure and Form View rekeying", () => {
     const leaf = macroWithFields(
       "leaf",
@@ -183,7 +283,7 @@ describe("workflow macros", () => {
   });
 
   it.each([DefaultView.CANVAS, DefaultView.FORM])(
-    "exports selected and nested usages with their captured revisions in %s",
+    "preserves selected and nested pins when serializing the editable document in %s",
     view => {
       const previous = definition(),
         next = definition("clean", 64);
@@ -349,7 +449,8 @@ describe("workflow macros", () => {
         formBinding: testBinding("a", "value", "value", "Value"),
       }
     );
-    const extracted = extractMacro(content, ["a", "b"], "clean");
+    const extracted = extractMacro({ ...content, macroDependencies: [definition("unused")] }, ["a", "b"], "clean");
+    expect(extracted.macroDependencies ?? []).toEqual([]);
     expect(extracted.operators.filter(op => !isMacroTerminal(op)).map(o => o.operatorID)).toEqual(["a", "b"]);
     expect(extracted.links.filter(link => link.source.operatorID === "a")).toEqual([link("a", "b")]);
     expect(extracted.operators).toHaveLength(4);

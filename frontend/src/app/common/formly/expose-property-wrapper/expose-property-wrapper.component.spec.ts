@@ -61,8 +61,8 @@ describe("ExposePropertyWrapperComponent", () => {
     const checkbox = (): HTMLInputElement => fixture.nativeElement.querySelector("input[type=checkbox]");
 
     it.each([
-      { label: "Text", expected: "Show Text on the Form View" },
-      { label: undefined, expected: "Show this property on the Form View" },
+      { label: "Text", expected: "Show Text in Form View" },
+      { label: undefined, expected: "Show this property in Form View" },
     ])("uses the accessible label '$expected' and follows the form control", ({ label, expected }) => {
       const formControl = new FormControl({ value: "text", disabled: true });
       component.field = { formControl, props: { label, isExposed: () => false } };

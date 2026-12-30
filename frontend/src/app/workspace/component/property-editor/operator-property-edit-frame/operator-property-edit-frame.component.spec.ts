@@ -17,7 +17,9 @@
  * under the License.
  */
 
-import { setMacroGraph } from "../../../../common/testing/macro-graph";
+import { setMacroGraph, testMacro, testNestedMacroSchema } from "../../../../common/testing/macro-graph";
+import { testBinding } from "../../../../common/testing/workflow-graph";
+import { macroInstance } from "../../../../common/util/workflow-macro";
 import { ComponentFixture, discardPeriodicTasks, fakeAsync, TestBed, tick } from "@angular/core/testing";
 
 import { conditionalRequiredRules, OperatorPropertyEditFrameComponent } from "./operator-property-edit-frame.component";
@@ -26,16 +28,10 @@ import { WorkflowCompilingService } from "../../../service/compile-workflow/work
 import { ValidationWorkflowService } from "../../../service/validation/validation-workflow.service";
 import { CustomJSONSchema7, ValueRuleSet } from "../../../types/custom-json-schema.interface";
 import { OperatorSchema } from "../../../types/operator-schema.interface";
-import { OperatorMetadataService } from "../../../service/operator-metadata/operator-metadata.service";
-import { StubOperatorMetadataService } from "../../../service/operator-metadata/stub-operator-metadata.service";
 import { FORM_DEBOUNCE_TIME_MS } from "../../../service/execute-workflow/execute-workflow.service";
-import { DatePipe } from "@angular/common";
 import { By } from "@angular/platform-browser";
-import { BrowserAnimationsModule } from "@angular/platform-browser/animations";
-import { AbstractControl, FormControl, FormGroup, FormsModule, ReactiveFormsModule } from "@angular/forms";
-import { FormlyFieldConfig, FormlyModule } from "@ngx-formly/core";
-import { TEXERA_FORMLY_CONFIG } from "../../../../common/formly/formly-config";
-import { HttpClientTestingModule } from "@angular/common/http/testing";
+import { AbstractControl, FormControl, FormGroup } from "@angular/forms";
+import { FormlyFieldConfig } from "@ngx-formly/core";
 import {
   mockHuggingFacePredicate,
   mockLoopEndPredicate,
@@ -60,10 +56,7 @@ import { cloneDeep } from "lodash-es";
 
 import Ajv from "ajv";
 import { COLLAB_DEBOUNCE_TIME_MS } from "../../../../common/formly/collab-wrapper/collab-wrapper/collab-wrapper.component";
-import { FormlyNgZorroAntdModule } from "@ngx-formly/ng-zorro-antd";
 import { ComputingUnitStatusService } from "../../../../common/service/computing-unit/computing-unit-status/computing-unit-status.service";
-import { MockComputingUnitStatusService } from "../../../../common/service/computing-unit/computing-unit-status/mock-computing-unit-status.service";
-import { commonTestProviders } from "../../../../common/testing/test-utils";
 import { DynamicSchemaService } from "../../../service/dynamic-schema/dynamic-schema.service";
 import { NotificationService } from "../../../../common/service/notification/notification.service";
 import { WorkflowGraph } from "../../../service/workflow-graph/model/workflow-graph";
@@ -79,30 +72,9 @@ import { PresetWrapperComponent } from "src/app/common/formly/preset-wrapper/pre
 import * as Y from "yjs";
 import { nestedMacroFieldTests } from "../../macro-fields.spec-harness";
 
-const { marbles } = configure({ run: false });
+import { configurePropertyEditorTestBed } from "./property-editor.spec-harness";
 
-const configurePropertyEditorTestBed = () =>
-  TestBed.configureTestingModule({
-    providers: [
-      WorkflowActionService,
-      {
-        provide: OperatorMetadataService,
-        useClass: StubOperatorMetadataService,
-      },
-      { provide: ComputingUnitStatusService, useClass: MockComputingUnitStatusService },
-      DatePipe,
-      ...commonTestProviders,
-    ],
-    imports: [
-      OperatorPropertyEditFrameComponent,
-      BrowserAnimationsModule,
-      FormsModule,
-      FormlyModule.forRoot(TEXERA_FORMLY_CONFIG),
-      FormlyNgZorroAntdModule,
-      ReactiveFormsModule,
-      HttpClientTestingModule,
-    ],
-  });
+const { marbles } = configure({ run: false });
 
 describe("conditionalRequiredRules", () => {
   it("reads a `then` rule, as Sklearn states it for the text column", () => {
@@ -532,6 +504,16 @@ describe("OperatorPropertyEditFrameComponent", () => {
       const descEl = fixture.debugElement.query(By.css(".operator-description"));
       expect(descEl).toBeTruthy();
       expect(descEl.attributes["nz-tooltip"]).toBeDefined();
+    });
+
+    it("keeps operator help on the title while choosing fields", () => {
+      component.exposeChoosing = true;
+      component.operatorDescription = "Filter help";
+      component.formTitle = "Filter";
+      component.editingTitle = false;
+      fixture.detectChanges();
+      expect(fixture.nativeElement.querySelector(".operator-description")).toBeNull();
+      expect(fixture.nativeElement.querySelector("#formly-title h3").title).toBe("Filter help");
     });
 
     it("should not render .operator-description when description is not set", () => {
@@ -2612,6 +2594,202 @@ describe("OperatorPropertyEditFrameComponent", () => {
       realComponent = realFixture.componentInstance;
     });
 
+    it("keeps only the exposed Filter value enabled when an M-node opens or unlocks", () => {
+      const predicates = [{ attribute: "price", condition: "<", value: "5" }];
+      const schema = testNestedMacroSchema(
+        {
+          ...mockScanSourceSchema,
+          operatorType: "Filter",
+          jsonSchema: {
+            type: "object",
+            properties: {
+              predicates: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: {
+                    attribute: { type: "string" },
+                    condition: { type: "string", enum: ["<", ">"] },
+                    value: { type: "string" },
+                  },
+                },
+              },
+            },
+          },
+        },
+        { predicates },
+        { editable: ["/0/value"], add: [], remove: [] }
+      );
+      realComponent.currentOperatorSchema = schema;
+      realComponent.interactive = true;
+      realComponent.setFormlyFormBinding(schema.jsonSchema);
+      realComponent.formData = { "field-2-0": predicates };
+      realFixture.detectChanges();
+      const disabled = () =>
+        Object.keys(predicates[0]).map(k => realComponent.formlyFormGroup!.get(["field-2-0", "0", k])!.disabled);
+      for (const on of [true, false, true]) {
+        realComponent.setInteractivity(on);
+        realFixture.detectChanges();
+        expect(disabled()).toEqual([true, true, !on]);
+      }
+    });
+
+    it("explains Filter's OR only while the list has multiple predicates", () => {
+      const jsonSchema: CustomJSONSchema7 = {
+        type: "object",
+        properties: {
+          predicates: { type: "array", description: "multiple predicates in OR", items: { type: "string" } },
+        },
+      };
+      realComponent.currentOperatorSchema = { ...mockScanSourceSchema, operatorType: "Filter", jsonSchema };
+      realComponent.setFormlyFormBinding(jsonSchema);
+      for (const predicates of [["first"], ["first", "second"], []]) {
+        realComponent.formData = { predicates };
+        realFixture.detectChanges();
+        expect(!!realComponent.formlyFields![0].fieldGroup![0].props!.description).toBe(predicates.length > 1);
+      }
+    });
+
+    it("rebinds each lock on a programmatic replacement and reset", fakeAsync(() => {
+      const actions = TestBed.inject(WorkflowActionService);
+      const child = testMacro("child", [mockScanPredicate], {
+        formBinding: testBinding(mockScanPredicate.operatorID, "tableName", "names"),
+      });
+      actions.setMacroDependencies([child]);
+      actions.addOperator(macroInstance(child, "instance"), mockPoint);
+      const schema = testNestedMacroSchema(
+        {
+          ...mockScanSourceSchema,
+          jsonSchema: {
+            type: "object",
+            properties: { names: { type: "array", items: { type: "string" } } },
+          },
+        },
+        { names: ["locked", "editable"] },
+        { editable: ["/1"], add: [], remove: [""] }
+      );
+      vi.spyOn(TestBed.inject(DynamicSchemaService), "getDynamicSchema").mockReturnValue(schema);
+      const key = "field-2-0";
+      const control = (i: number) => realComponent.formlyFormGroup!.get([key, String(i)])!;
+      realFixture.componentRef.setInput("currentOperatorId", "instance");
+      realFixture.detectChanges();
+      tick(FORM_DEBOUNCE_TIME_MS + 10);
+      realComponent.setInteractivity(true);
+      expect(control(0).disabled).toBe(true);
+      expect(control(1).enabled).toBe(true);
+      actions.setOperatorProperty("instance", { [key]: ["changed"] });
+      realFixture.detectChanges();
+      expect(control(0).value).toBe("changed");
+      expect(control(0).enabled).toBe(true);
+      const undo = TestBed.inject(UndoRedoService);
+      realComponent.resetMacroDefaults();
+      realFixture.detectChanges();
+      tick(FORM_DEBOUNCE_TIME_MS + 10);
+      expect(control(0).disabled).toBe(true);
+      expect(control(1).enabled).toBe(true);
+      expect(actions.getTexeraGraph().getOperator("instance").operatorProperties).toEqual({});
+      undo.clearUndoStack();
+      control(1).setValue("new");
+      realFixture.detectChanges();
+      realComponent.onFormChanges(realComponent.formData);
+      actions.editorChanging$.next();
+      expect(actions.getTexeraGraph().getOperator("instance").operatorProperties).toEqual({ [key]: ["locked", "new"] });
+      undo.undoAction();
+      realFixture.detectChanges();
+      tick(FORM_DEBOUNCE_TIME_MS + 10);
+      expect(control(1).value).toBe("editable");
+      expect(control(0).disabled).toBe(true);
+      control(1).setValue("again");
+      realFixture.detectChanges();
+      realComponent.onFormChanges(realComponent.formData);
+      actions.editorChanging$.next();
+      expect(actions.getTexeraGraph().getOperator("instance").operatorProperties).toEqual({
+        [key]: ["locked", "again"],
+      });
+      discardPeriodicTasks();
+    }));
+
+    it("keeps a grant when a child edits the value just before removing another item", fakeAsync(() => {
+      const actions = TestBed.inject(WorkflowActionService);
+      const operator = { ...mockScanPredicate, operatorProperties: { names: ["first", "second"] } };
+      actions.addOperator(operator, mockPoint);
+      actions.setFormBinding({
+        fields: [
+          {
+            ...testBinding(operator.operatorID, "names").fields[0],
+            permissions: { editable: ["/1"], add: [], remove: [] },
+          },
+        ],
+      });
+      vi.spyOn(TestBed.inject(DynamicSchemaService), "getDynamicSchema").mockReturnValue({
+        ...mockScanSourceSchema,
+        jsonSchema: {
+          type: "object",
+          properties: { names: { type: "array", items: { type: "string" } } },
+        },
+      });
+      realFixture.componentRef.setInput("currentOperatorId", operator.operatorID);
+      realFixture.detectChanges();
+      tick(FORM_DEBOUNCE_TIME_MS + 10);
+      realComponent.setInteractivity(true);
+      realComponent.formlyFormGroup!.get(["names", "1"])!.setValue("edited");
+      realFixture.detectChanges();
+      realComponent.onFormChanges(realComponent.formData);
+      tick(1);
+      realFixture.nativeElement.querySelector("button.remove").click();
+      realFixture.detectChanges();
+      realComponent.onFormChanges(realComponent.formData);
+      actions.editorChanging$.next();
+      expect(actions.getTexeraGraph().getOperator(operator.operatorID).operatorProperties["names"]).toEqual(["edited"]);
+      expect(actions.getFormBinding().fields[0].permissions!.editable).toEqual(["/0"]);
+      // A plain list has no row permissions to preserve and keeps its usual debounce.
+      actions.setFormBinding({ fields: [] });
+      realComponent.formlyFormGroup!.get(["names", "0"])!.setValue("still pending");
+      realFixture.detectChanges();
+      realComponent.onFormChanges(realComponent.formData);
+      tick(1);
+      realFixture.nativeElement.querySelector("button.add").click();
+      expect(actions.getTexeraGraph().getOperator(operator.operatorID).operatorProperties["names"]).toEqual(["edited"]);
+      tick(FORM_DEBOUNCE_TIME_MS + 10);
+      discardPeriodicTasks();
+    }));
+
+    it("inherits untouched M-node defaults, saves only edits and resets this call", fakeAsync(() => {
+      const actions = TestBed.inject(WorkflowActionService);
+      const child = testMacro("child", [{ ...mockScanPredicate, operatorProperties: { tableName: "source" } }], {
+        formBinding: testBinding(mockScanPredicate.operatorID, "tableName", "table"),
+      });
+      actions.setMacroDependencies([child]);
+      actions.addOperator(macroInstance(child, "instance"), mockPoint);
+      const read = () => actions.getTexeraGraph().getOperator("instance").operatorProperties;
+      const writes = vi.spyOn(actions, "setOperatorProperty");
+      realFixture.componentRef.setInput("currentOperatorId", "instance");
+      realFixture.detectChanges();
+      tick(FORM_DEBOUNCE_TIME_MS + 10);
+      expect(realComponent.formData.table).toBe("source");
+      expect(writes).not.toHaveBeenCalled();
+      expect(read()).toEqual({});
+      realComponent.setInteractivity(true);
+      realComponent.onFormChanges({ table: "edited" });
+      actions.editorChanging$.next();
+      realFixture.detectChanges();
+      expect(read()).toEqual({ table: "edited" });
+      realFixture.nativeElement.querySelector(".reset-macro-defaults").click();
+      actions.editorChanging$.next();
+      realFixture.detectChanges();
+      tick(FORM_DEBOUNCE_TIME_MS + 10);
+      expect(read()).toEqual({});
+      expect(realComponent.formlyFormGroup!.get("table")!.value).toBe("source");
+      // A previously explicit override can equal a newer revision's default. Opening it must
+      // never turn that explicit choice into inheritance without a reset.
+      actions.setOperatorProperty("instance", { table: "source" });
+      realComponent.rerenderEditorForm();
+      realFixture.detectChanges();
+      tick(FORM_DEBOUNCE_TIME_MS + 10);
+      expect(read()).toEqual({ table: "source" });
+      discardPeriodicTasks();
+    }));
+
     it("should render the title section when editingTitle is false and formTitle is set", () => {
       realComponent.editingTitle = false;
       realComponent.formTitle = "My Operator";
@@ -2685,6 +2863,12 @@ describe("OperatorPropertyEditFrameComponent", () => {
     it("should not render the form section when formlyFields is undefined", () => {
       realFixture.detectChanges();
       expect(realFixture.debugElement.query(By.css(".property-editor-form"))).toBeNull();
+    });
+
+    it("omits the version footer when the operator has no version", () => {
+      realComponent.operatorVersion = "N/A";
+      realFixture.detectChanges();
+      expect(realFixture.nativeElement.querySelector(".operator-version")).toBeNull();
     });
 
     it("should render the operator version span", () => {
@@ -2879,6 +3063,20 @@ describe("OperatorPropertyEditFrameComponent", () => {
   });
 
   describe("onFormChanges null handling", () => {
+    it("persists false and zero M-node overrides without copying inherited sibling values", () => {
+      component.currentOperatorSchema = testNestedMacroSchema(
+        {
+          ...mockScanSourceSchema,
+          jsonSchema: {
+            properties: { count: { type: "integer" }, enabled: { type: "boolean" }, label: { type: "string" } },
+          },
+        },
+        { count: 12, enabled: true, label: "same" }
+      );
+      const events = vi.spyOn(component.sourceFormChangeEventStream, "next");
+      component.onFormChanges({ "field-2-0": 0, "field-2-1": false, "field-2-2": "same" });
+      expect(events).toHaveBeenCalledWith({ "field-2-0": 0, "field-2-1": false });
+    });
     it("should strip null values for optional fields", () => {
       component.currentOperatorSchema = {
         ...mockScanSourceSchema,

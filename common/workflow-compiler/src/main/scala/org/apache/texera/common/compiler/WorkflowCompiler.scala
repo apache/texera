@@ -393,11 +393,8 @@ class WorkflowCompiler(
 
     val normalized =
       try {
-        require(
-          errorHandling != CompilationErrorHandling.Strict ||
-            !logicalPlanPojo.macroContent.exists(_.hasNonNull("macroInterface")),
-          "Run macro definitions inside a workflow"
-        )
+        if (errorHandling == CompilationErrorHandling.Strict)
+          logicalPlanPojo.macroContent.foreach(MacroExpansion.validateRoot)
         if (
           errorHandling == CompilationErrorHandling.Lenient && logicalPlanPojo.macroContent.isDefined
         )

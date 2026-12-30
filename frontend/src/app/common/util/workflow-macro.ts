@@ -17,13 +17,14 @@
  * under the License.
  */
 
-import { cloneDeep, groupBy, isEqual, memoize } from "lodash-es";
-import { WorkflowContent, FormFieldBinding } from "../type/workflow";
+import { cloneDeep, get, groupBy, isEqual, memoize } from "lodash-es";
+import { WorkflowContent, FormFieldBinding, ParameterPermissions } from "../type/workflow";
 import { LogicalPort, OperatorLink, OperatorPredicate } from "../../workspace/types/workflow-common.interface";
 import { OperatorSchema } from "../../workspace/types/operator-schema.interface";
 import { CustomJSONSchema7, PropertyContext } from "../../workspace/types/custom-json-schema.interface";
 import { conditionalRequiredRules, customFormlyFieldType } from "../../workspace/util/custom-formly-type";
 import { assert } from "./assert";
+import { inheritedParameterPermissions } from "./parameter-permissions";
 
 export {
   assertWorkflowIDs,
@@ -52,6 +53,21 @@ export type MacroDefinition = Definition<WorkflowContent>;
 export type MacroExpansion = Expansion<WorkflowContent>;
 export const mergeMacroDefinitions = macros.mergeMacroDefinitions<WorkflowContent>;
 const fields = (content?: WorkflowContent): FormFieldBinding[] => content?.formBinding?.fields ?? [];
+
+/** Keep only the transitive pins owned by the new document, including disabled usages. */
+export function dependenciesFor(operators: WorkflowContent["operators"], bundle: MacroDefinition[] = []) {
+  const byType = new Map(mergeMacroDefinitions(bundle).map(d => [macroType(d), d]));
+  const used = new Set<MacroDefinition>();
+  const pending = operators.filter(isMacro);
+  for (const op of pending) {
+    const pin = byType.get(op.operatorType);
+    assert(pin, "Missing pinned macro definition");
+    if (used.has(pin)) continue;
+    used.add(pin);
+    pending.push(...pin.content.operators.filter(isMacro));
+  }
+  return [...used];
+}
 
 /** Project a backend expansion into the breadcrumb document without expanding its definitions again. */
 export function projectMacroExpansion(content: WorkflowContent, root: MacroExpansion, prefix: string[]) {
@@ -162,7 +178,7 @@ export function extractMacro(content: WorkflowContent, selected: readonly string
   );
   const escaped = new Set<string>();
   const follow = (from: string): void => {
-    assert(!ids.has(from), "Selection must not leave and re-enter the macro");
+    assert(!ids.has(from), "Add the operators between these steps to your selection.");
     if (escaped.has(from)) return;
     escaped.add(from);
     content.links.filter(l => l.source.operatorID === from).forEach(l => follow(l.target.operatorID));
@@ -220,7 +236,7 @@ export function extractMacro(content: WorkflowContent, selected: readonly string
   );
   return cloneDeep({
     ...content,
-    ...(content.macroDependencies ? { macroDependencies: mergeMacroDefinitions(content.macroDependencies) } : {}),
+    ...(content.macroDependencies && { macroDependencies: dependenciesFor(operators, content.macroDependencies) }),
     operators: [...operators, ...terminals],
     links: [...links, ...terminalLinks],
     operatorPositions: {
@@ -255,6 +271,18 @@ export function adoptMacroVersion(
   };
 }
 
+/** Resolve a local JSON pointer against the declaring operator's schema. */
+export function schemaReference(root: CustomJSONSchema7, ref: string): CustomJSONSchema7 | undefined {
+  if (!ref.startsWith("#/")) return;
+  return get(
+    root,
+    ref
+      .slice(2)
+      .split("/")
+      .map(key => key.replace(/~1/g, "/").replace(/~0/g, "~"))
+  );
+}
+
 /** Exposed Form View fields become the macro's ordinary operator properties, including nested macros. */
 export function macroSchema(
   d: MacroDefinition,
@@ -274,10 +302,7 @@ export function macroSchema(
     if (value.$ref) {
       const { $ref, ...rest } = value;
       assert($ref.startsWith("#/") && !refs.includes($ref), "Missing or recursive exposed property schema reference");
-      const target = $ref
-        .slice(2)
-        .split("/")
-        .reduce((node: any, key: string) => node?.[key.replace(/~1/g, "/").replace(/~0/g, "~")], root);
+      const target = schemaReference(root, $ref);
       assert(target, "Missing exposed property schema reference");
       return resolve({ ...target, ...rest }, root, op, [...refs, $ref]);
     }
@@ -342,6 +367,20 @@ export function macroSchema(
         };
     const { widget: schemaWidget, ...valueSchema } = schema;
     const widget = schemaWidget?.formlyConfig;
+    const defaultValue = Object.hasOwn(op.operatorProperties, f.propertyKey)
+      ? op.operatorProperties[f.propertyKey]
+      : schema.default;
+    const grants = widget?.props?.["parameterPermissions"] as ParameterPermissions | undefined;
+    const inheritedRules = grants && inheritedParameterPermissions(grants, schema.default, defaultValue);
+    const rules = f.permissions;
+    const parameterPermissions =
+      inheritedRules && rules
+        ? {
+            editable: rules.editable.filter(path => inheritedRules.editable.includes(path)),
+            add: rules.add.filter(path => inheritedRules.add.includes(path)),
+            remove: rules.remove.filter(path => inheritedRules.remove.includes(path)),
+          }
+        : rules ?? inheritedRules;
     if (root.required?.includes(f.propertyKey)) required.push(f.id);
     const type = customFormlyFieldType({
       key: context.propertyKey,
@@ -353,11 +392,17 @@ export function macroSchema(
       ...resolve(valueSchema, root, op),
       title: f.displayName,
       description: f.helpText,
-      default: cloneDeep(
-        Object.hasOwn(op.operatorProperties, f.propertyKey) ? op.operatorProperties[f.propertyKey] : schema.default
-      ),
+      default: cloneDeep(defaultValue),
       widget: {
-        formlyConfig: { ...widget, ...(type ? { type } : {}), props: { ...widget?.props, propertyContext: context } },
+        formlyConfig: {
+          ...widget,
+          ...(type ? { type } : {}),
+          props: {
+            ...widget?.props,
+            propertyContext: context,
+            ...(parameterPermissions ? { parameterPermissions } : {}),
+          },
+        },
       },
     };
   }
@@ -368,7 +413,7 @@ export function macroSchema(
     additionalMetadata: {
       userFriendlyName: `${d.name} (${macroRevisionLabel(d)})`,
       operatorGroupName: "Macros",
-      operatorDescription: "Reusable macro. Double-click to open this revision on the canvas.",
+      operatorDescription: "Double-click to open this revision.",
       inputPorts: boundary.inputs.map(p => ({ displayName: p.displayName })),
       outputPorts: boundary.outputs.map(p => ({ displayName: p.displayName })),
     },

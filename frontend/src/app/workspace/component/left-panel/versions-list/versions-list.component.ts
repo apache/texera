@@ -118,10 +118,8 @@ export class VersionsListComponent implements OnInit {
     if (!this.workflowVersionService.canPreviewVersion) return;
     this.selectedRowIndex = index;
 
-    // Macro pins identify the result of a save; history patches undo that save inclusively.
-    const savedVersion = this.workflowActionService.getMacroInterface() ? vid + 1 : vid;
     this.workflowVersionService
-      .retrieveWorkflowByVersion(<number>this.workflowActionService.getWorkflowMetadata()?.wid, savedVersion)
+      .retrieveWorkflowByVersion(<number>this.workflowActionService.getWorkflowMetadata()?.wid, vid)
       .pipe(untilDestroyed(this))
       .subscribe(workflow => {
         this.workflowVersionService.displayParticularVersion(workflow, vid, displayedVersionId);

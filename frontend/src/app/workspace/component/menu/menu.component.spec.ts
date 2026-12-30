@@ -377,34 +377,26 @@ describe("MenuComponent", () => {
       component.executionState = ExecutionState.Uninitialized;
     });
 
-    it.each([true, false])(
-      "disables macro definitions independently of their validity (%s), then restores the workflow Run button",
-      valid => {
-        setMacroGraph(workflowActionService, { id: "macro", inputs: [], outputs: [] });
-        component.isWorkflowValid = valid;
-        component.isWorkflowCompilable = valid;
-        const execute = vi.spyOn(executeWorkflowService, "executeWorkflow");
-        render();
-        expect(runButton().textContent?.trim()).toBe("Run in workflow");
-        expect(runButton().disabled).toBe(true);
-        runButton().click();
-        component.onClickRunHandler();
-        expect(execute).not.toHaveBeenCalled();
-        const workflow = workflowActionService.getWorkflow();
-        workflowActionService.setNewSharedModel();
-        workflowActionService.reloadWorkflow(
-          { ...workflow, content: { ...workflow.content, macroInterface: undefined } },
-          false
-        );
-        component.isWorkflowValid = true;
-        component.isWorkflowCompilable = true;
-        component.isWorkflowEmpty = false;
-        component.computingUnitStatus = ComputingUnitState.Running;
-        render();
-        expect(runButton().textContent?.trim()).toBe("Run");
-        expect(runButton().disabled).toBe(false);
-      }
-    );
+    it.each([true, false])("requires a parent only for external inputs, independently of validity (%s)", valid => {
+      setMacroGraph(workflowActionService, { id: "macro", inputs: [{ portID: "rows", targets: [] }], outputs: [] });
+      component.isWorkflowValid = valid;
+      component.isWorkflowCompilable = valid;
+      const execute = vi.spyOn(executeWorkflowService, "executeWorkflow");
+      render();
+      expect(runButton().textContent?.trim()).toBe("Run in workflow");
+      expect(runButton().disabled).toBe(true);
+      runButton().click();
+      component.onClickRunHandler();
+      expect(execute).not.toHaveBeenCalled();
+      setMacroGraph(workflowActionService, { id: "macro", inputs: [], outputs: [] });
+      component.isWorkflowValid = true;
+      component.isWorkflowCompilable = true;
+      component.isWorkflowEmpty = false;
+      component.computingUnitStatus = ComputingUnitState.Running;
+      render();
+      expect(runButton().textContent?.trim()).toBe("Run");
+      expect(runButton().disabled).toBe(false);
+    });
 
     it("leaves the no-unit button clickable, since that is the state it exists to fix", () => {
       // The privilege check asks a unit that does not exist; with no unit
@@ -1174,6 +1166,26 @@ describe("MenuComponent", () => {
         reader.onerror = () => reject(reader.error);
         reader.readAsText(blob);
       });
+
+    it("downloads only the resolved graph and never falls back to a bundle when resolution fails", async () => {
+      const save = vi.spyOn(TestBed.inject(FileSaverService), "saveAs").mockImplementation(() => {});
+      const definition = testMacro("saved", [mockScanPredicate]);
+      workflowActionService.setMacroDependencies([definition]);
+      workflowActionService.addOperator(macroInstance(definition, "use"), mockPoint);
+      const request = () =>
+        TestBed.inject(HttpTestingController).expectOne(req => req.url.endsWith("/workflow/macros/export"));
+      component.onClickExportWorkflow();
+      const posted = request();
+      expect(posted.request.method).toBe("POST");
+      expect(posted.request.body.macroDependencies[0].id).toBe("saved");
+      posted.flush({ operators: [mockScanPredicate], links: [] });
+      const flat = JSON.parse(await readBlob(save.mock.calls[0][0] as Blob));
+      expect(flat.operators).toEqual([mockScanPredicate]);
+      expect(flat.macroDependencies).toBeUndefined();
+      component.onClickExportWorkflow();
+      request().flush("Unavailable", { status: 403, statusText: "Forbidden" });
+      expect(save).toHaveBeenCalledOnce();
+    });
 
     it("carries the workflow's default view next to the content, as the dashboard download does", async () => {
       const saveAs = vi.spyOn(TestBed.inject(FileSaverService), "saveAs").mockImplementation(() => {});
@@ -1990,6 +2002,20 @@ describe("MenuComponent", () => {
 
         expect(widthSpy).toHaveBeenCalled();
         expect(changeSpy).toHaveBeenCalled();
+      });
+
+      it("keeps the nested workflow name next to the instance without an ID badge", () => {
+        component.workflowId = 42;
+        component.macroNavigation.parents.push({
+          operatorID: "selected",
+          instanceName: "Child instance",
+          session: workflowActionService.suspendWorkflow(),
+          definition: testMacro("child", []),
+          saved: workflowActionService.getWorkflow(),
+        });
+        fixture.detectChanges();
+        expect(q("#metadata nz-avatar")).toBeNull();
+        expect(q("#metadata .workflow-name")).not.toBeNull();
       });
 
       it("drops the id badge when there is no workflow yet", () => {

@@ -225,6 +225,59 @@ describe("WorkflowCompilingService schema propagation property cleanup", () => {
     expect(cleaned.attribute).toBe("");
   });
 
+  it("uses the caller's input for column choices without rewriting child defaults", () => {
+    const operatorID = mockScanPredicate.operatorID;
+    workflowActionService.addOperator(mockScanPredicate, mockPoint);
+    const defaults = { groupByKeys: ["price"], attribute: "price", predicates: [{ attribute: "price" }] };
+    workflowActionService.setOperatorProperty(operatorID, defaults);
+    dynamicSchemaService.setDynamicSchema(operatorID, {
+      ...dynamicSchemaService.getDynamicSchema(operatorID),
+      jsonSchema: {
+        type: "object",
+        properties: {
+          groupByKeys: {
+            type: "array",
+            items: { type: "string" },
+            autofill: "attributeNameList",
+            autofillAttributeOnPort: 0,
+          },
+          attribute: { type: "string", autofill: "attributeName", autofillAttributeOnPort: 0 },
+          predicates: { type: "array", items: { $ref: "#/definitions/Row" } },
+        },
+        definitions: {
+          Row: {
+            type: "object",
+            properties: { attribute: { type: "string", autofill: "attributeName", autofillAttributeOnPort: 0 } },
+          },
+        },
+      } as CustomJSONSchema7,
+    });
+    vi.spyOn(service, "getOperatorInputSchemaMap").mockReturnValue({
+      [port(0)]: [{ attributeName: "cost", attributeType: "string" }],
+    } as OperatorPortSchemaMap);
+    const write = vi.spyOn(workflowActionService, "setOperatorProperty");
+    const parents = service["macros"].parents;
+    parents.push({ operatorID: "call" } as (typeof parents)[number]);
+    (service as any).macroInputs = {
+      doc: workflowActionService.editorDocument,
+      bound: new Map([
+        [operatorID, { groupByKeys: ["cost"], attribute: "price", predicates: [{ attribute: "cost" }] }],
+      ]),
+    };
+    try {
+      service["applySchemaPropagationResult"]();
+      const { properties, definitions } = dynamicSchemaService.getDynamicSchema(operatorID).jsonSchema as any;
+      expect((properties["attribute"] as CustomJSONSchema7).enum).toContain("cost");
+      expect(properties.attribute.enum).not.toContain("price");
+      expect(properties.groupByKeys.items.enum).toContain("price");
+      expect(definitions.Row.properties.attribute.enum).toEqual(expect.arrayContaining(["price", "cost"]));
+      expect(write).not.toHaveBeenCalled();
+      expect(workflowActionService.getTexeraGraph().getOperator(operatorID).operatorProperties).toEqual(defaults);
+    } finally {
+      parents.pop();
+    }
+  });
+
   it("leaves valid property values untouched", () => {
     const operatorID = mockScanPredicate.operatorID;
     workflowActionService.addOperator(mockScanPredicate, mockPoint);

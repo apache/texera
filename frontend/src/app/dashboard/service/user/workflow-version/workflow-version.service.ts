@@ -266,13 +266,16 @@ export class WorkflowVersionService {
   }
 
   public closeReadonlyWorkflowDisplay() {
+    // The route guard and the replay panel can both close the same preview.
+    const previous = this.workflowActionService.getTempWorkflow();
+    if (!previous) return;
     // should enable modifications first to be able to make action of reloading old version on paper
     this.workflowActionService.enableWorkflowModification();
     // but still disable redo and undo service to not capture swapping the workflows, because enabling modifications
     // automatically enables undo and redo
     this.undoRedoService.disableWorkFlowModification();
     // reload the old workflow don't persist anything
-    this.workflowActionService.reloadWorkflow(this.workflowActionService.getTempWorkflow());
+    this.workflowActionService.reloadWorkflow(previous);
     // clear the temp workflow
     this.workflowActionService.resetTempWorkflow();
     // after reloading the workflow, we can enable the undoredo service

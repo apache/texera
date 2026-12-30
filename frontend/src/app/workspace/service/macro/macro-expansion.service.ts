@@ -28,6 +28,7 @@ import { MacroExpansion } from "../../../common/util/workflow-macro";
 export class MacroExpansionService {
   public readonly changed$ = new Subject<void>();
   private readonly cache = new Map<string, MacroExpansion>();
+  private readonly projections = new WeakMap<object, { key: string; expanded: MacroExpansion }>();
   private readonly pending = new Map<string, Promise<MacroExpansion>>();
   constructor(private http: HttpClient) {}
 
@@ -40,20 +41,25 @@ export class MacroExpansionService {
       content.formBinding,
     ]);
   }
-  public get(content: WorkflowContent): MacroExpansion | undefined {
-    const key = this.key(content),
-      cached = this.cache.get(key);
+  public get(content: WorkflowContent, document?: object): MacroExpansion | undefined {
+    const key = this.key(content);
+    const local = document && this.projections.get(document);
+    if (local?.key === key) return local.expanded;
+    const cached = this.cache.get(key);
     if (cached) {
       this.cache.delete(key);
       this.cache.set(key, cached);
     }
     return cached;
   }
-  public remember(content: WorkflowContent, expanded: MacroExpansion): void {
+  public remember(content: WorkflowContent, expanded: MacroExpansion, document?: object): void {
     const key = this.key(content);
-    this.cache.delete(key);
-    this.cache.set(key, expanded);
-    if (this.cache.size > 20) this.cache.delete(this.cache.keys().next().value!);
+    if (document) this.projections.set(document, { key, expanded });
+    else {
+      this.cache.delete(key);
+      this.cache.set(key, expanded);
+      if (this.cache.size > 20) this.cache.delete(this.cache.keys().next().value!);
+    }
     this.changed$.next();
   }
   public expand(content: WorkflowContent): Promise<MacroExpansion> {

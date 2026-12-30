@@ -23,43 +23,58 @@ import { RouterLink } from "@angular/router";
 import { macroCanvasUrl } from "../../../../app-routing.constant";
 import { NzSelectModule } from "ng-zorro-antd/select";
 import { NzButtonModule } from "ng-zorro-antd/button";
+import { NzCheckboxComponent } from "ng-zorro-antd/checkbox";
 import { MacroService } from "../../../service/macro/macro.service";
 import { WorkflowActionService } from "../../../service/workflow-graph/model/workflow-action.service";
-import { MacroDefinition, macroRevisionLabel, macroType } from "../../../../common/util/workflow-macro";
+import { MacroDefinition, macroRevisionLabel, macroType, retargetMacro } from "../../../../common/util/workflow-macro";
 import type { WorkflowMetadata } from "../../../../dashboard/type/workflow-metadata.interface";
 import { NotificationService } from "../../../../common/service/notification/notification.service";
 
 @Component({
   selector: "texera-macro-version",
-  imports: [NgIf, NgFor, FormsModule, NzSelectModule, NzButtonModule, RouterLink],
+  imports: [NgIf, NgFor, FormsModule, NzSelectModule, NzButtonModule, NzCheckboxComponent, RouterLink],
   template: ` <section
     *ngIf="definition as d"
     aria-label="Macro revision"
     class="macro-version">
-    <label>Revision</label>
+    @let newer = !follows && latest && latest !== d.version;
+    <div class="revision-heading">
+      <strong>{{ follows ? "Saved revision" : "Pinned revision" }}</strong>
+      <label
+        nz-checkbox
+        [ngModel]="follows"
+        [nzDisabled]="disabled || busy || (!source && !follows)"
+        (ngModelChange)="toggleFollow()">
+        Follow latest
+      </label>
+    </div>
     <nz-select
       *ngIf="versions.length; else captured"
       aria-label="Macro revision to use"
-      [ngModel]="d.version"
+      [ngModel]="pending ? pending.next.version : d.version"
       (ngModelChange)="use($event)"
-      [nzDisabled]="disabled || busy"
+      [nzDisabled]="disabled || busy || follows"
       [nzLoading]="busy">
       <nz-option
         *ngFor="let version of versions"
         [nzValue]="version.id"
         [nzLabel]="version.label"></nz-option>
     </nz-select>
-    <ng-template #captured
-      ><span>{{ label(d) }}</span></ng-template
-    >
-    <a
-      *ngIf="source as s"
-      [routerLink]="sourceURL(s.wid!)"
-      >Definition: {{ s.name }}</a
-    >
-    <p *ngIf="unavailable">Source unavailable. The saved snapshot still runs and exports with this workflow.</p>
-    <p *ngIf="latest && latest !== d.version">A newer revision is available.</p>
-    <div>
+    <div *ngIf="pending as change" role="alert">
+      <p>Switching revisions will remove {{ change.losses }}.</p>
+      <button type="button" nz-button nzSize="small" (click)="pending = undefined">Cancel</button>
+      <button type="button" nz-button nzDanger nzSize="small" (click)="use(undefined, change)" [disabled]="disabled || busy">Switch revision</button>
+    </div>
+    <ng-template #captured>{{ label(d) }}</ng-template>
+    <p *ngIf="unavailable">Source unavailable. You can still view the saved copy.</p>
+    <p *ngIf="follows">Runs and exports use the latest published revision.</p>
+    <p *ngIf="newer">A newer revision is available.</p>
+    <div class="source-links">
+      <a
+        *ngIf="source as s"
+        [routerLink]="sourceURL(s.wid!)"
+        >{{ s.name }}</a
+      >
       <button
         nz-button
         nzSize="small"
@@ -68,7 +83,7 @@ import { NotificationService } from "../../../../common/service/notification/not
         Open macro
       </button>
       <button
-        *ngIf="latest && latest !== d.version"
+        *ngIf="newer"
         nz-button
         nzSize="small"
         (click)="use()"
@@ -94,16 +109,21 @@ import { NotificationService } from "../../../../common/service/notification/not
         padding-bottom: 12px;
         border-bottom: 1px solid #f0f0f0;
       }
-      label {
-        font-weight: 500;
+      .revision-heading,
+      .source-links {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+      }
+      .source-links a {
+        overflow-wrap: anywhere;
       }
       p {
         color: #595959;
         margin: 0;
         font-size: 12px;
-      }
-      button + button {
-        margin-left: 8px;
       }
     `,
   ],
@@ -115,33 +135,51 @@ export class MacroVersionComponent implements OnChanges {
   public latest?: number;
   public busy = false;
   public unavailable = false;
+  public pending?: { next: MacroDefinition; before: string; id: string; losses: string };
   public label = macroRevisionLabel;
   public sourceURL = macroCanvasUrl;
   public source?: WorkflowMetadata;
   private request = 0;
-  public get definition(): MacroDefinition | undefined {
+  private get operator() {
     const graph = this.actions.getTexeraGraph();
-    const op = this.operatorID && graph.hasOperator(this.operatorID) ? graph.getOperator(this.operatorID) : undefined;
-    return this.actions.getMacroDependencies().find(d => macroType(d) === op?.operatorType);
+    return this.operatorID && graph.hasOperator(this.operatorID) ? graph.getOperator(this.operatorID) : undefined;
+  }
+
+  public get follows(): boolean {
+    return !!this.operator?.followLatest;
+  }
+
+  public toggleFollow(): void {
+    if (!this.operatorID || this.disabled || this.busy || (!this.source && !this.follows)) return;
+    this.pending = undefined;
+    const content = this.actions.getWorkflowContent();
+    this.actions.updateMacroUsage(this.operatorID, {
+      ...content,
+      operators: content.operators.map(op => {
+        if (op.operatorID !== this.operatorID) return op;
+        const { followLatest, ...pinned } = op;
+        return followLatest ? pinned : { ...op, followLatest: true };
+      }),
+    });
+  }
+  public get definition(): MacroDefinition | undefined {
+    const type = this.operator?.operatorType;
+    return type ? this.actions.getMacroDependencies().find(d => macroType(d) === type) : undefined;
   }
 
   public get unavailableValues(): string[] {
     const definition = this.definition;
-    if (!definition || !this.operatorID) return [];
-    return Object.keys(this.actions.getTexeraGraph().getOperator(this.operatorID).operatorProperties).filter(
-      key => !definition.content.formBinding?.fields.some(field => field.id === key)
-    );
+    if (!definition) return [];
+    const fields = definition.content.formBinding?.fields ?? [];
+    return Object.keys(this.operator?.operatorProperties ?? {}).filter(key => !fields.some(f => f.id === key));
   }
 
   public removeUnavailableValues(): void {
-    if (this.disabled || this.busy || !this.operatorID) return;
+    const op = this.operator;
     const unavailable = new Set(this.unavailableValues);
-    if (!unavailable.size) return;
-    const properties = this.actions.getTexeraGraph().getOperator(this.operatorID).operatorProperties;
-    this.actions.setOperatorProperty(
-      this.operatorID,
-      Object.fromEntries(Object.entries(properties).filter(([key]) => !unavailable.has(key)))
-    );
+    if (this.disabled || this.busy || !op || !unavailable.size) return;
+    const kept = Object.entries(op.operatorProperties).filter(([key]) => !unavailable.has(key));
+    this.actions.setOperatorProperty(op.operatorID, Object.fromEntries(kept));
   }
   constructor(
     public macros: MacroService,
@@ -150,6 +188,7 @@ export class MacroVersionComponent implements OnChanges {
   ) {}
 
   public async ngOnChanges(): Promise<void> {
+    this.pending = undefined;
     const request = ++this.request;
     const d = this.definition;
     this.versions = [];
@@ -171,7 +210,7 @@ export class MacroVersionComponent implements OnChanges {
     }
   }
 
-  public async use(version?: number): Promise<void> {
+  public async use(version?: number, confirmed?: MacroVersionComponent["pending"]): Promise<void> {
     if (
       this.disabled ||
       this.busy ||
@@ -181,18 +220,39 @@ export class MacroVersionComponent implements OnChanges {
     )
       return;
     this.busy = true;
-    const before = JSON.stringify(this.actions.getWorkflow());
-    const operatorID = this.operatorID;
+    const before = confirmed?.before ?? JSON.stringify(this.actions.getWorkflow());
+    const operatorID = confirmed?.id ?? this.operatorID;
+    this.pending = undefined;
     try {
-      const next = await this.macros.pin(this.definition, version);
-      if (this.operatorID !== operatorID || JSON.stringify(this.actions.getWorkflow()) !== before)
+      const next = confirmed?.next ?? (await this.macros.pin(this.definition, version));
+      if (this.disabled || this.operatorID !== operatorID || JSON.stringify(this.actions.getWorkflow()) !== before)
         throw new Error("The workflow changed. Select the revision again.");
-      await this.macros.adoptVersion(operatorID, next);
+      const losses = !confirmed && this.removals(operatorID, next);
+      if (losses) {
+        this.pending = { next, before, id: operatorID, losses };
+        return;
+      }
+      this.macros.adoptVersion(operatorID, next);
       await this.ngOnChanges();
     } catch (error) {
       this.notification.error(error instanceof Error ? error.message : String(error));
     } finally {
       this.busy = false;
     }
+  }
+
+  private removals(id: string, next: MacroDefinition): string {
+    const current = this.actions.getWorkflowContent();
+    const updated = retargetMacro(current, id, next);
+    const count = (c: typeof current) =>
+      Object.keys(c.operators.find(o => o.operatorID === id)!.operatorProperties).length;
+    const losses = {
+      link: current.links.length - updated.links.length,
+      override: count(current) - count(updated),
+      "forwarded field": (current.formBinding?.fields.length ?? 0) - (updated.formBinding?.fields.length ?? 0),
+    };
+    return Object.entries(losses)
+      .flatMap(([key, n]) => (n ? [`${n} ${key}${n === 1 ? "" : "s"}`] : []))
+      .join(", ");
   }
 }

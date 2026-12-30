@@ -18,6 +18,8 @@
  */
 import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { provideRouter, Router } from "@angular/router";
+import { of, throwError } from "rxjs";
+import { WorkflowPersistService } from "../../../../common/service/workflow-persist/workflow-persist.service";
 import { MacroBreadcrumbsComponent } from "./macro-breadcrumbs.component";
 import { MacroNavigationService } from "../../../service/macro/macro-navigation.service";
 import { MacroService } from "../../../service/macro/macro.service";
@@ -89,6 +91,56 @@ describe("MacroBreadcrumbsComponent", () => {
     vi.spyOn(navigation.actions, "getMacroInterface").mockReturnValue(undefined);
     fixture.detectChanges();
     expect(fixture.nativeElement.querySelector('[aria-label="Macro details"]')).toBeNull();
+  });
+
+  it("shows a retry state instead of stale or empty results after a usage lookup fails", async () => {
+    const usage = { id: "m", wid: 55, label: "Previous parent", path: ["child"] };
+    macros.usages$.next([usage]);
+    vi.spyOn(TestBed.inject(WorkflowPersistService), "retrieveMacroCatalog")
+      .mockReturnValueOnce(throwError(() => new Error("offline")))
+      .mockReturnValueOnce(of({ definitions: [], usages: [usage], errors: ["Missing"] }))
+      .mockReturnValueOnce(of({ definitions: [], usages: [], errors: [] }));
+    fixture.detectChanges();
+    fixture.nativeElement.querySelector('[aria-label="Macro details"]').click();
+    const message = () => document.querySelector(".ant-popover-inner-content")?.textContent;
+    await vi.waitFor(() => {
+      fixture.detectChanges();
+      expect(message()).toContain("Could not load usage");
+    });
+    expect(message()).not.toContain("Previous parent");
+    expect(message()).not.toContain("No workflows");
+    await fixture.componentInstance.refreshUsages();
+    fixture.detectChanges();
+    expect(message()).toContain("Results may be incomplete");
+    expect(message()).toContain("Previous parent");
+    await fixture.componentInstance.refreshUsages();
+    fixture.detectChanges();
+    expect(message()).toContain("No workflows");
+    expect(message()).not.toContain("incomplete");
+  });
+
+  it("disables discard while a nested save is pending", () => {
+    navigation.dirty = true;
+    const saving = vi.spyOn(navigation, "isSaving", "get").mockReturnValue(true);
+    fixture.detectChanges();
+    const discard = Array.from(fixture.nativeElement.querySelectorAll("button") as NodeListOf<HTMLButtonElement>).find(
+      button => button.textContent?.includes("Discard unsaved edits")
+    )!;
+    expect(discard.disabled).toBe(true);
+    saving.mockReturnValue(false);
+    fixture.detectChanges();
+    discard.click();
+    expect(navigation.back).toHaveBeenCalledWith(0, true);
+  });
+
+  it("shows references to an ordinary saved workflow before it exposes ports", () => {
+    navigation.parents.splice(0);
+    vi.spyOn(navigation.actions, "getMacroInterface").mockReturnValue(undefined);
+    navigation.actions.setWorkflowMetadata({ ...navigation.actions.getWorkflowMetadata(), wid: 17 });
+    macros.usages$.next([{ id: "workflow-17", wid: 55, label: "Parent / call", path: ["call"] }]);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.querySelector('[aria-label="Macro details"]')).toBeTruthy();
+    expect(fixture.componentInstance.usages).toEqual(macros.usages$.value);
   });
 
   it("uses the parent hierarchy and truthful revision labels without opening a second canvas", async () => {

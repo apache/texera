@@ -32,7 +32,7 @@ import { NotificationService } from "../notification/notification.service";
 import { SearchFilterParameters, toQueryStrings } from "../../../dashboard/type/search-filter-parameters";
 import { User } from "../../type/user";
 import { checkIfWorkflowBroken } from "../../util/workflow-check";
-import { assertWorkflowIDs, MacroDefinition } from "../../util/workflow-macro";
+import { assertWorkflowIDs, isMacro, MacroDefinition } from "../../util/workflow-macro";
 
 export interface MacroSaveStep {
   workflow: Workflow;
@@ -71,6 +71,17 @@ export const WORKFLOW_SIZE = WORKFLOW_BASE_URL + "/size";
 export const WORKFLOW_SET_DEFAULT_VIEW_URL = WORKFLOW_BASE_URL + "/set-default-view";
 
 export const DEFAULT_WORKFLOW_NAME = "Untitled workflow";
+
+export function workflowForExport(
+  service: WorkflowPersistService,
+  content: WorkflowContent
+): Observable<WorkflowContent> {
+  return content.macroInterface ||
+    content.macroDependencies?.length ||
+    content.operators?.some(op => op.operatorType && isMacro(op))
+    ? service.expandForExport(content)
+    : of(content);
+}
 
 @Injectable({
   providedIn: "root",
@@ -280,9 +291,14 @@ export class WorkflowPersistService {
     );
   }
 
-  /**
-   * retrieves a list of workflows from backend database that belongs to the user in the session.
-   */
+  /** Resolve the caller's current graph with the same access checks and revisions as a fresh run. */
+  public expandForExport(content: WorkflowContent): Observable<WorkflowContent> {
+    return this.http.post<WorkflowContent>(
+      `${AppSettings.getApiEndpoint()}/${WORKFLOW_BASE_URL}/macros/export`,
+      content
+    );
+  }
+
   public retrieveMacroCatalog(): Observable<MacroCatalog> {
     return this.http.get<MacroCatalog>(`${AppSettings.getApiEndpoint()}/${WORKFLOW_BASE_URL}/macros`);
   }

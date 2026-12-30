@@ -59,7 +59,15 @@ import org.apache.texera.dao.jooq.generated.tables.pojos.User
 import org.apache.texera.service.util.LargeBinaryManager
 import org.apache.texera.web.model.websocket.event.TexeraWebSocketEvent
 import org.apache.texera.web.model.websocket.request.WorkflowExecuteRequest
-import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowExecutionsResource
+import org.apache.texera.web.resource.dashboard.user.workflow.{
+  WorkflowExecutionsResource,
+  WorkflowRevisionResolver
+}
+import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.node.ObjectNode
+import org.apache.texera.amber.util.JSONUtils.objectMapper
+import org.apache.texera.common.compiler.model.LogicalPlanPojo
+import org.apache.texera.common.compiler.MacroExpansion
 import org.apache.texera.web.service.WorkflowService.mkWorkflowStateId
 import org.apache.texera.web.storage.ExecutionStateStore.updateWorkflowState
 import org.apache.texera.web.storage.{ExecutionStateStore, WorkflowStateStore}
@@ -70,6 +78,52 @@ import java.net.URI
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 import scala.jdk.CollectionConverters.IterableHasAsScala
+
+/** The graph captures the caller's settings. The selection captures which native operators ran. */
+private[web] object WorkflowRunPlan {
+  private case class Selection(operators: List[String], view: List[String], reuse: List[String])
+
+  def resolve(plan: LogicalPlanPojo, uid: => Integer): LogicalPlanPojo =
+    plan.copy(macroContent = plan.macroContent.map { content =>
+      MacroExpansion.validateRoot(content)
+      WorkflowRevisionResolver.resolveForRun(content, uid)
+    })
+
+  def snapshot(content: JsonNode, plan: LogicalPlanPojo): JsonNode = {
+    val native = plan.normalized
+    if (native.expandedMacros.isEmpty) return content
+    val selection = Selection(
+      native.operators.map(_.operatorIdentifier.id),
+      native.opsToViewResult,
+      native.opsToReuseResult
+    )
+    objectMapper
+      .createObjectNode()
+      .setAll[ObjectNode](content.asInstanceOf[ObjectNode])
+      .set[JsonNode]("runSelection", objectMapper.valueToTree[JsonNode](selection))
+  }
+
+  def replay(current: LogicalPlanPojo, recorded: Option[JsonNode]): LogicalPlanPojo =
+    recorded.map(restore).getOrElse {
+      require(current.macroContent.isEmpty, "No saved macro graph for this execution")
+      current
+    }
+
+  private def restore(content: JsonNode): LogicalPlanPojo = {
+    val graph = LogicalPlanPojo(Nil, Nil, Nil, Nil, macroContent = Some(content)).normalized
+    Option(content.get("runSelection")).fold(graph) { node =>
+      val selection = objectMapper.treeToValue(node, classOf[Selection])
+      val byID = graph.operators.map(op => op.operatorIdentifier.id -> op).toMap
+      val active = selection.operators.toSet
+      graph.copy(
+        operators = selection.operators.map(byID),
+        links = graph.links.filter(l => active(l.fromOpId.id) && active(l.toOpId.id)),
+        opsToViewResult = selection.view,
+        opsToReuseResult = selection.reuse
+      )
+    }
+  }
+}
 
 object WorkflowService {
   private val workflowServiceMapping = new ConcurrentHashMap[String, WorkflowService]()
@@ -217,7 +271,7 @@ class WorkflowService(
       req: WorkflowExecuteRequest,
       userOpt: Option[User],
       sessionUri: URI,
-      macroSnapshot: Option[com.fasterxml.jackson.databind.JsonNode] = None
+      macroSnapshot: Option[JsonNode] = None
   ): Unit = {
     val span = TexeraTracer.tracer
       .spanBuilder("WorkflowService.initExecutionService")
@@ -237,6 +291,24 @@ class WorkflowService(
         )
       )
       val warehouseName = WorkflowService.resolveLakekeeperWarehouseName(req.warehouseId, uid)
+      // A replay belongs to the saved execution, even if the editor has no macros now.
+      val (plan, resolved) = req.replayFromExecution match {
+        case Some(replay) =>
+          val recorded = WorkflowExecutionsResource.recordedMacroContent(
+            Math.toIntExact(workflowId.id),
+            Math.toIntExact(replay.eid),
+            uid
+          )
+          WorkflowRunPlan.replay(req.logicalPlan, recorded) -> recorded
+        case None if macroSnapshot.isDefined =>
+          // Sync execution already selected a native subgraph.
+          req.logicalPlan -> macroSnapshot
+        case None =>
+          val fresh = WorkflowRunPlan.resolve(req.logicalPlan, uid)
+          fresh -> fresh.macroContent
+      }
+      val executable = req.copy(logicalPlan = plan)
+      val snapshot = resolved.map(WorkflowRunPlan.snapshot(_, plan))
 
       if (executionService.hasValue) {
         executionService.getValue.unsubscribeAll()
@@ -260,7 +332,7 @@ class WorkflowService(
         convertToJson(req.engineVersion),
         req.computingUnitId,
         req.warehouseId,
-        macroSnapshot.orElse(req.logicalPlan.macroContent)
+        snapshot
       )
       span.setAttribute(SpanAttrs.ExecutionId, Long.box(workflowContext.executionId.id))
       // A run has started: record the start counter and stamp its start time.
@@ -343,7 +415,7 @@ class WorkflowService(
           coordinatorConf,
           workflowContext,
           resultService,
-          req,
+          executable,
           executionStateStore,
           errorHandler,
           uid,

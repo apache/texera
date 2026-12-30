@@ -35,7 +35,7 @@
           <label>
             <nz-avatar
               style="vertical-align: top; margin-top: 1px; margin-left: 3px"
-              *ngIf="workflowId"
+              *ngIf="workflowId && !macroNavigation.parents.length"
               [nzText]="workflowId.toString() || ''"></nz-avatar>
             <input
               [disabled]="macroNavigation.parents.length > 0 && !isWorkflowModifiable"

@@ -18,6 +18,7 @@
  */
 
 import { FormlyFieldConfig } from "@ngx-formly/core";
+import { restrictParameter } from "./parameter-access.component";
 import { isDefined } from "../util/predicate";
 
 import { Observable, EMPTY, merge, timer } from "rxjs";
@@ -82,6 +83,10 @@ export function setFieldBehavior(
   if (context?.hiddenBy)
     field.expressions = { ...field.expressions, hide: f => !propertyModel(f)?.[context.hiddenBy!] };
   if (schema.valueRules) setValueRules(field, schema.valueRules);
+  const permissions = field.props?.["parameterPermissions"];
+  if (permissions) restrictParameter(field, permissions, schema.default);
+  else if (context && !field.fieldGroup && !field.fieldArray)
+    field.props = { ...field.props, parameterLocked: false, parameterDefault: schema.default };
   const rule = context?.required ?? required;
   if (rule)
     field.expressions = {

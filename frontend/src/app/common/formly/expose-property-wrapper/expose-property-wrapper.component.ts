@@ -20,6 +20,7 @@
 import { Component } from "@angular/core";
 import { FieldWrapper, FormlyFieldConfig } from "@ngx-formly/core";
 import { merge } from "lodash-es";
+import { expandParameterList } from "../parameter-access.component";
 
 /**
  * A tick box beside an operator property for an author to choose whether it appears on the Form View.
@@ -32,7 +33,7 @@ import { merge } from "lodash-es";
 export class ExposePropertyWrapperComponent extends FieldWrapper {
   public get exposureLabel(): string {
     const label = this.props.label || "this property";
-    return `Show ${label} on the Form View`;
+    return `Show ${label} in Form View`;
   }
   /** Add this wrapper to a field, carrying state + callback in `props`; `form-field` stays
    *  outermost so label/error rendering is untouched. */
@@ -41,6 +42,11 @@ export class ExposePropertyWrapperComponent extends FieldWrapper {
     isExposed: () => boolean,
     toggle: (checked: boolean) => void
   ): void {
+    expandParameterList(config);
+    if (config.type === "array" && config.fieldArray) {
+      config.type = "parameter-list";
+      config.props = { ...config.props, canAdd: true, canRemove: true };
+    }
     merge(config, {
       wrappers: [...(config.wrappers ?? ["form-field"]), "expose-property-wrapper"],
       props: { ...config.props, isExposed, toggleExposed: toggle },

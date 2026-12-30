@@ -110,9 +110,9 @@ describe("WorkflowVersionService", () => {
       }),
       getWorkflow: vi.fn().mockReturnValue(buildWorkflow()),
       getWorkflowContent: vi.fn().mockReturnValue(buildContent()),
-      setTempWorkflow: vi.fn(),
+      setTempWorkflow: vi.fn((workflow: Workflow) => actionSpy.getTempWorkflow.mockReturnValue(workflow)),
       getTempWorkflow: vi.fn().mockReturnValue(undefined),
-      resetTempWorkflow: vi.fn(),
+      resetTempWorkflow: vi.fn(() => actionSpy.getTempWorkflow.mockReturnValue(undefined)),
       reloadWorkflow: vi.fn(),
       enableWorkflowModification: vi.fn(),
       disableWorkflowModification: vi.fn(),
@@ -460,6 +460,7 @@ describe("WorkflowVersionService", () => {
     });
 
     it("closeParticularVersionDisplay unhighlights, restores, and flips the flag", () => {
+      actionSpy.getTempWorkflow.mockReturnValue(buildWorkflow());
       service["differentOpIDsList"] = { modified: ["m"], added: [], deleted: [] };
       service.setDisplayParticularVersion(true, 1, 2);
 
@@ -468,6 +469,14 @@ describe("WorkflowVersionService", () => {
       expect(modelAttr).toHaveBeenCalledWith("rect.boundary/fill", "rgba(0,0,0,0)");
       expect(actionSpy.reloadWorkflow).toHaveBeenCalled();
       expect(service.selectedVersionId.getValue()).toBeNull();
+    });
+
+    it("leaves the active document and its edit lock alone if the preview is already closed", () => {
+      service.closeReadonlyWorkflowDisplay();
+      expect(actionSpy.reloadWorkflow).not.toHaveBeenCalled();
+      expect(actionSpy.enableWorkflowModification).not.toHaveBeenCalled();
+      expect(actionSpy.resetTempWorkflow).not.toHaveBeenCalled();
+      expect(persistSpy.setWorkflowPersistFlag).not.toHaveBeenCalled();
     });
 
     it("discardOpenVersionDisplay ends an open preview without reloading the graph", async () => {

@@ -20,7 +20,8 @@
 import { Component } from "@angular/core";
 import { combineLatest } from "rxjs";
 import { MacroService } from "../../../service/macro/macro.service";
-import { macroType, isMacroTerminal } from "../../../../common/util/workflow-macro";
+import { macroType, isMacro, isMacroTerminal } from "../../../../common/util/workflow-macro";
+import { NotificationService } from "../../../../common/service/notification/notification.service";
 import Fuse from "fuse.js";
 import { OperatorMetadataService } from "../../../service/operator-metadata/operator-metadata.service";
 import { GroupInfo, OperatorSchema } from "../../../types/operator-schema.interface";
@@ -87,7 +88,8 @@ export class OperatorMenuComponent {
     private workflowActionService: WorkflowActionService,
     private workflowUtilService: WorkflowUtilService,
     private dragDropService: DragDropService,
-    private macros: MacroService
+    private macros: MacroService,
+    private notification: NotificationService
   ) {
     // clear the search box if an operator is dropped from operator search box
     this.dragDropService.operatorDropStream.pipe(untilDestroyed(this)).subscribe(() => {
@@ -128,15 +130,20 @@ export class OperatorMenuComponent {
   }
 
   public availableOperators(operators: readonly OperatorSchema[] = []): readonly OperatorSchema[] {
-    return operators.filter(
-      op =>
+    return operators.filter(op => {
+      if (isMacro(op)) {
+        const definition = this.operatorMetadataService.getMacroDefinition(op.operatorType);
+        return !!definition && this.macros.canInsert(definition);
+      }
+      return (
         !isMacroTerminal(op) ||
         (!!this.workflowActionService.getMacroInterface() &&
           !this.workflowActionService
             .getTexeraGraph()
             .getAllOperators()
             .some(node => node.operatorType === op.operatorType))
-    );
+      );
+    });
   }
 
   /**
@@ -155,8 +162,17 @@ export class OperatorMenuComponent {
    * handles the event when an operator search option is selected.
    * adds the operator to the canvas and clears the text in the search box
    */
-  onSelectionChange(e: NzAutocompleteOptionComponent): void {
+  async onSelectionChange(e: NzAutocompleteOptionComponent): Promise<void> {
     const selectSchema = e.nzValue as OperatorSchema;
+    if (!this.canModify) return;
+    if (isMacro(selectSchema)) {
+      try {
+        if (!(await this.macros.pinForInsertion(selectSchema.operatorType))) return;
+      } catch (error) {
+        this.notification.error(error instanceof Error ? error.message : String(error));
+        return;
+      }
+    }
     // add the operator to the graph on select (position relative to the current viewpoint)
     const origin = this.workflowActionService.getJointGraphWrapper().getMainJointPaper()?.translate();
     const point = { x: 400 - (origin?.tx ?? 0), y: 200 - (origin?.ty ?? 0) };

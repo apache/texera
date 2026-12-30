@@ -22,6 +22,7 @@
   id="formly-title">
   <h3
     *ngIf="!editingTitle && formTitle"
+    [attr.title]="exposeChoosing ? operatorDescription : null"
     class="texera-workspace-property-editor-title">
     {{ formTitle }}
   </h3>
@@ -83,7 +84,7 @@
 </div>
 
 <div
-  *ngIf="operatorDescription && !editingTitle"
+  *ngIf="operatorDescription && !editingTitle && !exposeChoosing"
   class="operator-description"
   nz-tooltip
   [nzTooltipTitle]="operatorDescription"
@@ -102,6 +103,14 @@
   [operatorID]="currentOperatorId"
   [disabled]="!actsAsEditor || !interactive"></texera-macro-version>
 
+<div
+  *ngIf="runOverrides.length"
+  class="run-overrides">
+  <div *ngFor="let change of runOverrides">
+    <strong>{{ change.label }}</strong>
+    <div>{{ change.message }}</div>
+  </div>
+</div>
 <form
   nz-form
   [nzLayout]="'vertical'"
@@ -190,13 +199,26 @@
       </div>
     </div>
   </div>
-  <formly-form
-    (modelChange)="onFormChanges($event)"
-    [fields]="formlyFields"
-    [form]="formlyFormGroup"
-    [model]="formData"
-    [options]="formlyOptions">
-  </formly-form>
+  <button
+    *ngIf="actsAsEditor && hasMacroOverrides"
+    type="button"
+    class="reset-macro-defaults"
+    nz-button
+    nzType="link"
+    nzSize="small"
+    [disabled]="!interactive"
+    (click)="resetMacroDefaults()">
+    Reset to defaults
+  </button>
+  <fieldset [disabled]="!interactive">
+    <formly-form
+      (modelChange)="onFormChanges($event)"
+      [fields]="formlyFields"
+      [form]="formlyFormGroup"
+      [model]="formData"
+      [options]="formlyOptions">
+    </formly-form>
+  </fieldset>
   <texera-type-casting-display
     *ngIf="isTypeCasting"
     currentOperatorId="{{this.currentOperatorId}}"></texera-type-casting-display>
@@ -241,7 +263,7 @@
 </button>
 
 <div
-  *ngIf="operatorVersion"
+  *ngIf="operatorVersion && operatorVersion !== 'N/A'"
   class="operator-version">
   <span>Operator Version: {{ operatorVersion }}</span>
 </div>

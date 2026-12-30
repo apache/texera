@@ -127,6 +127,48 @@ describe("FormBindingService", () => {
   });
 
   describe("exposing a property", () => {
+    it("shows the inherited M-node default in Form View without storing it as an override", () => {
+      const child = testMacro("child", [{ ...mockScanPredicate, operatorProperties: { tableName: "source" } }], {
+        formBinding: testBinding(scanId, "tableName", "table"),
+      });
+      workflowActionService.setMacroDependencies([child]);
+      workflowActionService.addOperator(macroInstance(child, "call"), mockPoint);
+      service.addBinding("call", "table");
+      const [field] = service.resolveFields();
+      expect(field.value).toBe("source");
+      expect(service.readValue("call", "table")).toBe("source");
+      expect(workflowActionService.getTexeraGraph().getOperator("call").operatorProperties).toEqual({});
+      service.writeValue(field.binding, "");
+      expect(service.readValue("call", "table")).toBe("");
+    });
+
+    it("keeps caller permissions on the surviving predicate and drops deleted grants", () => {
+      const first = { attribute: "price", condition: "<", value: "5" };
+      const second = { attribute: "cost", condition: ">", value: "15" };
+      workflowActionService.setOperatorProperty(scanId, { predicates: [first, second] });
+      service.addBinding(scanId, "predicates");
+      const [binding] = service.getConfig().fields;
+      service.updateBinding(binding.id, {
+        permissions: { editable: ["/0/attribute", "/1/value"], add: [], remove: [""] },
+      });
+      service.writeValue(binding, [second]);
+      expect(service.getConfig().fields[0].permissions).toEqual({ editable: ["/0/value"], add: [], remove: [""] });
+      service.writeValue(binding, []);
+      expect(service.getConfig().fields[0].permissions?.editable).toEqual([]);
+    });
+
+    it("starts a structured binding locked and round-trips explicit unit and list permissions", () => {
+      const predicates = [{ attribute: "price", condition: "<", value: "5" }];
+      workflowActionService.setOperatorProperty(scanId, { predicates });
+      service.addBinding(scanId, "predicates");
+      const [binding] = service.getConfig().fields;
+      expect(binding.permissions).toEqual({ editable: [], add: [], remove: [] });
+      const permissions = { editable: ["/0/value"], add: [""], remove: [] };
+      service.updateBinding(binding.id, { permissions });
+      expect(workflowActionService.getWorkflowContent().formBinding?.fields[0].permissions).toEqual(permissions);
+      expect(service.readValue(scanId, "predicates")).toEqual(predicates);
+    });
+
     it("seeds the input from the operator's schema and current value", () => {
       workflowActionService.setOperatorProperty(scanId, { tableName: "twitter" });
 
@@ -410,6 +452,19 @@ describe("FormBindingService", () => {
   });
 
   describe("reading, labeling and schema lookup", () => {
+    it("resolves the schema once per operator and refreshes it on the next pass", () => {
+      service.addBinding(scanId, "tableName");
+      service.addBinding(scanId, "secondField");
+      const schema = vi.spyOn((service as any).dynamicSchemaService, "getDynamicSchema");
+      const fields = service.resolveFields();
+      expect(fields).toHaveLength(2);
+      expect(fields[0].schema).toBeDefined();
+      expect(schema).toHaveBeenCalledTimes(1);
+      schema.mockReturnValue({ jsonSchema: { properties: { secondField: { type: "string" } } } });
+      expect(service.resolveFields()[1].schema).toEqual({ type: "string" });
+      expect(schema).toHaveBeenCalledTimes(2);
+    });
+
     it("reads a value off the operator, undefined once the operator is gone", () => {
       workflowActionService.setOperatorProperty(scanId, { tableName: "twitter" });
       expect(service.readValue(scanId, "tableName")).toBe("twitter");

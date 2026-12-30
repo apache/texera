@@ -73,7 +73,7 @@ describe("DragDropService", () => {
   describe("asynchronous macro drops", () => {
     let actions: WorkflowActionService,
       resolve: (d: MacroDefinition) => void,
-      latest: ReturnType<typeof vi.spyOn>,
+      pin: ReturnType<typeof vi.spyOn>,
       definition: MacroDefinition,
       notification: ReturnType<typeof vi.spyOn>,
       complete: ReturnType<typeof vi.spyOn>;
@@ -83,10 +83,13 @@ describe("DragDropService", () => {
       definition = testMacro("macro", actions.getWorkflowContent().operators, {
         ...actions.getWorkflowContent(),
         name: "Macro1",
+        wid: 98,
         version: 2,
       });
-      (dragDropService as any).op = macroInstance({ ...definition, version: 1 }, "pending-drop");
-      latest = vi.spyOn(TestBed.inject(MacroService), "latestFor").mockImplementation(
+      (dragDropService as any).op = macroInstance(definition, "pending-drop");
+      TestBed.inject(OperatorMetadataService).registerMacros([definition]);
+      TestBed.inject(MacroService).library$.next([definition]);
+      pin = vi.spyOn(TestBed.inject(MacroService), "pin").mockImplementation(
         () =>
           new Promise(r => {
             resolve = r;
@@ -95,8 +98,9 @@ describe("DragDropService", () => {
       notification = vi.spyOn(TestBed.inject(NotificationService), "error").mockImplementation(() => {});
       complete = vi.spyOn(dragDropService as any, "completeDrop").mockImplementation(() => {});
     });
-    it("accepts autosave metadata changes while preserving the requested drop and latest pin", async () => {
+    it("accepts autosave metadata changes while pinning the displayed revision", async () => {
       dragDropService.dragDropped({ x: 100, y: 200 });
+      expect(pin).toHaveBeenCalledWith(definition, 2);
       actions.setWorkflowMetadata({ ...actions.getWorkflowMetadata(), lastModifiedTime: 123 });
       resolve(definition);
       await vi.waitFor(() => expect(complete).toHaveBeenCalledWith({ x: 100, y: 200 }));
@@ -107,9 +111,16 @@ describe("DragDropService", () => {
       actions.disableWorkflowModification();
       dragDropService.dragDropped({ x: 100, y: 200 });
       await Promise.resolve();
-      expect(latest).not.toHaveBeenCalled();
+      expect(pin).not.toHaveBeenCalled();
       expect(complete).not.toHaveBeenCalled();
       expect(notification).not.toHaveBeenCalled();
+    });
+    it("ignores the current workflow even if it was dragged before switching canvases", async () => {
+      actions.setWorkflowMetadata({ ...actions.getWorkflowMetadata(), wid: 98 });
+      dragDropService.dragDropped({ x: 100, y: 200 });
+      await Promise.resolve();
+      expect(pin).not.toHaveBeenCalled();
+      expect(complete).not.toHaveBeenCalled();
     });
     it("cancels a pending drop when editing is disabled", async () => {
       dragDropService.dragDropped({ x: 100, y: 200 });
@@ -125,7 +136,7 @@ describe("DragDropService", () => {
       actions.addOperator(mockScanPredicate, { x: 10, y: 20 });
       resolve(definition);
       await vi.waitFor(() =>
-        expect(notification).toHaveBeenCalledWith("The workflow changed while loading the macro. Drag it again.")
+        expect(notification).toHaveBeenCalledWith("The workflow changed while loading the macro. Try again.")
       );
       expect(complete).not.toHaveBeenCalled();
       expect(actions.getTexeraGraph().hasOperator(mockScanPredicate.operatorID)).toBe(true);

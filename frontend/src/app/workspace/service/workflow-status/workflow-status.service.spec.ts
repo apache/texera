@@ -22,7 +22,12 @@ import { Subject } from "rxjs";
 import { WorkflowStatusService } from "./workflow-status.service";
 import { WorkflowWebsocketService } from "../workflow-websocket/workflow-websocket.service";
 import { OperatorPerformanceMetrics } from "./performance-metrics";
-import { OperatorRuntimeStatus, OperatorState, OperatorStatistics } from "../../types/execute-workflow.interface";
+import {
+  ExecutionState,
+  OperatorRuntimeStatus,
+  OperatorState,
+  OperatorStatistics,
+} from "../../types/execute-workflow.interface";
 import { TexeraWebsocketEvent } from "../../types/workflow-websocket.interface";
 
 import { testWorkflow } from "../../../common/testing/workflow-graph";
@@ -74,6 +79,28 @@ describe("WorkflowStatusService", () => {
       providers: [WorkflowStatusService, { provide: WorkflowWebsocketService, useValue: websocketStub }],
     });
     service = TestBed.inject(WorkflowStatusService);
+  });
+
+  it("keeps statistics replayed before the first execution ID, but clears them for a different run", () => {
+    const state = (executionId: number) =>
+      websocketEventSubject.next({ type: "WorkflowStateEvent", state: ExecutionState.Completed, executionId });
+    websocketEventSubject.next({ type: "WorkflowStateEvent", state: ExecutionState.Uninitialized });
+    websocketEventSubject.next(
+      statsEvent({ first: sampleRuntimeStatus, second: { ...sampleRuntimeStatus, outputPortMetrics: { "0": 6 } } })
+    );
+    state(253);
+    expect(service.runtimeExecutionId).toBe(253);
+    expect(service.getCurrentStatistics().first).toEqual(sampleStatistics);
+    expect(service.getCurrentStatistics().second.outputPortMetrics).toEqual({ "0": 6 });
+    state(254);
+    expect(service.getCurrentStatistics()).toEqual({});
+  });
+
+  it("discards any unassigned statistics when Run resets the canvas", () => {
+    websocketEventSubject.next(statsEvent({ previous: sampleRuntimeStatus }));
+    service.resetStatus();
+    websocketEventSubject.next({ type: "WorkflowStateEvent", state: ExecutionState.Running, executionId: 254 });
+    expect(service.getCurrentStatistics()).toEqual({});
   });
 
   it("invalidates a restored run recipe when live statistics arrive", () => {

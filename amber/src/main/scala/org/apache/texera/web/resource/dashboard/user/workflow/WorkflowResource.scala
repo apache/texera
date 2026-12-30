@@ -50,7 +50,7 @@ import org.apache.texera.service.util.LargeBinaryManager
 import org.apache.texera.web.resource.dashboard.hub.EntityType
 import org.apache.texera.web.resource.dashboard.hub.HubResource.recordCloneAction
 import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowResource._
-import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowVersionResource.MacroPin
+import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowRevisionResolver.MacroPin
 import org.jooq.impl.DSL.{coalesce, count, lateral, max, select}
 import org.jooq.impl.DSL
 import org.jooq.{DSLContext, Record10, Result, SelectOnConditionStep, TableField}
@@ -449,56 +449,85 @@ class WorkflowResource extends LazyLogging {
   @GET
   @RolesAllowed(Array("REGULAR", "ADMIN"))
   @Path("/macros")
-  def macroCatalog(@Auth user: SessionUser): MacroCatalog = {
-    val definitions = List.newBuilder[MacroPin]
-    val usages = List.newBuilder[MacroUsage]
-    val errors = List.newBuilder[String]
-    val version = max(WORKFLOW_VERSION.VID).as("version")
-    val ordinal = count().as("ordinal")
-    val head = lateral(
-      select(version, ordinal).from(WORKFLOW_VERSION).where(WORKFLOW_VERSION.WID.eq(WORKFLOW.WID))
-    ).as("head")
-    context
-      .select(
-        WORKFLOW.WID,
-        WORKFLOW.NAME,
-        WORKFLOW.CONTENT,
-        head.field(version),
-        head.field(ordinal)
+  def macroCatalog(@Auth user: SessionUser): MacroCatalog =
+    context.transactionResult { config =>
+      val db = config.dsl()
+      val definitions = List.newBuilder[MacroPin]
+      val usages = List.newBuilder[MacroUsage]
+      val errors = List.newBuilder[String]
+      val version = max(WORKFLOW_VERSION.VID).as("version")
+      val ordinal = count().as("ordinal")
+      val head = lateral(
+        select(version, ordinal).from(WORKFLOW_VERSION).where(WORKFLOW_VERSION.WID.eq(WORKFLOW.WID))
+      ).as("head")
+      val access = WORKFLOW_USER_ACCESS
+      val owned = WORKFLOW_OF_USER
+      val granted = WORKFLOW.WID.in(
+        select(access.WID)
+          .from(access)
+          .where(access.UID.eq(user.getUid).and(access.PRIVILEGE.ne(PrivilegeEnum.NONE)))
+          .unionAll(select(owned.WID).from(owned).where(owned.UID.eq(user.getUid)))
       )
-      .from(WORKFLOW)
-      .join(WORKFLOW_USER_ACCESS)
-      .on(WORKFLOW_USER_ACCESS.WID.eq(WORKFLOW.WID))
-      .crossJoin(head)
-      .where(
-        WORKFLOW_USER_ACCESS.UID
-          .eq(user.getUid)
-          .and(WORKFLOW_USER_ACCESS.PRIVILEGE.ne(PrivilegeEnum.NONE))
-      )
-      .fetch()
-      .asScala
-      .foreach { row =>
-        val name = row.value2()
-        try {
-          val body = objectMapper.readTree(row.value3())
-          val wid = row.value1()
-          MacroExpansion.references(body).foreach { ref =>
-            usages += MacroUsage(ref.id, wid, ref.path, (name :: ref.names).mkString(" / "))
-          }
-          if (body.hasNonNull("macroInterface")) {
-            val id = body.path("macroInterface").path("id").textValue()
-            require(id != null && id.nonEmpty, "Malformed macro definition")
-            require(row.value4() != null, "Macro has no saved version")
-            definitions += MacroPin(id, wid, name, row.value4(), row.value5(), body)
-          }
-        } catch { case NonFatal(error) => errors += s"$name: ${error.getMessage}" }
+      val rows = db
+        .select(
+          WORKFLOW.WID,
+          WORKFLOW.NAME,
+          WORKFLOW.CONTENT,
+          head.field(version),
+          head.field(ordinal)
+        )
+        .from(WORKFLOW)
+        .crossJoin(head)
+        .where(granted)
+      // Resolve only followed edges. Pinned calls keep their saved definition, even when the source changes.
+      val latest = scala.collection.mutable.Map.empty[Int, Option[JsonNode]]
+      def followed(wid: Int): Option[JsonNode] =
+        latest.getOrElseUpdate(
+          wid,
+          Option(
+            db.select(coalesce[String](WORKFLOW.PUBLISHED_CONTENT, WORKFLOW.CONTENT))
+              .from(WORKFLOW)
+              .where(WORKFLOW.WID.eq(wid))
+              .and(WORKFLOW.IS_PUBLIC.isTrue.or(granted))
+              .fetchOne()
+          )
+            .map(row => objectMapper.readTree(row.value1()))
+        )
+      scala.util.Using.resource(rows.fetchLazy()) { cursor =>
+        cursor.iterator().asScala.foreach { row =>
+          val name = row.value2()
+          try {
+            val body = objectMapper.readTree(row.value3())
+            val wid = row.value1()
+            MacroExpansion.references(body, followed).foreach { ref =>
+              usages += MacroUsage(ref.id, wid, ref.path, (name :: ref.names).mkString(" / "))
+            }
+            if (row.value4() != null && body.path("operators").size() > 0) {
+              val child = MacroExpansion.asChild(wid, body)
+              val id = child.path("macroInterface").path("id").textValue()
+              require(id != null && id.nonEmpty, "Malformed macro definition")
+              definitions += MacroPin(id, wid, name, row.value4(), row.value5(), child)
+            }
+          } catch { case NonFatal(error) => errors += s"$name: ${error.getMessage}" }
+        }
       }
-    MacroCatalog(
-      definitions.result().sortBy(_.name),
-      usages.result().sortBy(_.label),
-      errors.result()
-    )
-  }
+      MacroCatalog(
+        definitions.result().sortBy(_.name),
+        usages.result().sortBy(_.label),
+        errors.result()
+      )
+    }
+
+  @POST
+  @Path("/macros/export")
+  @Consumes(Array(MediaType.APPLICATION_JSON))
+  @RolesAllowed(Array("REGULAR", "ADMIN"))
+  def exportWorkflow(content: JsonNode, @Auth user: SessionUser): JsonNode =
+    try {
+      MacroExpansion.exportGraph(WorkflowRevisionResolver.resolveForRun(content, user.getUid))
+    } catch {
+      case e: IllegalArgumentException => throw new BadRequestException(e.getMessage, e)
+    }
 
   /**
     * This method handles the client request to get a specific workflow to be displayed in canvas

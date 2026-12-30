@@ -25,7 +25,7 @@ import { FormsModule, ReactiveFormsModule } from "@angular/forms";
 import { FormlyModule } from "@ngx-formly/core";
 import { TEXERA_FORMLY_CONFIG } from "../../../../common/formly/formly-config";
 import { HttpClientTestingModule, HttpTestingController } from "@angular/common/http/testing";
-import { of } from "rxjs";
+import { of, Subject, throwError } from "rxjs";
 import { TimeTravelComponent } from "./time-travel.component";
 import { ComputingUnitStatusService } from "../../../../common/service/computing-unit/computing-unit-status/computing-unit-status.service";
 import { MockComputingUnitStatusService } from "../../../../common/service/computing-unit/computing-unit-status/mock-computing-unit-status.service";
@@ -184,6 +184,94 @@ describe("TimeTravelComponent", () => {
     });
 
     describe("onInteractionClick", () => {
+      function setupReplay() {
+        metadataSpy.mockReturnValue({ wid: 1 });
+        const workflow = workflowActionService.getWorkflow();
+        vi.spyOn(executionsService, "retrieveMacroContent").mockReturnValue(of(workflow.content));
+        const load = vi.spyOn(versionService, "retrieveWorkflowByVersion").mockReturnValue(of(workflow));
+        const display = vi.spyOn(versionService, "displayReadonlyWorkflow").mockImplementation(() => {});
+        const close = vi.spyOn(versionService, "closeReadonlyWorkflowDisplay").mockImplementation(() => {});
+        const kill = vi.spyOn(executeService, "killWorkflow").mockImplementation(() => {});
+        const info = vi.spyOn(notificationService, "info").mockImplementation(() => {});
+        const error = vi.spyOn(notificationService, "error").mockImplementation(() => {});
+        const replay = vi.spyOn(executeService, "executeWorkflowWithReplay").mockReturnValue(true);
+        return { workflow, load, display, close, kill, info, error, replay };
+      }
+
+      it("ignores a superseded selection even if its response arrives last", () => {
+        const { workflow, load, display, replay } = setupReplay();
+        const slow = new Subject<typeof workflow>();
+        load.mockReturnValueOnce(slow);
+        component.onInteractionClick(1, 2, "old");
+        component.onInteractionClick(2, 3, "latest");
+        slow.next(workflow);
+        slow.complete();
+        expect(display).toHaveBeenCalledTimes(1);
+        expect(replay).toHaveBeenCalledTimes(1);
+        expect(component.revertedToInteraction).toEqual({ eid: 3, interaction: "latest" });
+      });
+
+      it("keeps the draft in place when the snapshot request fails", () => {
+        const { display, replay, error, close } = setupReplay();
+        vi.mocked(executionsService.retrieveMacroContent).mockReturnValue(throwError(() => ({ status: 503 })));
+        component.onInteractionClick(1, 2, "x");
+        expect(display).not.toHaveBeenCalled();
+        expect(replay).not.toHaveBeenCalled();
+        expect(close).not.toHaveBeenCalled();
+        expect(error).toHaveBeenCalledTimes(1);
+      });
+
+      it("does not load a blank workflow when the route already closed the replay preview", () => {
+        const { workflow, display, close, kill } = setupReplay();
+        display.mockRestore();
+        close.mockRestore();
+        const reload = vi.spyOn(workflowActionService, "reloadWorkflow").mockImplementation(() => {});
+        component.onInteractionClick(1, 2, "one");
+        versionService.closeParticularVersionDisplay();
+        expect(workflowActionService.getTempWorkflow()).toBeUndefined();
+        fixture.destroy();
+        expect(reload).toHaveBeenCalledTimes(2);
+        expect(reload).toHaveBeenLastCalledWith(workflow);
+        expect(kill).toHaveBeenCalledTimes(1);
+      });
+
+      it("restores the draft before replacing a preview, then returns to it on close", () => {
+        const { display, close } = setupReplay();
+        component.onInteractionClick(1, 2, "one");
+        component.onInteractionClick(2, 3, "two");
+        expect(close).toHaveBeenCalledTimes(1);
+        expect(close.mock.invocationCallOrder[0]).toBeLessThan(display.mock.invocationCallOrder[1]);
+        fixture.destroy();
+        expect(close).toHaveBeenCalledTimes(2);
+      });
+
+      it.each(["refused", "compile-failed", "rejected"])("allows retry after a %s replay", async failure => {
+        const { replay, info, error, close, kill } = setupReplay();
+        if (failure === "rejected") replay.mockRejectedValueOnce(new Error("failed"));
+        else replay.mockReturnValueOnce(failure === "refused" ? false : Promise.resolve(false));
+        component.onInteractionClick(2, 3, "x");
+        await Promise.resolve();
+        expect(component.revertedToInteraction).toBeUndefined();
+        expect(close).toHaveBeenCalledTimes(1);
+        expect(kill).not.toHaveBeenCalled();
+        expect(info).not.toHaveBeenCalled();
+        expect(error).toHaveBeenCalledTimes(failure === "rejected" ? 1 : 0);
+        component.onInteractionClick(2, 3, "x");
+        expect(component.revertedToInteraction).toEqual({ eid: 3, interaction: "x" });
+      });
+
+      it("closes a pending preview without killing an unrelated run", async () => {
+        const { replay, info, close, kill } = setupReplay();
+        replay.mockResolvedValueOnce(true);
+        component.onInteractionClick(2, 3, "x");
+        fixture.destroy();
+        await Promise.resolve();
+        expect(close).toHaveBeenCalledTimes(1);
+        expect(kill).not.toHaveBeenCalled();
+        expect(info).not.toHaveBeenCalled();
+        expect(component.revertedToInteraction).toBeUndefined();
+      });
+
       it("does nothing when there is no wid", () => {
         const spy = vi.spyOn(versionService, "retrieveWorkflowByVersion");
         component.onInteractionClick(2, 3, "x");
@@ -191,8 +279,16 @@ describe("TimeTravelComponent", () => {
         expect(component.revertedToInteraction).toBeUndefined();
       });
 
-      it("loads the versioned workflow, records the reverted interaction, and starts the replay", () => {
-        const versionedWorkflow = { wid: 1, name: "v1" } as any;
+      it.each([false, true])("restores replay using the recorded graph when available (%s)", snapshot => {
+        const versionedWorkflow = {
+          wid: 1,
+          name: "v1",
+          content: { operators: ["saved"], operatorPositions: {} },
+        } as any;
+        const recorded = { operators: ["run"] } as any;
+        vi.spyOn(executionsService, "retrieveMacroContent").mockReturnValue(
+          snapshot ? of(recorded) : throwError(() => ({ status: 404 }))
+        );
         metadataSpy.mockReturnValue({ wid: 1 } as any);
         vi.spyOn(versionService, "retrieveWorkflowByVersion").mockReturnValue(of(versionedWorkflow));
         const displaySpy = vi.spyOn(versionService, "displayReadonlyWorkflow").mockImplementation(() => {});
@@ -206,7 +302,10 @@ describe("TimeTravelComponent", () => {
         component.onInteractionClick(2, 3, "click-x");
 
         expect(versionService.retrieveWorkflowByVersion).toHaveBeenCalledWith(1, 2);
-        expect(displaySpy).toHaveBeenCalledWith(versionedWorkflow);
+        expect(displaySpy).toHaveBeenCalledWith({
+          ...versionedWorkflow,
+          content: { operators: [snapshot ? "run" : "saved"], operatorPositions: {} },
+        });
         expect(component.revertedToInteraction).toEqual({ eid: 3, interaction: "click-x" });
         expect(infoSpy).toHaveBeenCalledWith("start replay to interaction click-x at execution 3");
         expect(replaySpy).toHaveBeenCalledWith({ eid: 3, interaction: "click-x" });

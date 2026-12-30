@@ -22,7 +22,7 @@ package org.apache.texera.web.resource.dashboard.user.workflow
 import com.typesafe.scalalogging.LazyLogging
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.apache.texera.dao.SqlServer
-import org.apache.texera.dao.jooq.generated.Tables.WORKFLOW
+import org.apache.texera.dao.jooq.generated.Tables.{WORKFLOW, WORKFLOW_VERSION}
 import org.apache.texera.dao.jooq.generated.enums.DefaultViewEnum
 import org.apache.texera.dao.jooq.generated.tables.daos.WorkflowDao
 import org.apache.texera.dao.jooq.generated.tables.pojos.Workflow
@@ -96,41 +96,37 @@ object WorkflowPublishService extends LazyLogging {
     statusOf(wid)
   }
 
-  /**
-    * Freezes the author's current copy as the public one. The title, the description and the
-    * default view freeze with the graph: they are as public as it is, and the database refuses a
-    * pinned copy that carries only part of itself. The view matters because a form's definition
-    * rides inside the content -- serving the live preference over a frozen graph would open a form
-    * on a copy that has none.
-    *
-    * Each column is copied from its own row rather than from a workflow read a moment earlier, so
-    * there is no window in which the author's next save lands and the pin freezes the version
-    * before it -- which would leave them looking at "you have unpublished changes" the instant
-    * after they pinned.
-    *
-    * Publishing is a condition, not something this writes: asking to be published and pinning are
-    * two statements, so a `/private` landing between them would otherwise be undone here, putting a
-    * workflow the author had just taken down back on show under a frozen copy.
-    *
-    * @return how many rows it matched -- zero for a workflow that is missing or not published.
+  /** The first UPDATE takes the same row lock as a save. Read the VID in the next
+    * statement so its snapshot includes any save the UPDATE had to wait for.
     */
   private def writePin(wid: Integer): Int =
-    context
-      .update(WORKFLOW)
-      .set(WORKFLOW.PUBLISHED_CONTENT, WORKFLOW.CONTENT)
-      .set(WORKFLOW.PUBLISHED_NAME, WORKFLOW.NAME)
-      .set(WORKFLOW.PUBLISHED_DESCRIPTION, WORKFLOW.DESCRIPTION)
-      .set(WORKFLOW.PUBLISHED_DEFAULT_VIEW, WORKFLOW.DEFAULT_VIEW)
-      .where(WORKFLOW.WID.eq(wid).and(WORKFLOW.IS_PUBLIC.isTrue))
-      .execute()
+    context.transactionResult { config =>
+      val db = config.dsl()
+      val updated = db
+        .update(WORKFLOW)
+        .set(WORKFLOW.PUBLISHED_CONTENT, WORKFLOW.CONTENT)
+        .set(WORKFLOW.PUBLISHED_NAME, WORKFLOW.NAME)
+        .set(WORKFLOW.PUBLISHED_DESCRIPTION, WORKFLOW.DESCRIPTION)
+        .set(WORKFLOW.PUBLISHED_DEFAULT_VIEW, WORKFLOW.DEFAULT_VIEW)
+        .where(WORKFLOW.WID.eq(wid).and(WORKFLOW.IS_PUBLIC.isTrue))
+        .execute()
+      if (updated > 0) {
+        val version = db
+          .select(org.jooq.impl.DSL.max(WORKFLOW_VERSION.VID))
+          .from(WORKFLOW_VERSION)
+          .where(WORKFLOW_VERSION.WID.eq(wid))
+        db.update(WORKFLOW)
+          .set(WORKFLOW.PUBLISHED_VERSION_ID, version)
+          .where(WORKFLOW.WID.eq(wid))
+          .execute()
+      }
+      updated
+    }
 
   /**
     * Clears the pinned copy in one statement, optionally unpublishing too: the constraint accepts a
     * row only with every frozen column set on a public workflow, or with every one of them NULL, so
     * clearing them one at a time -- or clearing them after `is_public` -- would be rejected.
-    *
-    * `published_version_id` is named by that constraint as well but is not touched here, for the
-    * same reason [[writePin]] does not set it: nothing writes it yet, so it is NULL on every row.
     *
     * Dropping a pin is offered on a published workflow only, so that condition travels in the same
     * statement: a `/private` landing between the guard and here cannot be answered with "unpinned,
@@ -143,6 +139,7 @@ object WorkflowPublishService extends LazyLogging {
     val cleared = context
       .update(WORKFLOW)
       .set(WORKFLOW.PUBLISHED_CONTENT, null.asInstanceOf[String])
+      .set(WORKFLOW.PUBLISHED_VERSION_ID, null.asInstanceOf[Integer])
       .set(WORKFLOW.PUBLISHED_NAME, null.asInstanceOf[String])
       .set(WORKFLOW.PUBLISHED_DESCRIPTION, null.asInstanceOf[String])
       .set(WORKFLOW.PUBLISHED_DEFAULT_VIEW, null.asInstanceOf[DefaultViewEnum])

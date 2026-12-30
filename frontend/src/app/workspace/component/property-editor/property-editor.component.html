@@ -73,10 +73,11 @@
       nz-tooltip
       nzTooltipPlacement="bottomRight"
       [attr.aria-label]="choosing ? 'Done choosing fields' : 'Choose Form View fields'"
-      [nzTooltipTitle]="choosing ? 'Done choosing fields' : 'Choose Form View fields'">
+      [nzTooltipTitle]="choosing ? 'Done choosing fields' : 'Choose which fields to show and what the parent can edit'">
       <span
         nz-icon
         nzType="check-square"></span>
+      {{ choosing ? "Done" : "Form View" }}
     </button>
     <button
       nz-button

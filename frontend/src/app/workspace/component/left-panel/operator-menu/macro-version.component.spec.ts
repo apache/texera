@@ -75,6 +75,37 @@ describe("MacroVersionComponent", () => {
   });
   afterEach(() => actions.destroySharedModel());
 
+  it("follows latest only on the selected occurrence and keeps its original pin for switching back", async () => {
+    await component.ngOnChanges();
+    fixture.detectChanges();
+    const toggle = fixture.nativeElement.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    expect(toggle.checked).toBe(false);
+    toggle.click();
+    fixture.detectChanges();
+    const [selected, sibling] = actions.getWorkflowContent().operators;
+    expect(selected).toMatchObject({ followLatest: true, operatorType: "WorkflowMacro:m:3" });
+    expect(sibling).not.toHaveProperty("followLatest");
+    expect(macros.pin).not.toHaveBeenCalled();
+    toggle.click();
+    expect(actions.getTexeraGraph().getOperator("selected")).not.toHaveProperty("followLatest");
+  });
+
+  it("lets callers cancel an incompatible pin change without losing their overrides", async () => {
+    await component.ngOnChanges();
+    setValues({ kept: "mine" });
+    const before = actions.getWorkflowContent();
+    vi.mocked(macros.pin).mockResolvedValueOnce(testMacro("m", [], { version: 64 }));
+    await component.use(64);
+    fixture.detectChanges();
+    expect(fixture.nativeElement.textContent).toContain("1 override");
+    expect(actions.getWorkflowContent()).toEqual(before);
+    const cancel = Array.from<HTMLButtonElement>(fixture.nativeElement.querySelectorAll("button")).find(button =>
+      button.textContent?.includes("Cancel")
+    );
+    cancel!.click();
+    expect(macros.adoptVersion).not.toHaveBeenCalled();
+  });
+
   it("shows history ordinals and explicitly switches only the selected usage", async () => {
     await component.ngOnChanges();
     fixture.detectChanges();

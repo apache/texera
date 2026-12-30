@@ -142,13 +142,57 @@ class WorkflowVersionResourceSpec
 
   private def versionCount(): Int = versionVids().size
 
+  it should "resolve ordinary workflow references with read access and export the real pinned and followed bodies" in {
+    import org.apache.texera.common.compiler.MacroTestUtils._
+    val workflows = new WorkflowResource
+    val author = session(owner)
+    val guest = session(stranger)
+    def save(text: String): Unit = {
+      testWorkflow.setContent(graph(List(textSource("source", text))).toString)
+      workflows.persistWorkflow(testWorkflow, author)
+    }
+    save("first")
+    val pin = workflows.macroCatalog(author).definitions.find(_.wid == testWorkflowWid).get
+    pin.id shouldBe s"workflow-$testWorkflowWid"
+    val call = instance("fixed", pin.id, version = pin.version.longValue())
+    val parent = pinned(
+      graph(List(call, changed(call, "operatorID" -> "latest", "followLatest" -> true))),
+      objectMapper.valueToTree[com.fasterxml.jackson.databind.node.ObjectNode](pin)
+    )
+    intercept[ForbiddenException](workflows.exportWorkflow(parent, guest))
+    grantAccess(strangerUid, PrivilegeEnum.READ)
+    save("second")
+    val frozen = WorkflowRevisionResolver.resolveForRun(parent, strangerUid)
+    def values(flat: com.fasterxml.jackson.databind.JsonNode) =
+      flat
+        .path("operators")
+        .elements()
+        .asScala
+        .map(_.at("/operatorProperties/textInput").asText())
+        .toList
+    values(workflows.exportWorkflow(parent, guest)) shouldBe List("first", "second")
+    testWorkflow.setPublishedContent(testWorkflow.getContent)
+    testWorkflow.setPublishedName("Published")
+    testWorkflow.setPublishedDefaultView(DefaultViewEnum.CANVAS)
+    testWorkflow.setIsPublic(true)
+    workflowDao.update(testWorkflow)
+    save("unpublished")
+    values(workflows.exportWorkflow(parent, guest)) shouldBe List("first", "second")
+    workflowDao.deleteById(testWorkflowWid)
+    intercept[javax.ws.rs.NotFoundException](workflows.exportWorkflow(parent, guest))
+    values(org.apache.texera.common.compiler.MacroExpansion.exportGraph(frozen)) shouldBe List(
+      "first",
+      "second"
+    )
+  }
+
   it should "pin the result of the selected save and protect the author's history" in {
     val workflows = new WorkflowResource
     val author = session(owner)
     val guest = session(stranger)
     intercept[javax.ws.rs.BadRequestException](
       resource.pinMacro(testWorkflowWid, "m", null, author)
-    ).getMessage should include("not a macro")
+    ).getMessage should include("identity differs")
     testWorkflow.setContent("""{"macroInterface":{"id":"m"},"operators":[]}""")
     workflowDao.update(testWorkflow)
     intercept[javax.ws.rs.NotFoundException](
@@ -196,6 +240,74 @@ class WorkflowVersionResourceSpec
       .name shouldBe testWorkflow.getName
   }
 
+  it should "keep a published pin when a private edit restores the same graph" in {
+    val workflows = new WorkflowResource
+    val author = session(owner)
+    val guest = session(stranger)
+    def save(value: String): Unit = {
+      testWorkflow.setContent(s"""{"macroInterface":{"id":"m"},"operators":[],"value":"$value"}""")
+      workflows.persistWorkflow(testWorkflow, author)
+    }
+    save("shared")
+    val vid = versionVids().head
+    WorkflowPublishService.publish(testWorkflowWid)
+    WorkflowPublishService.pinLatest(testWorkflowWid)
+    save("draft")
+    save("shared")
+    resource.pinMacro(testWorkflowWid, "m", vid, guest).version shouldBe vid
+    intercept[ForbiddenException](
+      resource.pinMacro(testWorkflowWid, "m", versionVids().last, guest)
+    )
+    WorkflowPublishService.unpublish(testWorkflowWid)
+    workflowDao.fetchOneByWid(testWorkflowWid).getPublishedVersionId shouldBe null
+  }
+
+  it should "track nested usages of the published revision only for calls following latest" in {
+    import org.apache.texera.common.compiler.MacroTestUtils._
+    val workflows = new WorkflowResource
+    val author = session(owner)
+    def save(id: String): Unit = {
+      val inner = definition(id, id, macroGraph(id, List(textSource("source", id))))
+      testWorkflow.setContent(pinned(graph(List(instance("nested", id))), inner).toString)
+      workflows.persistWorkflow(testWorkflow, author)
+    }
+    save("old")
+    val pin = resource.pinMacro(testWorkflowWid, s"workflow-$testWorkflowWid", null, author)
+    val fixed = instance("fixed", pin.id, version = pin.version.longValue())
+    val root = pinned(
+      graph(List(fixed, changed(fixed, "operatorID" -> "follow", "followLatest" -> true))),
+      objectMapper.valueToTree[com.fasterxml.jackson.databind.node.ObjectNode](pin)
+    )
+    val parent = new Workflow()
+    parent.setContent(root.toString)
+    parent.setName("Following")
+    val wid = workflows.createWorkflow(parent, author).workflow.getWid
+    def usages(viewer: SessionUser) =
+      workflows
+        .macroCatalog(viewer)
+        .usages
+        .filter(u => u.wid == wid && u.path.size == 2)
+        .map(u => u.path.head -> u.id)
+        .toMap
+    save("published")
+    WorkflowPublishService.publish(testWorkflowWid)
+    WorkflowPublishService.pinLatest(testWorkflowWid)
+    save("draft")
+    val grants = Tables.WORKFLOW_USER_ACCESS
+    getDSLContext
+      .insertInto(grants, grants.UID, grants.WID, grants.PRIVILEGE)
+      .values(stranger.getUid, wid, PrivilegeEnum.READ)
+      .execute()
+    grantAccess(strangerUid, PrivilegeEnum.NONE)
+    val viewer = session(stranger)
+    usages(author) shouldBe Map("fixed" -> "old", "follow" -> "published")
+    usages(viewer) shouldBe usages(author)
+    WorkflowPublishService.unpublish(testWorkflowWid)
+    usages(viewer) shouldBe Map("fixed" -> "old", "follow" -> "old")
+    getDSLContext.deleteFrom(grants).where(grants.UID.eq(owner.getUid)).execute()
+    usages(author) shouldBe Map("fixed" -> "old", "follow" -> "draft")
+  }
+
   it should "list only granted workflows and their reachable pinned macro occurrences" in {
     val workflows = new WorkflowResource
     val author = session(owner)
@@ -236,21 +348,25 @@ class WorkflowVersionResourceSpec
     val values = "initial" +: (1 to 10).map(i => s"version_$i")
     values.sliding(2).zipWithIndex.foreach {
       case (pair, index) =>
-        seedVersion(createVersionDiff(pair.head, pair.last), 10 - index)
+        seedVersion(createVersionDiff(pair.last, pair.head), 10 - index)
     }
     testWorkflow.setContent(createWorkflowContent(values.last))
     workflowDao.update(testWorkflow)
     val ids = versionVids()
     val fifth = ids(4)
     val versions =
-      WorkflowVersionResource.fetchSubsequentVersions(testWorkflowWid, fifth, getDSLContext)
+      WorkflowRevisionResolver.fetchSubsequentVersions(testWorkflowWid, fifth, getDSLContext)
     versions.map(_.getVid) shouldBe ids.drop(4).reverse
     val restored =
-      WorkflowVersionResource.applyPatch(versions, workflowDao.fetchOneByWid(testWorkflowWid))
-    objectMapper.readTree(restored.getContent).path("value").asText() shouldBe "version_5"
-    resource
-      .retrieveWorkflowVersion(testWorkflowWid, fifth, session(owner))
-      .getContent shouldBe restored.getContent
+      WorkflowRevisionResolver.applyPatch(versions, workflowDao.fetchOneByWid(testWorkflowWid))
+    objectMapper.readTree(restored.getContent).path("value").asText() shouldBe "version_4"
+    for (i <- Seq(0, 4, 9)) {
+      val saved = resource.retrieveWorkflowVersion(testWorkflowWid, ids(i), session(owner))
+      objectMapper.readTree(saved.getContent).path("value").asText() shouldBe values(i + 1)
+    }
+    intercept[javax.ws.rs.NotFoundException](
+      resource.retrieveWorkflowVersion(testWorkflowWid, -1, session(owner))
+    )
   }
 
   it should "reconstruct an older content by applying a stored delta (applyPatch, no DB)" in {
@@ -263,7 +379,7 @@ class WorkflowVersionResourceSpec
     delta.setContent(createVersionDiff("new", "old"))
     delta.setCreationTime(new Timestamp(System.currentTimeMillis()))
 
-    val result = WorkflowVersionResource.applyPatch(List(delta), base)
+    val result = WorkflowRevisionResolver.applyPatch(List(delta), base)
 
     objectMapper.readTree(result.getContent).get("value").asText() shouldBe "old"
   }
@@ -341,6 +457,7 @@ class WorkflowVersionResourceSpec
   }
 
   "retrieveVersionsOfWorkflow" should "return the importance-encoded versions for a user with access" in {
+    resource.retrieveVersionsOfWorkflow(testWorkflowWid, session(owner)) shouldBe empty
     seedVersion(createVersionDiff("a", "b"), minutesAgo = 2)
     seedVersion(createVersionDiff("b", "c"), minutesAgo = 1)
 

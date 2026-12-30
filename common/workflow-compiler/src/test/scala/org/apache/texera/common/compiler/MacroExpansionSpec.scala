@@ -68,6 +68,282 @@ class MacroExpansionSpec extends AnyFlatSpec with Matchers {
   private def firstBody(content: JsonNode): ObjectNode =
     objectAt(content, "/macroDependencies/0/content")
 
+  it should "reuse a plain saved workflow without changing its standalone content" in {
+    val root = graph(List(textSource("leaf", "source")))
+    val child = MacroExpansion.asChild(17, root)
+    root.has("macroInterface") shouldBe false
+    val usage = instance("call", "workflow-17")
+    val content = pinned(graph(List(usage)), definition("workflow-17", "Workflow", child))
+    macroPlan(content).normalized.operators.size shouldBe 1
+    MacroExpansion.asChild(17, firstBody(pinnedSource)) shouldBe firstBody(pinnedSource)
+  }
+
+  it should "run a self-contained child as a root and reject a required external input" in {
+    val compiler = new WorkflowCompiler(
+      new WorkflowContext(WorkflowIdentity(0)),
+      TestOperators.fixtureFileResolver
+    )
+    compiler
+      .compile(macroPlan(firstBody(pinnedSource)), CompilationErrorHandling.Strict)
+      .physicalPlan should not be empty
+    intercept[IllegalArgumentException] {
+      compiler.compile(macroPlan(firstBody(passthroughWorkflow)), CompilationErrorHandling.Strict)
+    }.getMessage should include("parent")
+  }
+
+  it should "flatten a portable copy with bound values and native positions, leaving pins alone" in {
+    val before = pinnedSource
+    val flat = MacroExpansion.exportGraph(before)
+    flat.has("macroDependencies") shouldBe false
+    flat.at("/operators/0/operatorProperties/textInput").asText() shouldBe "changed"
+    flat.path("operatorPositions").has(flat.at("/operators/0/operatorID").asText()) shouldBe true
+    flat.at("/operators/0/operatorType").asText() shouldBe "TextInput"
+    before shouldBe pinnedSource
+  }
+
+  it should "keep a flat export usable when a parent forwards a field and displays an M-node result" in {
+    val content = changed(
+      pinnedSource,
+      "formBinding" ->
+        changed(formBinding(field("public", "macro", "text")), "shownResultIds" -> List("macro"))
+    )
+    val flat = MacroExpansion.exportGraph(content)
+    val native = flat.at("/operators/0/operatorID").asText()
+    flat.at("/formBinding/fields/0") shouldBe field("public", native, "textInput")
+    flat.at("/formBinding/shownResultIds/0").asText() shouldBe native
+    MacroExpansion.expand(flat).content shouldBe flat
+    val wired = MacroExpansion.exportGraph(passthroughWorkflow)
+    wired.path("operators").size() shouldBe 2
+    wired.path("links").size() shouldBe 1
+    MacroExpansion.expand(wired).content shouldBe wired
+  }
+
+  it should "anchor each exported child to its own M-node, ignoring terminal positions" in {
+    val root = pinnedSource
+    val body = firstBody(root)
+    def point(x: Int, y: Int) = json("x" -> x, "y" -> y)
+    body.set[JsonNode](
+      "operatorPositions",
+      json("source__inputs" -> point(0, 0), "leaf" -> point(370, 195))
+    )
+    val second = objectAt(root, "/operators/0").deepCopy[ObjectNode]().put("operatorID", "copy")
+    arrayAt(root, "/operators").add(second)
+    val positions = json("macro" -> point(355, 90), "copy" -> point(355, 310))
+    root.set[JsonNode]("operatorPositions", positions)
+    val flat = MacroExpansion.exportGraph(root).path("operatorPositions")
+    List("macro", "copy").foreach { id =>
+      val actual = flat.path(MacroExpansion.operatorID(List(id), "leaf"))
+      List("x", "y").foreach(axis =>
+        actual.path(axis).asDouble() shouldBe positions.at(s"/$id/$axis").asDouble()
+      )
+    }
+  }
+
+  it should "skip unavailable disabled children at any depth while resolving enabled siblings" in {
+    def disabled(id: String) = instance(id, "dead").put("isDisabled", true)
+    val body = macroGraph("p", List(disabled("inner"), textSource("ok", "ok")))
+    val root = pinned(
+      graph(List(disabled("outer"), instance("active", "p"))),
+      definition("p", "Parent", body),
+      definition("dead", "Unavailable", macroGraph("dead", Nil)).put("wid", 42)
+    )
+    def freeze() =
+      MacroExpansion.snapshot(root)((_, _, _) => throw new IllegalArgumentException("Unavailable"))
+    val frozen = freeze()
+    frozen.path("macroDependencies").size() shouldBe 1
+    MacroExpansion.exportGraph(frozen).path("operators").size() shouldBe 1
+    objectAt(root, "/operators/0").put("isDisabled", false)
+    intercept[IllegalArgumentException](freeze()).getMessage should include("Unavailable")
+  }
+
+  it should "honor editable optional and numeric units while protecting their siblings" in {
+    val rules = json("editable" -> List("/0/start"), "add" -> Nil, "remove" -> Nil)
+    val base = json("end" -> 10)
+    def permits(before: ObjectNode, after: ObjectNode) =
+      MacroValidation.permits(
+        rules,
+        objectMapper.createArrayNode().add(before),
+        objectMapper.createArrayNode().add(after)
+      )
+    val decimal = changed(base, "start" -> 5.5)
+    permits(changed(base, "start" -> 5), decimal) shouldBe true
+    permits(changed(base, "start" -> 5.0), decimal) shouldBe true
+    permits(base, decimal) shouldBe true
+    permits(base.deepCopy[ObjectNode]().putNull("start"), decimal) shouldBe true
+    permits(decimal, base) shouldBe true
+    permits(base, changed(decimal, "end" -> 9)) shouldBe false
+    permits(decimal, json("start" -> 5.5)) shouldBe false
+    permits(base, changed(base, "start" -> List(1))) shouldBe false
+  }
+
+  it should "treat an unset list as empty only for an explicitly allowed edit" in {
+    val add = json("editable" -> Nil, "add" -> List(""), "remove" -> Nil)
+    val remove = json("editable" -> Nil, "add" -> Nil, "remove" -> List(""))
+    val keys = objectMapper.createArrayNode().add("price")
+    val unset = json().putNull("null")
+    for (empty <- List(unset.path("missing"), unset.path("null"))) {
+      MacroValidation.permits(add, empty, keys) shouldBe true
+      MacroValidation.permits(remove, empty, keys) shouldBe false
+      MacroValidation.permits(remove, keys, empty) shouldBe true
+      MacroValidation.permits(add, keys, empty) shouldBe false
+    }
+  }
+
+  it should "enforce per-unit and independent list permissions on the complete replacement" in {
+    val default = json("column" -> "price", "comparison" -> "<", "value" -> 5)
+    val other = changed(default, "column" -> "cost")
+    val permission = json(
+      "editable" -> List("/0/value"),
+      "add" -> List.empty[String],
+      "remove" -> List.empty[String]
+    )
+    def bind(rules: ObjectNode, entries: ObjectNode*) = {
+      val body = macroGraph(
+        "filter",
+        List(operator("filterOp", "Filter", properties = json("predicates" -> List(default))))
+      )
+      body.set[JsonNode](
+        "formBinding",
+        formBinding(changed(field("rule", "filterOp", "predicates"), "permissions" -> rules))
+      )
+      val call =
+        changed(instance("call", "filter"), "operatorProperties" -> json("rule" -> entries))
+      MacroExpansion
+        .expand(pinned(graph(List(call)), definition("filter", "Filter", body)))
+        .content
+        .at("/operators/0/operatorProperties/predicates")
+    }
+    bind(permission, changed(default, "value" -> 7)).at("/0/value").asInt() shouldBe 7
+    List(other, changed(default, "comparison" -> ">"), changed(default, "value" -> "7")).foreach {
+      entry =>
+        intercept[IllegalArgumentException](bind(permission, entry)).getMessage should include(
+          "rule"
+        )
+    }
+    val add = changed(permission, "add" -> List(""))
+    val remove = changed(permission, "remove" -> List(""))
+    bind(add, other, default).size() shouldBe 2
+    intercept[IllegalArgumentException](bind(add))
+    intercept[IllegalArgumentException](bind(remove, default, other))
+    bind(remove).size() shouldBe 0
+    bind(changed(add, "remove" -> List("")), other).size() shouldBe 1
+    intercept[IllegalArgumentException](bind(permission, default, other))
+    intercept[IllegalArgumentException](bind(permission))
+  }
+
+  it should "check forwarded units against the native default when the intermediate occurrence has no override" in {
+    val rules = json("editable" -> List("/0/value"), "add" -> Nil, "remove" -> Nil)
+    val predicate = json("attribute" -> "price", "condition" -> "<", "value" -> "5")
+    val filter = operator("c", "Filter", properties = json("predicates" -> List(predicate)))
+    val leaf = changed(
+      macroGraph("leaf", List(filter)),
+      "formBinding" -> formBinding(
+        changed(field("rule", "c", "predicates"), "permissions" -> rules)
+      )
+    )
+    val parent = changed(
+      macroGraph("parent", List(instance("call", "leaf"))),
+      "formBinding" -> formBinding(
+        changed(field("forward", "call", "rule"), "permissions" -> rules)
+      )
+    )
+    def run(item: ObjectNode) =
+      MacroExpansion.exportGraph(
+        pinned(
+          graph(
+            List(
+              changed(
+                instance("outer", "parent"),
+                "operatorProperties" -> json("forward" -> List(item))
+              )
+            )
+          ),
+          definition("parent", "Parent", parent),
+          definition("leaf", "Leaf", leaf)
+        )
+      )
+    run(changed(predicate, "value" -> "7"))
+      .at("/operators/0/operatorProperties/predicates/0/value")
+      .asText() shouldBe "7"
+    intercept[IllegalArgumentException](run(changed(predicate, "attribute" -> "cost")))
+  }
+
+  it should "trace current nested uses only for occurrences following the latest publication" in {
+    def body(id: String) =
+      pinned(
+        macroGraph("p", List(instance("nested", id))),
+        definition(id, id, macroGraph(id, Nil))
+      )
+    val root = pinned(
+      graph(List(instance("fixed", "p"), instance("floating", "p").put("followLatest", true))),
+      definition("p", "Parent", body("before")).put("wid", 12)
+    )
+    val current = MacroExpansion.references(root, Map(12 -> body("after")).get)
+    current.map(x => x.path -> x.id).toMap shouldBe Map(
+      List("fixed") -> "p",
+      List("fixed", "nested") -> "before",
+      List("floating") -> "p",
+      List("floating", "nested") -> "after"
+    )
+    MacroExpansion.references(root).map(_.id) shouldBe List("p", "before", "p", "before")
+  }
+
+  it should "validate the declared numeric type independently of the saved JSON representation" in {
+    def bind(kind: String, key: String) = {
+      val rule = json("editable" -> List(""), "add" -> Nil, "remove" -> Nil)
+      val binding = changed(field("value", "op", key), "permissions" -> rule)
+      val settings =
+        if (kind == "GaugeChart") json("value" -> "price", key -> 5) else json(key -> 5)
+      val body = changed(
+        macroGraph("m", List(operator("op", kind, properties = settings))),
+        "formBinding" -> formBinding(binding)
+      )
+      val call = changed(instance("call", "m"), "operatorProperties" -> json("value" -> 5.5))
+      MacroExpansion.validateProperties(call, List(definition("m", kind, body)))
+    }
+    bind("GaugeChart", "threshold")
+    intercept[IllegalArgumentException](bind("Limit", "limit")).getMessage should include("limit")
+  }
+
+  it should "freeze followed references once per run, keeping pins, nested uses and prior runs independent" in {
+    def source(v: Int) =
+      definition("s", "S", macroGraph("s", List(textSource("leaf", v.toString))), v).put("wid", 7)
+    def follow(id: String) = instance(id, "s").put("followLatest", true)
+    val parent = definition("p", "P", macroGraph("p", List(follow("child"))))
+    val graph0 = pinned(
+      graph(List(instance("pin", "s"), follow("a"), instance("outer", "p"), follow("b"))),
+      source(1),
+      parent
+    )
+    val before = graph0.deepCopy[ObjectNode]()
+    var lookups = List.empty[Option[Int]]
+    def capture(latest: Int) =
+      MacroExpansion.snapshot(graph0) { (wid, id, version) =>
+        (wid, id) shouldBe (7, "s")
+        lookups = version :: lookups
+        source(version.getOrElse(latest))
+      }
+    def rows(snapshot: JsonNode) =
+      MacroExpansion
+        .expand(snapshot)
+        .content
+        .path("operators")
+        .elements()
+        .asScala
+        .map(_.at("/operatorProperties/textInput").asText())
+        .toList
+    val first = capture(2)
+    lookups.count(_.isEmpty) shouldBe 1
+    rows(capture(3)) shouldBe List("1", "3", "3", "3")
+    rows(first) shouldBe List("1", "2", "2", "2")
+    graph0 shouldBe before
+    intercept[IllegalArgumentException] {
+      MacroExpansion.snapshot(graph0)((_, _, _) =>
+        throw new IllegalArgumentException("Unavailable")
+      )
+    }.getMessage should include("Unavailable")
+  }
+
   private def expansionError(content: JsonNode, drafts: List[MacroDraft] = Nil): String = {
     val before = content.deepCopy[JsonNode]()
     val error = intercept[IllegalArgumentException](MacroExpansion.expand(content, drafts))
@@ -274,7 +550,9 @@ class MacroExpansionSpec extends AnyFlatSpec with Matchers {
     val pojo = macroPlan(content, List("macro"))
     val ids = pojo.macroExpansion.get.paths.map { case (id, path) => path.last -> id }
     pojo.normalized.opsToViewResult shouldBe List(ids("second"), ids("leaf"))
-    val ports = objectMapper.valueToTree[JsonNode](pojo.macroExpansion.get).at("/resultPorts/macro")
+    val payload = objectMapper.valueToTree[JsonNode](pojo.macroExpansion.get)
+    payload.has("endpoints") shouldBe false
+    val ports = payload.at("/resultPorts/macro")
     ports.get(0).path("operatorID").asText() shouldBe ids("second")
     ports.get(1).path("operatorID").asText() shouldBe ids("leaf")
     ports.get(1).path("portIndex").asInt(-1) shouldBe 0

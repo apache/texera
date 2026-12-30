@@ -19,6 +19,7 @@
 
 import { ChangeDetectorRef, Component, Input, OnChanges, OnDestroy, OnInit, SimpleChanges } from "@angular/core";
 import { ExposePropertyWrapperComponent } from "../../../../common/formly/expose-property-wrapper/expose-property-wrapper.component";
+import type { ParameterPermissions } from "../../../../common/type/workflow";
 import { FormBindingService } from "../../../service/form-binding/form-binding.service";
 import { ExecuteWorkflowService } from "../../../service/execute-workflow/execute-workflow.service";
 import { WorkflowStatusService } from "../../../service/workflow-status/workflow-status.service";
@@ -28,7 +29,7 @@ import { FormlyFieldConfig, FormlyFormOptions, FormlyModule } from "@ngx-formly/
 import Ajv from "ajv";
 import { FormlyJsonschema } from "@ngx-formly/core/json-schema";
 import { WorkflowActionService } from "../../../service/workflow-graph/model/workflow-action.service";
-import { cloneDeep, isEqual } from "lodash-es";
+import { cloneDeep, get, isEqual } from "lodash-es";
 import {
   AttributeTypeAllOfRule,
   AttributeTypeConstRule,
@@ -91,26 +92,72 @@ import { UiUdfParametersSyncService } from "../../../service/code-editor/ui-udf-
 Quill.register("modules/cursors", QuillCursors);
 
 export { conditionalRequiredRules } from "../../../util/custom-formly-type";
-
-/**
- * Property Editor uses JSON Schema to automatically generate the form from the JSON Schema of an operator.
- * For example, the JSON Schema of Sentiment Analysis could be:
- *  'properties': {
- *    'attribute': { 'type': 'string' },
- *    'resultAttribute': { 'type': 'string' }
- *  }
- * The automatically generated form will show two input boxes, one titled 'attribute' and one titled 'resultAttribute'.
- * More examples of the operator JSON schema can be found in `mock-operator-metadata.data.ts`
- * More about JSON Schema: Understanding JSON Schema - https://spacetelescope.github.io/understanding-json-schema/
- *
- * OperatorMetadataService will fetch metadata about the operators, which includes the JSON Schema, from the backend.
- *
- * We use library `@ngx-formly` to generate form from json schema
- * https://github.com/ngx-formly/ngx-formly
- */
 import { MacroVersionComponent } from "../../left-panel/operator-menu/macro-version.component";
+import { isMacro, schemaReference } from "../../../../common/util/workflow-macro";
+import { parameterPath, parameterRowSources } from "../../../../common/util/parameter-permissions";
 
-import { isMacro } from "../../../../common/util/workflow-macro";
+type RunValue = { path: string[] | null; label: string; message: string };
+
+/** Show schema fields, including added and removed rows, without copying run data into the form. */
+function changedUnits(
+  schema: CustomJSONSchema7,
+  saved: unknown,
+  used: unknown,
+  permissionsFor: (key: string) => ParameterPermissions | undefined,
+  label = "",
+  root = schema,
+  path: string[] | null = []
+): RunValue[] {
+  if (isEqual(saved, used) || schema.format === "password" || schema.widget?.formlyConfig.props?.type === "password")
+    return [];
+  // After a deletion the displayed controls still refer to the saved rows. Never attribute
+  // the next row's value to the removed one just because it moved into the same position.
+  if (schema.items && Array.isArray(saved) && Array.isArray(used) && saved.length !== used.length) {
+    const count = (rows: unknown[]) => (rows.length === 1 ? "1 item" : `${rows.length} items`);
+    const summary = { path, label, message: `This run used ${count(used)} instead of ${count(saved)}.` };
+    const item = schema.items;
+    if (typeof item === "boolean" || Array.isArray(item)) return [summary];
+    const field = item.$ref ? schemaReference(root, item.$ref) : item;
+    if (!field) return [summary];
+    const [key, ...keys] = path ?? [];
+    const sources = parameterRowSources(
+      saved,
+      used,
+      key ? permissionsFor(key) : undefined,
+      keys.reduce(parameterPath, "")
+    );
+    return [
+      summary,
+      ...used.flatMap((row, i) => {
+        const index = sources[i];
+        const original = index === undefined ? undefined : saved[index];
+        const target = path && index !== undefined ? [...path, String(index)] : null;
+        return changedUnits(field, original, row, permissionsFor, `${label} · Item ${i + 1}`, root, target);
+      }),
+    ];
+  }
+  if (schema.properties || schema.items) {
+    const keys = new Set([...Object.keys(saved ?? {}), ...Object.keys(used ?? {})]);
+    return Array.from(keys).flatMap(key => {
+      const item = schema.properties?.[key] ?? schema.items;
+      if (!item || typeof item === "boolean" || Array.isArray(item)) return [];
+      const field = item.$ref ? schemaReference(root, item.$ref) : item;
+      if (!field) return [];
+      const name = schema.items ? `Item ${Number(key) + 1}` : field.title ?? key;
+      return changedUnits(
+        field,
+        get(saved, [key]),
+        get(used, [key]),
+        permissionsFor,
+        label ? `${label} · ${name}` : name,
+        root,
+        path && [...path, key]
+      );
+    });
+  }
+  if ((typeof saved === "object" && saved) || (typeof used === "object" && used)) return [];
+  return [{ path, label, message: used == null ? "Not set for this run" : `This run used\u00a0${used}` }];
+}
 
 @UntilDestroy()
 @Component({
@@ -155,6 +202,13 @@ export class OperatorPropertyEditFrameComponent implements OnInit, OnChanges, On
   @Input() actsAsEditor = true;
 
   currentOperatorSchema?: OperatorSchema;
+  runOverrides: RunValue[] = [];
+  private readonly fieldDescriptions = new Map<FormlyFieldConfig, string | undefined>();
+  private macroOverrides?: object;
+
+  get hasMacroOverrides(): boolean {
+    return !!this.macroOverrides && Object.keys(this.macroOverrides).length > 0;
+  }
 
   readonly OperatorState = OperatorState;
   currentOperatorState?: OperatorState;
@@ -549,6 +603,7 @@ export class OperatorPropertyEditFrameComponent implements OnInit, OnChanges, On
       .subscribe(update => {
         if (this.currentOperatorId) {
           this.currentOperatorState = update[this.currentOperatorId];
+          this.showRunValues(this.currentOperatorId);
         }
       });
 
@@ -603,10 +658,70 @@ export class OperatorPropertyEditFrameComponent implements OnInit, OnChanges, On
    */
   onFormChanges(event: Record<string, unknown>): void {
     const requiredFields = this.currentOperatorSchema?.jsonSchema?.required ?? [];
+    const macro = this.currentOperatorSchema && isMacro(this.currentOperatorSchema);
+    const properties = macro ? this.currentOperatorSchema?.jsonSchema.properties : undefined;
     const cleanedEvent = Object.fromEntries(
-      Object.entries(event).filter(([key, value]) => value != null || requiredFields.includes(key))
+      Object.entries(event).filter(([key, value]) => {
+        if (value == null && !requiredFields.includes(key)) return false;
+        // The form displays inherited values. Saving those as overrides freezes a followed
+        // revision's defaults even when the caller just opened the panel.
+        const property = properties?.[key];
+        return (
+          !property ||
+          typeof property === "boolean" ||
+          Object.hasOwn(this.macroOverrides ?? {}, key) ||
+          !isEqual(value, property.default)
+        );
+      })
     );
+    this.macroOverrides = macro ? cleanedEvent : undefined;
     this.sourceFormChangeEventStream.next(cleanedEvent);
+  }
+
+  private showRunValues(id: string): void {
+    const used = this.workflowActionService.runtimeProperties?.(id);
+    if (!used && !this.fieldDescriptions.size && !this.runOverrides.length) return;
+    for (const [field, description] of this.fieldDescriptions) {
+      if (field.props) field.props.description = description;
+    }
+    this.fieldDescriptions.clear();
+    const schema = this.currentOperatorSchema?.jsonSchema;
+    const changes =
+      used && schema
+        ? changedUnits(
+            schema,
+            this.workflowActionService.getTexeraGraph().getOperator(id).operatorProperties,
+            used,
+            key => this.formBindingService.findBinding(id, key)?.permissions
+          )
+        : [];
+    // Use the widget's normal help text. A row added by the caller has no control in the saved form.
+    this.runOverrides = changes.filter(change => {
+      const field = change.path && this.formlyFields?.[0].get?.(change.path);
+      if (!field?.props || field.hide || !field.wrappers?.includes("form-field")) return true;
+      const description = field.props.description;
+      this.fieldDescriptions.set(field, description);
+      field.props.description = [change.message, description].filter(Boolean).join("\n");
+      return false;
+    });
+    this.formlyFields?.forEach(field => this.formlyOptions.detectChanges?.(field));
+  }
+
+  resetMacroDefaults(): void {
+    if (!this.actsAsEditor || !this.interactive || !this.currentOperatorSchema || !isMacro(this.currentOperatorSchema))
+      return;
+    this.replaceMacroProperties({});
+    this.onFormChanges(this.formData);
+  }
+
+  private replaceMacroProperties(overrides: object): void {
+    this.macroOverrides = overrides;
+    this.formData = cloneDeep(overrides);
+    if (!this.currentOperatorSchema) return;
+    const schema = this.currentOperatorSchema.jsonSchema;
+    this.ajv.validate(schema, this.formData);
+    // Formly resetModel reuses controls by index, including a previous row's locks.
+    this.setFormlyFormBinding(schema);
   }
 
   /**
@@ -636,12 +751,12 @@ export class OperatorPropertyEditFrameComponent implements OnInit, OnChanges, On
     this.operatorVersion = isMacro(operator) ? "" : operator.operatorVersion.slice(0, 9);
     this.setFormlyFormBinding(this.currentOperatorSchema.jsonSchema);
     this.formTitle = operator.customDisplayName ?? this.currentOperatorSchema.additionalMetadata.userFriendlyName;
-    this.operatorDescription = this.currentOperatorSchema.additionalMetadata.operatorDescription;
-    /**
-     * Important: make a deep copy of the initial property data object.
-     * Prevent the form directly changes the value in the texera graph without going through workflow action service.
-     */
+    this.operatorDescription = isMacro(operator)
+      ? undefined
+      : this.currentOperatorSchema.additionalMetadata.operatorDescription;
+    // Keep form edits isolated until WorkflowActionService commits them.
     this.formData = cloneDeep(operator.operatorProperties);
+    this.macroOverrides = isMacro(operator) ? operator.operatorProperties : undefined;
 
     const isPythonUdf =
       this.currentOperatorSchema.operatorType === "PythonUDFV2" ||
@@ -686,18 +801,9 @@ export class OperatorPropertyEditFrameComponent implements OnInit, OnChanges, On
       this.setFormlyFormBinding(baseSchema);
     }
 
-    // use ajv to initialize the default value to data according to schema, see https://ajv.js.org/#assigning-defaults
-    // WorkflowUtil service also makes sure that the default values are filled in when operator is added from the UI
-    // However, we perform an addition check for the following reasons:
-    // 1. the operator might be added not directly from the UI, which violates the precondition
-    // 2. the schema might change, which specifies a new default value
-    // 3. formly doesn't emit change event when it fills in default value, causing an inconsistency between component and service
+    // AJV also fills defaults for imported operators and updated schemas.
     this.ajv.validate(this.currentOperatorSchema.jsonSchema, this.formData);
-
-    // manually trigger a form change event because default value might be filled in.
-    // The ajv call above fills schema defaults into formData, so this fires on every open, not only
-    // on a user edit; the write it leads to is gated in registerOnFormChangeHandler, which is what
-    // keeps opening a step read-only from persisting those defaults.
+    // Formly does not emit a change for defaults. The write handler guards read-only views.
     this.onFormChanges(this.formData);
     this.isTypeCasting = this.workflowActionService
       .getTexeraGraph()
@@ -707,6 +813,7 @@ export class OperatorPropertyEditFrameComponent implements OnInit, OnChanges, On
     // whenever the form model is changed, formly can only disable it after the UI is rendered
     setTimeout(() => {
       this.setInteractivity(this.interactive);
+      if (this.currentOperatorId) this.showRunValues(this.currentOperatorId);
       this.changeDetectorRef.detectChanges();
     }, 0);
   }
@@ -719,6 +826,9 @@ export class OperatorPropertyEditFrameComponent implements OnInit, OnChanges, On
     if (this.formlyFormGroup !== undefined) {
       if (this.interactive) {
         this.formlyFormGroup.enable();
+        // Angular enables every descendant. Reapply the child-defined disabled expressions,
+        // including those whose results Formly cached before a run temporarily locked the form.
+        if (this.currentOperatorSchema && isMacro(this.currentOperatorSchema)) this.formlyOptions.build?.();
       } else {
         this.formlyFormGroup.disable();
       }
@@ -775,21 +885,15 @@ export class OperatorPropertyEditFrameComponent implements OnInit, OnChanges, On
       )
       .pipe(untilDestroyed(this))
       .subscribe(operatorChanged => {
-        this.formData = cloneDeep(operatorChanged.operator.operatorProperties);
+        const { operator } = operatorChanged;
+        if (isMacro(operator)) this.replaceMacroProperties(operator.operatorProperties);
+        else this.formData = cloneDeep(operator.operatorProperties);
         this.changeDetectorRef.detectChanges();
       });
   }
 
-  /**
-   * This method handles the form change event and set the operator property
-   *  in the texera graph.
-   */
   registerOnFormChangeHandler(): void {
     this.operatorPropertyChangeStream.pipe(untilDestroyed(this)).subscribe(formData => {
-      // set the operator property to be the new form data.
-      // This is the only place the frame writes properties, so it is where a viewer mount is
-      // enforced: the stream also carries the schema defaults ajv fills in when a step is merely
-      // opened, and those must not reach the shared workflow.
       if (this.currentOperatorId && this.actsAsEditor) {
         this.listeningToChange = false;
         this.typeInferenceOnLambdaFunction(formData);
@@ -871,7 +975,7 @@ export class OperatorPropertyEditFrameComponent implements OnInit, OnChanges, On
     if (this.fieldStyleOverride.has("operatorVersion")) {
       var boundary = this.fieldStyleOverride.get("operatorVersion");
       if (boundary) {
-        document.getElementsByClassName("operator-version")[0].setAttribute("style", boundary.toString());
+        document.getElementsByClassName("operator-version")[0]?.setAttribute("style", boundary.toString());
       }
     }
     // Read once: the rules describe the whole schema, not one field.
@@ -933,6 +1037,10 @@ export class OperatorPropertyEditFrameComponent implements OnInit, OnChanges, On
       }
 
       setFieldBehavior(mappedField, mapSource, conditionalRules.get(mappedField.key as string));
+      if (this.currentOperatorSchema?.operatorType === "Filter" && mappedField.key === "predicates") {
+        mappedField.expressions["props.description"] = field =>
+          field.model?.length > 1 ? mapSource.description : undefined;
+      }
 
       // The custom widget this property renders as (file picker, model picker, uploaders, dataset
       // selector, code box, drag-reorder list). Extracted to customFormlyFieldType so a later view
@@ -1240,7 +1348,18 @@ export class OperatorPropertyEditFrameComponent implements OnInit, OnChanges, On
     };
 
     this.formlyFormGroup = new FormGroup({});
-    this.formlyOptions = {};
+    this.formlyOptions = {
+      formState: {
+        beforeListChange: (list: FormlyFieldConfig) => {
+          // Flush a pending value edit before Formly changes this list's indices.
+          if (!this.actsAsEditor || !this.currentOperatorId) return;
+          let key = list.key;
+          for (let parent = list.parent; parent; parent = parent.parent) key = parent.key ?? key;
+          if (typeof key === "string" && this.formBindingService.findBinding(this.currentOperatorId, key)?.permissions)
+            this.workflowActionService.editorChanging$.next();
+        },
+      },
+    };
     // convert the json schema to formly config, pass a copy because formly mutates the schema object;
     // inside a block, a copy that also marks every field under a setting the plan is built from
     const field = this.formlyJsonschema.toFieldConfig(
@@ -1257,7 +1376,7 @@ export class OperatorPropertyEditFrameComponent implements OnInit, OnChanges, On
 
     const fields = field.fieldGroup;
 
-    // Expose top-level properties only; nested fields retain their operator's normal controls.
+    // Expose the property once. Each of its native controls can then grant a parent edit access.
     if (this.actsAsEditor && this.exposeChoosing && this.currentOperatorId && fields) {
       const operatorId = this.currentOperatorId;
       for (const topLevelField of fields) {
@@ -1265,6 +1384,19 @@ export class OperatorPropertyEditFrameComponent implements OnInit, OnChanges, On
         const isNonFormField = typeof fieldType === "string" && NON_FORM_FIELD_TYPES.has(fieldType);
         if (typeof topLevelField.key === "string" && !isNonFormField) {
           const propertyKey = topLevelField.key;
+          topLevelField.props ??= {};
+          const read = () => this.formBindingService.findBinding(operatorId, propertyKey);
+          topLevelField.props["parameterEditor"] = {
+            read,
+            write: (permissions: ParameterPermissions) => {
+              const binding = read();
+              if (binding && this.actsAsEditor && this.workflowActionService.checkWorkflowModificationEnabled()) {
+                this.workflowActionService.bundleMacroActions(() =>
+                  this.formBindingService.updateBinding(binding.id, { permissions })
+                );
+              }
+            },
+          };
           ExposePropertyWrapperComponent.decorate(
             topLevelField,
             () => this.formBindingService.isExposed(operatorId, propertyKey),

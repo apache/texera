@@ -153,6 +153,22 @@ describe("HeatmapStatsRestoreService", () => {
     expect(executionsService.retrieveWorkflowRuntimeStatistics).toHaveBeenCalledWith(42, 1, 7);
   });
 
+  it("ignores an empty projection during macro restore but yields to a new run even on an empty canvas", () => {
+    const pending = new Subject<WorkflowExecutionsEntry[]>();
+    executionsService.retrieveWorkflowExecutions.mockReturnValue(pending);
+    executionsService.retrieveMacroStatistics.mockReturnValue(of(null));
+    statusService.runtimeEpoch = 1;
+    service.restoreLatestRunStatistics(true).subscribe();
+    statisticsUpdates.next({});
+    pending.next([makeExecution({})]);
+    expect(statusService.setExternalStatus).toHaveBeenCalledTimes(1);
+
+    statusService.runtimeEpoch++;
+    statisticsUpdates.next({});
+    pending.next([makeExecution({ eId: 2 })]);
+    expect(statusService.setExternalStatus).toHaveBeenCalledTimes(1);
+  });
+
   it("does nothing when the overlay is not persisted on", () => {
     savePersistedHeatmapView(null);
 

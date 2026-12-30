@@ -33,13 +33,21 @@
   }
 }
 
+.reset-macro-defaults {
+  padding-inline: 0;
+}
+
+.run-overrides {
+  margin-block: 8px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
 .operator-version {
   text-align: right;
-  position: relative;
-  right: -5%;
-  top: 30px;
-  font-size: 0.5em;
-  color: gray;
+  margin-top: 12px;
+  font-size: 11px;
+  color: #616c7c;
 }
 
 .question-circle-button {
@@ -64,6 +72,7 @@
     // and give them breathing room from the input above
     .ant-form-item-extra {
       white-space: pre-line;
+      overflow-wrap: anywhere;
       margin-top: 6px;
       line-height: 1.4;
     }

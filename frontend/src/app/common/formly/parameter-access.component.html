@@ -1,0 +1,73 @@
+<!--
+ Licensed to the Apache Software Foundation (ASF) under one
+ or more contributor license agreements.  See the NOTICE file
+ distributed with this work for additional information
+ regarding copyright ownership.  The ASF licenses this file
+ to you under the Apache License, Version 2.0 (the
+ "License"); you may not use this file except in compliance
+ with the License.  You may obtain a copy of the License at
+
+   http://www.apache.org/licenses/LICENSE-2.0
+
+ Unless required by applicable law or agreed to in writing,
+ software distributed under the License is distributed on an
+ "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+ KIND, either express or implied.  See the License for the
+ specific language governing permissions and limitations
+ under the License.
+-->
+
+@if (binding && list) {
+<div
+  class="list-policy"
+  role="group"
+  [attr.aria-label]="label">
+  <div class="actions">
+    <span>Parent can</span>
+    @for (action of actions; track action) {
+    <label>
+      <input
+        type="checkbox"
+        [checked]="allowed(action)"
+        [disabled]="props.disabled || inherited(action)"
+        (change)="toggle(action)"
+        [attr.aria-label]="action === 'add' ? 'Parent can add items' : 'Parent can remove items'" />
+      {{ action }}
+    </label>
+    }
+  </div>
+  @if (allowed("add") && allowed("remove")) {
+  <small>The parent can replace the whole list, even if some fields are locked.</small>
+  } @if (inherited("add") || inherited("remove")) {
+  <small>The child workflow sets which options are available.</small>
+  }
+</div>
+}
+<div
+  class="unit"
+  [class.editable]="!list && editable"
+  [class.with-access]="!list && binding">
+  <ng-container #fieldComponent />
+  @if (!list && binding) {
+  <button
+    nz-button
+    nzType="text"
+    nzSize="small"
+    type="button"
+    class="state"
+    [attr.aria-pressed]="editable"
+    [attr.aria-label]="label"
+    [title]="inherited('editable') ? 'Locked by the child workflow' : (editable ? 'Lock for the parent' : 'Allow the parent to edit')"
+    [disabled]="inherited('editable') || props.disabled"
+    (click)="toggle('editable')">
+    <span
+      nz-icon
+      [nzType]="editable ? 'unlock' : 'lock'"
+      aria-hidden="true"></span>
+    <span class="visually-hidden">{{ editable ? "Editable" : "Locked" }}</span>
+  </button>
+  } @else if (!list && !editor && editable && props["parameterDefault"] !== null && props["parameterDefault"] !==
+  undefined && props.type !== "password" && field.formControl?.value !== props["parameterDefault"]) {
+  <small class="inherited-default">Default {{ props["parameterDefault"] }}</small>
+  }
+</div>

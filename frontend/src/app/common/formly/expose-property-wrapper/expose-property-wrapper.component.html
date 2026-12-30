@@ -24,9 +24,10 @@
     <input
       type="checkbox"
       [checked]="props.isExposed()"
-      [disabled]="formControl.disabled"
+      [disabled]="formControl.disabled && !field.fieldArray"
       [attr.aria-label]="exposureLabel"
       (change)="onToggle($event)" />
+    Show in Form View
   </label>
   <div class="expose-field">
     <ng-container #fieldComponent></ng-container>

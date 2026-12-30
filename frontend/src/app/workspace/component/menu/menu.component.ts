@@ -21,7 +21,10 @@ import { DatePipe, Location, NgIf, NgFor, NgTemplateOutlet, AsyncPipe } from "@a
 import { Component, ElementRef, Input, OnDestroy, OnInit, TemplateRef, ViewChild } from "@angular/core";
 import { Router, RouterLink } from "@angular/router";
 import { UserService } from "../../../common/service/user/user.service";
-import { WorkflowPersistService } from "../../../common/service/workflow-persist/workflow-persist.service";
+import {
+  WorkflowPersistService,
+  workflowForExport,
+} from "../../../common/service/workflow-persist/workflow-persist.service";
 import { exportedWorkflow, Workflow, WorkflowContent } from "../../../common/type/workflow";
 import { ExecuteWorkflowService } from "../../service/execute-workflow/execute-workflow.service";
 import { UndoRedoService } from "../../service/undo-redo/undo-redo.service";
@@ -445,7 +448,7 @@ export class MenuComponent implements OnInit, OnDestroy {
     disable: boolean;
     onClick: () => void;
   } {
-    if (this.workflowActionService.getMacroInterface()) {
+    if (this.workflowActionService.getMacroInterface()?.inputs.length) {
       return { text: "Run in workflow", icon: "play-circle", disable: true, onClick: () => {} };
     }
     // If workflow is invalid, always disable and show "Invalid Workflow". A failed compile
@@ -825,16 +828,19 @@ export class MenuComponent implements OnInit, OnDestroy {
   public onClickExportWorkflow(): void {
     // The same shape the dashboard download produces (see exportedWorkflow): the content plus the
     // landing view as a sibling key, so a file exported here uploads as a form-default workflow too.
-    const exported = exportedWorkflow(
-      this.workflowActionService.getWorkflowContent(),
-      this.workflowActionService.getWorkflowMetadata().defaultView
-    );
-    const workflowContentJson = JSON.stringify(exported, null, 2);
+    const content = this.workflowActionService.getWorkflowContent();
+    const defaultView = this.workflowActionService.getWorkflowMetadata().defaultView;
     const fileName = this.currentWorkflowName + ".json";
-    // Through the injectable wrapper (as the dashboard downloads already do), so a spec stubs it
-    // with TestBed instead of module-mocking the CommonJS file-saver package, which the unit-test
-    // builder cannot hoist reliably.
-    this.fileSaverService.saveAs(new Blob([workflowContentJson], { type: "text/plain;charset=utf-8" }), fileName);
+    workflowForExport(this.workflowPersistService, content)
+      .pipe(untilDestroyed(this))
+      .subscribe({
+        next: flat => {
+          const workflowContentJson = JSON.stringify(exportedWorkflow(flat, defaultView), null, 2);
+          this.fileSaverService.saveAs(new Blob([workflowContentJson], { type: "text/plain;charset=utf-8" }), fileName);
+        },
+        error: () =>
+          this.notificationService.error("Could not expand the workflow. Check the referenced revisions and access."),
+      });
   }
 
   /**

@@ -19,7 +19,7 @@
 
 import { Injectable } from "@angular/core";
 import { of, EMPTY, Observable, defer } from "rxjs";
-import { catchError, map, switchMap, takeUntil, tap } from "rxjs/operators";
+import { catchError, filter, map, switchMap, takeUntil, tap } from "rxjs/operators";
 import { WorkflowExecutionsService } from "../../../dashboard/service/user/workflow-executions/workflow-executions.service";
 import { EXECUTION_STATUS_CODE, WorkflowExecutionsEntry } from "../../../dashboard/type/workflow-executions-entry";
 import { WorkflowActionService } from "../workflow-graph/model/workflow-action.service";
@@ -65,6 +65,7 @@ export class HeatmapStatsRestoreService {
         return EMPTY;
       }
 
+      const epoch = this.workflowStatusService.runtimeEpoch;
       return this.workflowExecutionsService.retrieveWorkflowExecutions(wid).pipe(
         switchMap(executions => {
           const run = this.pickLatestRun(executions);
@@ -92,13 +93,18 @@ export class HeatmapStatsRestoreService {
           this.workflowStatusService.setExternalStatus(runtimeStatus, source);
         }),
         map(() => undefined),
-        // Any other producer writing statistics means the canvas is no longer ours to restore:
-        // pressing Run resets the execution state to Uninitialized, which isExecuting() cannot
-        // see until the backend answers, but resetStatus() writes here first. Unsubscribing
-        // tears the pending fetch down, so the tap above never runs. A plain Subject, so
-        // subscribing does not itself emit. The restore's own write does fire it, from inside
-        // the tap, which closes the stream only after that write has reached its subscribers.
-        takeUntil(this.workflowStatusService.getStatisticsUpdateStream())
+        // A macro projection can redraw an empty canvas while history is loading.
+        // Run and clearStatus advance the epoch even when they also emit an empty map.
+        takeUntil(
+          this.workflowStatusService
+            .getStatisticsUpdateStream()
+            .pipe(
+              filter(
+                stats =>
+                  !hasMacros || this.workflowStatusService.runtimeEpoch !== epoch || Object.keys(stats).length > 0
+              )
+            )
+        )
       );
     });
   }

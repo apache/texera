@@ -51,7 +51,7 @@ describe("DownloadService", () => {
     const modelSpy = { retrieveModelVersionSingleFile: vi.fn(), retrieveModelVersionZip: vi.fn() };
     const fileSaverSpy = { saveAs: vi.fn() };
     const notificationSpy = { info: vi.fn(), success: vi.fn(), error: vi.fn() };
-    const workflowPersistSpy = { retrieveWorkflow: vi.fn() };
+    const workflowPersistSpy = { retrieveWorkflow: vi.fn(), expandForExport: vi.fn() };
 
     TestBed.configureTestingModule({
       imports: [HttpClientTestingModule],
@@ -246,15 +246,18 @@ describe("DownloadService", () => {
       reader.readAsText(blob);
     });
 
-  it("includes pinned macro dependencies in the downloaded file", async () => {
+  it("downloads the compiler's flat graph without the child dependencies", async () => {
     const content = {
       operators: [],
       links: [],
       macroDependencies: [{ id: "nested", version: 8, content: { operators: [] } }],
     };
     workflowPersistServiceSpy.retrieveWorkflow.mockReturnValue(of({ content } as any));
+    const flat = { operators: [{ operatorID: "native" }], links: [] };
+    workflowPersistServiceSpy.expandForExport.mockReturnValue(of(flat as any));
     const result = await firstValueFrom(downloadService.downloadWorkflow(42, "Macros"));
-    expect(JSON.parse(await readBlob(result.blob)).macroDependencies).toEqual(content.macroDependencies);
+    expect(workflowPersistServiceSpy.expandForExport).toHaveBeenCalledWith(content);
+    expect(JSON.parse(await readBlob(result.blob))).toEqual(flat);
   });
 
   it("carries the default view into the downloaded workflow json so it round-trips on upload", async () => {

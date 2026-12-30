@@ -79,6 +79,19 @@ describe("MacroService", () => {
   });
   afterEach(() => actions.destroySharedModel());
 
+  it("exposes ports on the current workflow without cloning or replacing it", () => {
+    const original = content();
+    service.exposePorts();
+    expect(actions.getWorkflowMetadata().wid).toBe(1);
+    expect(content().operators).toContainEqual(original.operators[0]);
+    expect(content().formBinding).toEqual(original.formBinding);
+    expect(actions.getMacroInterface()?.id).toBe("workflow-1");
+    expect(actions.getMacroInterface()?.inputs).toHaveLength(op.inputPorts.length);
+    expect(actions.getMacroInterface()?.outputs).toHaveLength(op.outputPorts.length);
+    expect(persist.createWorkflow).not.toHaveBeenCalled();
+    expect(() => service.exposePorts()).toThrow(/already/);
+  });
+
   it("creates an independent version before collapsing, preserving property bindings", async () => {
     const d = await service.createFromSelection("Clean");
     expect(d.version).toBe(5);
@@ -90,11 +103,11 @@ describe("MacroService", () => {
     expect(content().formBinding!.fields[0].propertyKey).toBe("value");
   });
 
-  it("resolves the latest source on insertion while keeping existing usages and history ordinals", async () => {
+  it("keeps existing usages and history ordinals when explicitly requesting the latest revision", async () => {
     const previous = await service.createFromSelection("Clean");
     versions.pinMacro.mockReturnValueOnce(of({ ...previous, version: 64, revision: 3 }));
     const before = content();
-    const latest = await service.latestFor(macroType(previous));
+    const latest = await service.pin(previous);
     expect(latest.version).toBe(64);
     expect(latest.revision).toBe(3);
     expect(versions.pinMacro).toHaveBeenCalledWith(12, previous.id, undefined);
@@ -102,7 +115,7 @@ describe("MacroService", () => {
     expect((await service.pin(previous, 5)).revision).toBe(2);
     expect(versions.pinMacro).toHaveBeenCalledWith(12, previous.id, 5);
     versions.pinMacro.mockReturnValueOnce(throwError(() => new Error("Macro source identity differs")));
-    await expect(service.latestFor(macroType(previous))).rejects.toThrow(/source/i);
+    await expect(service.pin(previous)).rejects.toThrow(/source/i);
     versions.pinMacro.mockReturnValueOnce(throwError(() => new Error("Macro revision is not in its source history")));
     await expect(service.pin(previous, 64)).rejects.toThrow("Macro revision is not in its source history");
     expect(content()).toEqual(before);
@@ -185,7 +198,7 @@ describe("MacroService", () => {
         boundary[direction] = [{ portID: "pending", targets: [] }];
       });
       versions.pinMacro.mockReturnValueOnce(of({ ...original, version: 6, revision: 2, content: draft }));
-      const latest = await service.latestFor(macroType(original));
+      const latest = await service.pin(original);
       expect(latest.version).toBe(6);
       await service.adoptVersion(content().operators[0].operatorID, latest);
       expect(content().operators[0].operatorType).toBe(macroType(latest));

@@ -321,6 +321,8 @@ export class WorkspaceComponent implements AfterViewInit, OnInit, OnDestroy {
   }
 
   public async canLeave(): Promise<boolean> {
+    // A second back() would return immediately while the first is still saving the draft.
+    if (this.macroNavigation.busy) return false;
     // Restoring the root for an outgoing route must not start another breadcrumb navigation.
     this.restoringMacroPath = true;
     try {

@@ -25,6 +25,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode
 import org.apache.texera.common.compiler.model.LogicalPlanPojo
 import org.apache.texera.common.compiler.MacroTestUtils._
 import org.apache.texera.common.compiler.WorkflowCompiler
+import org.apache.texera.web.service.WorkflowRunPlan
 import org.apache.texera.amber.core.virtualidentity.{OperatorIdentity, WorkflowIdentity}
 import org.apache.texera.amber.core.workflow.{PortIdentity, WorkflowContext}
 import org.scalatest.PrivateMethodTester
@@ -83,6 +84,30 @@ class SyncMacroExecutionSpec extends AnyFlatSpec with Matchers with PrivateMetho
     ).getMessage should include("Missing macro version")
   }
 
+  "Replay" should "restore the recorded branch when the editor has since changed" in {
+    val draft = selectedPortPlan.copy(
+      executeOperatorIds = Some(List("source", "selected")),
+      opsToReuseResult = List("source")
+    )
+    val original = draft.macroContent.get
+    val selected = draft.normalized
+    val stored = WorkflowRunPlan.snapshot(original, selected)
+    val plain = LogicalPlanPojo(Nil, Nil, Nil, Nil)
+    val replay = WorkflowRunPlan.replay(plain, Some(stored))
+    def ids(plan: LogicalPlanPojo) = plan.operators.map(_.operatorIdentifier.id)
+    ids(replay) shouldBe ids(selected)
+    replay.opsToViewResult shouldBe selected.opsToViewResult
+    replay.opsToReuseResult shouldBe selected.opsToReuseResult
+    replay.links shouldBe selected.links
+    replay.macroExpansion.get.paths shouldBe selected.macroExpansion.get.paths
+    // Legacy executions stored only the graph and have no saved selection.
+    ids(WorkflowRunPlan.replay(plain, Some(original))).size should be > ids(selected).size
+    WorkflowRunPlan.replay(plain, None) shouldBe plain
+    intercept[IllegalArgumentException] {
+      WorkflowRunPlan.replay(draft, None)
+    }.getMessage should include("No saved macro graph")
+  }
+
   private def reject(plan: LogicalPlanPojo): String = {
     val result = resource.executeWorkflowSync(
       Long.MaxValue,
@@ -123,9 +148,9 @@ class SyncMacroExecutionSpec extends AnyFlatSpec with Matchers with PrivateMetho
     )
   }
 
-  it should "reject standalone definitions before initializing or replacing an execution" in {
-    reject(macroPlan(macroGraph("definition", Nil))) should include(
-      "Run macro definitions inside a workflow"
+  it should "reject unsupplied inputs before initializing or replacing an execution" in {
+    reject(macroPlan(passthroughWorkflow.at("/macroDependencies/0/content"))) should include(
+      "parent"
     )
   }
 
