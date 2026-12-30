@@ -369,8 +369,7 @@ class DatasetResourceSpec
   }
 
   it should "surface a LakeFS 404 as NotFoundException when deleting a dataset whose repo is missing" in {
-    val dataset = newDataset("delete-ds-no-repo", ownerUser.getUid, isPublic = true)
-    datasetDao.insert(dataset)
+    val dataset = seedDataset("delete-ds-no-repo", ownerUser.getUid, isPublic = true)
     // intentionally no LakeFSStorageClient.initRepo: the repository does not exist in LakeFS
 
     val ex = intercept[NotFoundException] {
@@ -1226,13 +1225,16 @@ class DatasetResourceSpec
   // Publicity / downloadable toggles, description, and the public version list
   // ===========================================================================
 
-  /** Inserts a dataset of `ownerUid` with repository `<name>-repo`; the DAO fills in its did. */
+  /**
+    * Inserts a dataset of `ownerUid` with repository `<name>-repo`; the DAO fills in its did. The
+    * description is not empty, so that a test notices when it is used in place of another value.
+    */
   private def seedDataset(
       name: String,
       ownerUid: Integer,
       isPublic: Boolean = false,
       isDownloadable: Boolean = false,
-      description: String = ""
+      description: String = "seeded dataset"
   ): Dataset = {
     val dataset = newDataset(name, ownerUid, repositoryName = s"$name-repo", isPublic = isPublic)
     dataset.setIsDownloadable(isDownloadable)
