@@ -25,16 +25,6 @@ name := "workflow-operator"
 
 enablePlugins(JavaAppPackaging)
 
-// Enable semanticdb for Scalafix
-ThisBuild / semanticdbEnabled := true
-ThisBuild / semanticdbVersion := scalafixSemanticdb.revision
-
-// Manage dependency conflicts by always using the latest revision
-ThisBuild / conflictManager := ConflictManager.latestRevision
-
-// Restrict parallel execution of tests to avoid conflicts
-Global / concurrentRestrictions += Tags.limit(Tags.Test, 1)
-
 // Java UDF execution tests use javac, which needs the test classpath on the forked JVM.
 // Keep the repo-root working directory so MockTexeraDB can find sql/texera_ddl.sql.
 Test / fork := true

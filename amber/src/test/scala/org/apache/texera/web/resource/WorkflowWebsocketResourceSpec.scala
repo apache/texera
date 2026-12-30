@@ -1134,7 +1134,7 @@ class WorkflowWebsocketResourceSpec
           // A sentinel node count, so the event's payload is pinned to the global the endpoint is
           // supposed to read rather than to 0, which is that global's initializer. Restored in a
           // finally, the way ClusterListenerSpec handles the same var — amber serialises its suites
-          // (amber/build.sbt: `Tags.limit(Tags.Test, 1)`), so the window is this call alone.
+          // (root build.sbt: `Tags.limit(Tags.Test, 1)`), so the window is this call alone.
           val previousNodeCount = ClusterListener.numWorkerNodesInCluster
           ClusterListener.numWorkerNodesInCluster = 4242
           try resource.myOnOpen(session, null)

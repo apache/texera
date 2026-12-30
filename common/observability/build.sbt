@@ -22,27 +22,12 @@ name := "observability"
 
 enablePlugins(JavaAppPackaging)
 
-// Enable semanticdb for Scalafix
-ThisBuild / semanticdbEnabled := true
-ThisBuild / semanticdbVersion := scalafixSemanticdb.revision
-
-// Manage dependency conflicts by always using the latest revision
-ThisBuild / conflictManager := ConflictManager.latestRevision
-
-// Restrict parallel execution of tests to avoid conflicts
-Global / concurrentRestrictions += Tags.limit(Tags.Test, 1)
-
 /////////////////////////////////////////////////////////////////////////////
 // Compiler Options
 /////////////////////////////////////////////////////////////////////////////
 
-// Scala compiler options
-Compile / scalacOptions ++= Seq(
-  "-Xelide-below", "WARNING",       // Turn on optimizations with "WARNING" as the threshold
-  "-feature",                       // Check feature warnings
-  "-deprecation",                   // Check deprecation warnings
-  "-Ywarn-unused:imports"           // Check for unused imports
-)
+// Turn on optimizations with "WARNING" as the threshold
+Compile / scalacOptions ++= Seq("-Xelide-below", "WARNING")
 
 /////////////////////////////////////////////////////////////////////////////
 // Dependencies

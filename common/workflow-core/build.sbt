@@ -24,23 +24,13 @@ name := "workflow-core"
 
 enablePlugins(JavaAppPackaging)
 
-// Enable semanticdb for Scalafix
-ThisBuild / semanticdbEnabled := true
-ThisBuild / semanticdbVersion := scalafixSemanticdb.revision
-
-// Manage dependency conflicts by always using the latest revision
-ThisBuild / conflictManager := ConflictManager.latestRevision
-
-// Restrict parallel execution of tests to avoid conflicts
-Global / concurrentRestrictions += Tags.limit(Tags.Test, 1)
-
 // Suites tagged @org.apache.texera.common.tags.NonParallelTest must not run concurrently with one
 // another. They share a JVM-wide singleton backed by an external resource — the RustFS-backed
 // suites mixing S3StorageTestBase share one S3StorageClient.s3Client and one
 // StorageConfig.s3Endpoint pointed at a single RustFS container — so ScalaTest's parallel suite
 // distributor otherwise runs them together, they contend, and intermittently time out (flaky; see
-// issue #7049). The Global Tags.limit(Tags.Test, 1) above only bounds sbt task concurrency, not
-// ScalaTest's in-JVM distributor.
+// issue #7049). The Global Tags.limit(Tags.Test, 1) in the root build.sbt only bounds sbt task
+// concurrency, not ScalaTest's in-JVM distributor.
 //
 // Give each tagged suite its own forked JVM; sbt runs forked groups one at a time (the
 // Tags.ForkedTestGroup limit), so tagged suites never overlap. Every untagged suite stays in a
@@ -72,19 +62,6 @@ Test / testGrouping := {
     serial.map(suite => Tests.Group(suite.name, Seq(suite), Tests.SubProcess(opts)))
   Tests.Group("parallel", parallel, Tests.SubProcess(opts)) +: serialGroups
 }
-
-
-/////////////////////////////////////////////////////////////////////////////
-// Compiler Options
-/////////////////////////////////////////////////////////////////////////////
-
-// Scala compiler options
-Compile / scalacOptions ++= Seq(
-  "-feature",                       // Check feature warnings
-  "-deprecation",                   // Check deprecation warnings
-  "-Ywarn-unused:imports"           // Check for unused imports
-)
-
 
 /////////////////////////////////////////////////////////////////////////////
 // ScalaPB Configuration

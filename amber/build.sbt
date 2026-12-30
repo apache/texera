@@ -32,21 +32,6 @@ Universal / mappings := AddMetaInfLicenseFiles.distMappings(
   baseDirectory.value / "NOTICE-binary"
 )
 
-semanticdbEnabled := true
-semanticdbVersion := scalafixSemanticdb.revision
-
-// to check feature warnings
-scalacOptions += "-feature"
-// to check deprecation warnings
-scalacOptions += "-deprecation"
-// to check unused imports
-scalacOptions += "-Ywarn-unused:imports"
-
-conflictManager := ConflictManager.latestRevision
-
-// ensuring no parallel execution of multiple tasks
-concurrentRestrictions in Global += Tags.limit(Tags.Test, 1)
-
 // add python as an additional source
 Compile / unmanagedSourceDirectories += baseDirectory.value / "src" / "main" / "python"
 

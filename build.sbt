@@ -19,6 +19,20 @@ ThisBuild / organization := "org.apache.texera"
 ThisBuild / version      := "1.5.0-incubating-SNAPSHOT"
 ThisBuild / scalaVersion := "2.13.18"
 
+// Enable semanticdb for Scalafix
+ThisBuild / semanticdbEnabled := true
+ThisBuild / semanticdbVersion := scalafixSemanticdb.revision
+
+// Manage dependency conflicts by always using the latest revision
+ThisBuild / conflictManager := ConflictManager.latestRevision
+
+// Restrict parallel execution of tests to avoid conflicts. Across all modules, only one
+// test task runs at a time: one suite in sbt's own JVM, or one forked test JVM. This does
+// not limit the suites inside a forked JVM (see common/workflow-core/build.sbt), and
+// ParallelTestExecution still parallelizes the tests *within* a suite (e.g.
+// OperatorBehaviorSpec) via ScalaTest's own pool.
+Global / concurrentRestrictions += Tags.limit(Tags.Test, 1)
+
 // Pull JDK 17+ JVM flags from .jvmopts so every JVM the build launches sees the same list.
 import com.typesafe.sbt.packager.universal.UniversalPlugin.autoImport.Universal
 ThisBuild / Test / javaOptions ++=
@@ -72,11 +86,19 @@ lazy val commonDependencyOverrides = Seq(
   dependencyOverrides ++= bouncyCastleOverrides
 )
 
+// `-Ywarn-unused:imports` is required by the scalafix RemoveUnused rule that CI runs via scalafixAll.
+lazy val compilerWarningSettings = Seq(
+  Compile / scalacOptions ++= Seq("-feature", "-deprecation", "-Ywarn-unused:imports")
+)
+
 // Aggregate of the settings every module shares. These are independent
-// concerns — ASF licensing, jacoco XML coverage, and universal JVM flags —
-// grouped only so each module can apply them with a single .settings(...) call.
+// concerns — ASF licensing, jacoco XML coverage, universal JVM flags, dependency overrides,
+// and compiler warnings — grouped only so each module can apply them with a single
+// .settings(...) call.
 lazy val commonModuleSettings =
-  asfLicensingSettings ++ coverageReportSettings ++ universalJvmFlagsSettings ++ commonDependencyOverrides
+  asfLicensingSettings ++ coverageReportSettings ++ universalJvmFlagsSettings ++ commonDependencyOverrides ++ compilerWarningSettings
+// Without compilerWarningSettings: its only user, common/workflow-operator, sets the same
+// options in its own build.sbt.
 lazy val commonModuleSettingsWithVendored =
   asfLicensingSettingsWithVendored ++ coverageReportSettings ++ universalJvmFlagsSettings ++ commonDependencyOverrides
 
@@ -344,7 +366,7 @@ lazy val ResultService = (project in file("result-service"))
 
 // Regenerates docs/reference/operators/ from the operator descriptors.
 lazy val OperatorReferenceGenerator = (project in file("docs/operator-reference"))
-  .settings(coverageReportSettings)
+  .settings(coverageReportSettings ++ compilerWarningSettings)
   .dependsOn(WorkflowOperator)
 
 // root project definition
