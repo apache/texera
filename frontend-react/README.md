@@ -106,7 +106,7 @@ For addresses with more parts, such as `/datasets/123`, see TanStack Router's [f
 
 ## Call the backend
 
-`api` from `src/lib/api.ts` sends a request to the Texera backend and returns the JSON body of the answer:
+`api` from `src/lib/api.ts` sends a request to the Texera backend and returns the JSON body of the answer, or `null` when it has none:
 
 ```ts
 import { api } from "@/lib/api";
@@ -115,7 +115,8 @@ const datasets = await api.get<DashboardDataset[]>("/dataset/list");
 await api.post("/dataset/update/name", { did: 1, name: "Iris" });
 ```
 
-- **Requests.** `api` has one method for each kind of request: `api.get(path)`, `api.post(path, body)`, `api.put(path, body)` and `api.delete(path)`. Each sends the request to `/api` followed by `path`, with the token of the signed-in user, as the Angular frontend does. It returns the JSON body of the answer. The `body` is an object, which goes out as JSON: `api.post("/dataset/update/name", { did: 1, name: "Iris" })`.
+- **Requests.** The methods are `api.get(path)`, `api.post(path, body)`, `api.put(path, body)` and `api.delete(path)`. Each sends the request to `/api` followed by `path`, with the token of the signed-in user, as the Angular frontend does. Query parameters are part of `path`, with their values encoded by `encodeURIComponent()`. The `body` is an object, which goes out as JSON.
+- **Only JSON.** Some endpoints answer in plain text, such as `/gmail/sender/email`. `api` cannot read those: it throws a `SyntaxError`, not an `HttpError`.
 - **Errors.** An error answer throws an `HttpError`, which has the HTTP `status` and the backend's `message`.
 - **Refused token.** The backend can refuse a token that has not expired, for example because its secret has changed. A 401 to a request that carried the token then signs the user out and opens Angular's login page. After the sign-in, Angular opens its own page at the same address.
 - **Expired token.** An expired token is not sent, so a request that needs one only throws an `HttpError`. The login page opens when the user reloads a page under `/user` or opens another one there.

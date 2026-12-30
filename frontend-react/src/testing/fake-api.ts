@@ -55,7 +55,7 @@ export function fakeFetch(address: string, { method = "GET", headers, body }: Re
   const path = address.replace(/^\/api/, "");
   const key = `${method} ${path}`;
   if (!address.startsWith("/api/") || !answers.has(key)) {
-    unanswered.push(`${method} ${address}`);
+    unanswered.push(address.startsWith("/api/") ? key : `${method} ${address}`);
     return Promise.resolve(new Response(null, { status: 404 }));
   }
   requests.push({ method, path, headers: new Headers(headers), body: body && JSON.parse(body as string) });

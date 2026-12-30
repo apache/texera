@@ -118,12 +118,19 @@ describe("api", () => {
     await expect(api.get("/dataset/9")).rejects.toThrow("No such dataset");
   });
 
+  // The agent service, the LiteLLM proxy and some others send their reason under this name.
+  it("takes the error field of an error answer as the message", async () => {
+    fakeApi({ "GET /agents/9": Response.json({ error: "Agent not found" }, { status: 404 }) });
+
+    await expect(api.get("/agents/9")).rejects.toThrow("Agent not found");
+  });
+
   it.each([
     [
       "a proxy's HTML page",
       new Response("<h1>502</h1>", { status: 502, headers: { "Content-Type": "text/html; charset=utf-8" } }),
     ],
-    ["JSON without a message", Response.json({ error: "Bad gateway" }, { status: 502 })],
+    ["JSON whose error is an object", Response.json({ error: { message: "Bad gateway" } }, { status: 502 })],
     ["no body", new Response(null, { status: 502 })],
   ])("names the status in the message when the error answer is %s", async (_, answer) => {
     fakeApi({ "GET /dataset/9": answer });

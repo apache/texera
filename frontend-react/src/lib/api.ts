@@ -81,11 +81,12 @@ async function send<T>(method: string, path: string, body?: object): Promise<T> 
 /** The reason that an error answer gives, or its status when it gives none. */
 function errorMessage({ status, headers }: Response, answer: string): string {
   const noReason = `HTTP ${status}`;
-  // The page of a proxy in front of the backend.
+  // The page of a proxy, or the one that Jetty sends for an error without a body, such as the 401 to a refused token.
   if (headers.get("Content-Type")?.startsWith("text/html")) return noReason;
   try {
-    // Dropwizard sends { code, message }.
-    return (JSON.parse(answer) as { message?: string } | null)?.message ?? noReason;
+    // Dropwizard sends { code, message }. Some services, such as the agent service, send { error }.
+    const reason = JSON.parse(answer) as { message?: string; error?: unknown } | null;
+    return reason?.message ?? (typeof reason?.error === "string" ? reason.error : noReason);
   } catch {
     // Some endpoints send only the reason, as plain text.
     return answer || noReason;
