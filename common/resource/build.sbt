@@ -54,3 +54,9 @@ libraryDependencies ++= Seq(
   "org.scalatest" %% "scalatest" % "3.2.15" % Test,          // ScalaTest (for unit tests)
   "org.glassfish.jersey.core" % "jersey-common" % "3.0.12" % Test // JAX-RS runtime, so tests can build a ForbiddenException
 )
+
+// For ServiceRunBehaviors, which the tests of the services reuse
+libraryDependencies ++= Seq(
+  "io.dropwizard" % "dropwizard-core" % "4.0.7" % Test,      // the Environment and Bootstrap of a service
+  "org.mockito" % "mockito-core" % "5.4.0" % Test            // for mocking the Environment
+)
