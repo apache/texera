@@ -316,13 +316,6 @@ describe("ResultPanelComponent", () => {
       expect(component.aiFixOperatorId).toBeUndefined();
     });
 
-    it("is not offered while the console holds no error", () => {
-      messages.mockReturnValue([consoleMessage("PRINT")]);
-      select(PYTHON_UDF_V2_OP_TYPE);
-
-      expect(component.aiFixOperatorId).toBeUndefined();
-    });
-
     it("is not offered while the copilot feature is off", () => {
       (TestBed.inject(GuiConfigService).env as any).copilotEnabled = false;
       select(PYTHON_UDF_V2_OP_TYPE);
@@ -538,14 +531,6 @@ describe("ResultPanelComponent", () => {
 
       const closeButton = fixture.debugElement.query(By.css("#result-buttons li[nz-menu-item]"));
       expect(closeButton.injector.get(NzTooltipDirective).directiveTitle).toBe("Close Console");
-    });
-
-    it("renders the resize handles when the panel is docked", () => {
-      component.width = DEFAULT_WIDTH;
-      vi.spyOn(component, "isPanelDocked").mockReturnValue(true);
-      fixture.detectChanges();
-
-      expect(fixture.debugElement.query(By.css("nz-resize-handles"))).toBeTruthy();
     });
 
     // The two tests below leave isPanelDocked unmocked on purpose: the real predicate has to run

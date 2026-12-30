@@ -722,7 +722,6 @@ describe("AgentPanelComponent", () => {
      */
     class FullMockAgentService extends MockAgentService {
       // agent-chat
-      public ensureWorkflowPolling = vi.fn();
       public getAgentStateObservable = vi.fn((): Observable<AgentState> => of(AgentState.AVAILABLE));
       public getConnectionStateObservable = vi.fn(
         (): Observable<AgentConnectionState> => of(AgentConnectionState.CONNECTED)
@@ -730,11 +729,9 @@ describe("AgentPanelComponent", () => {
       public getReActStepsObservable = vi.fn((): Observable<ReActStep[]> => of([]));
       public getHeadIdObservable = vi.fn((): Observable<string | null> => of(null));
       public getWorkflowObservable = vi.fn((): Observable<Workflow | null> => of(null));
-      public setHoveredMessage = vi.fn();
 
       // agent-registration
       public fetchModelTypes = vi.fn((): Observable<ModelType[]> => of([MODEL]));
-      public createAgent = vi.fn();
       public nextDefaultAgentName = vi.fn(() => "Agent 1");
     }
 
@@ -751,9 +748,9 @@ describe("AgentPanelComponent", () => {
         providers: [
           NzModalService,
           { provide: AgentService, useValue: service },
-          { provide: WorkflowActionService, useValue: { ...workflowAction, reloadWorkflow: vi.fn() } },
+          { provide: WorkflowActionService, useValue: workflowAction },
           { provide: NotificationService, useValue: notification },
-          { provide: WorkflowPersistService, useValue: { setWorkflowPersistFlag: vi.fn() } },
+          { provide: WorkflowPersistService, useValue: {} },
           { provide: ComputingUnitStatusService, useValue: { getStatus: () => of(ComputingUnitState.Running) } },
           ...commonTestProviders,
         ],

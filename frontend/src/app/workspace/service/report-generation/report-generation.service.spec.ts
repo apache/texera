@@ -430,7 +430,6 @@ describe("ReportGenerationService", () => {
       function startSnapshot(): void {
         started.push(
           service.generateWorkflowSnapshot("myflow").subscribe({
-            next: () => {},
             error: () => {},
           })
         );
@@ -538,12 +537,7 @@ describe("ReportGenerationService", () => {
       class InstantImage {
         public onload: (() => void) | null = null;
         public onerror: (() => void) | null = null;
-        private source = "";
-        get src(): string {
-          return this.source;
-        }
         set src(value: string) {
-          this.source = value;
           queueMicrotask(() => this.onload?.());
         }
       }

@@ -365,7 +365,6 @@ describe("ReActStepDetailModalComponent", () => {
       step.toolResults = undefined;
       step.operatorAccess = undefined;
       step.inputMessages = undefined;
-      step.usage = undefined;
       openWith(step);
 
       let text = document.querySelector(".ant-modal-body")?.textContent ?? "";

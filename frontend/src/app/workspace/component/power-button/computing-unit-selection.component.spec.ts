@@ -147,7 +147,6 @@ describe("PowerButtonComponent", () => {
 
   describe("showAddComputeUnitModalVisible", () => {
     it("forwards the seeded default name to the embedded create modal", () => {
-      fixture.detectChanges();
       component.showAddComputeUnitModalVisible("wf's Computing Unit");
       const modal = fixture.debugElement.query(By.directive(ComputingUnitCreateModalComponent)).componentInstance;
       expect(modal.newComputingUnitName).toBe("wf's Computing Unit");
@@ -155,7 +154,6 @@ describe("PowerButtonComponent", () => {
     });
 
     it("opens the modal without touching the name when no default is given", () => {
-      fixture.detectChanges();
       const modal = fixture.debugElement.query(By.directive(ComputingUnitCreateModalComponent)).componentInstance;
       const nameBefore = modal.newComputingUnitName;
       component.showAddComputeUnitModalVisible();
@@ -164,7 +162,6 @@ describe("PowerButtonComponent", () => {
     });
 
     it("still opens when the embedded modal is not available", () => {
-      fixture.detectChanges();
       // simulate the ViewChild not (yet) being resolved
       (component as any).computingUnitCreateModal = undefined;
       component.showAddComputeUnitModalVisible("Seed Name");
@@ -172,7 +169,6 @@ describe("PowerButtonComponent", () => {
     });
 
     it("syncs visibility when the embedded modal closes itself", () => {
-      fixture.detectChanges();
       component.showAddComputeUnitModalVisible();
       expect(component.addComputeUnitModalVisible).toBe(true);
       const modal = fixture.debugElement.query(By.directive(ComputingUnitCreateModalComponent)).componentInstance;
@@ -183,7 +179,6 @@ describe("PowerButtonComponent", () => {
 
   describe("onComputingUnitCreated", () => {
     it("selects the created unit for the current workflow when the modal emits unitCreated", () => {
-      fixture.detectChanges();
       component.workflowId = 7;
       const selectSpy = vi.spyOn(component, "selectComputingUnit").mockImplementation(() => {});
       const modal = fixture.debugElement.query(By.directive(ComputingUnitCreateModalComponent)).componentInstance;
@@ -542,9 +537,6 @@ describe("PowerButtonComponent", () => {
     beforeEach(() => {
       pveService = TestBed.inject(WorkflowPveService);
       component.pveComputingUnit = selectedUnit;
-      component.systemPackagesLoading = false;
-      component.pves = [];
-      component.systemPackages = [];
     });
 
     it("sets systemPackagesLoading=true immediately and keeps it true while /pve/system is in flight", () => {
@@ -560,7 +552,6 @@ describe("PowerButtonComponent", () => {
       expect(component.pves[0].name).toBe("env1");
 
       systemSubject.next({ system: ["pandas==2.0.0"] });
-      systemSubject.complete();
 
       expect(component.systemPackagesLoading).toBe(false);
       expect(component.systemPackages).toEqual([{ name: "pandas", version: "2.0.0" }]);
@@ -1714,7 +1705,6 @@ describe("PowerButtonComponent", () => {
     });
 
     it("shows a failure toast and still clears the edit state when rename errors", () => {
-      component.allComputingUnits = [makeComputingUnit({ cuid: 3, name: "old" })];
       vi.spyOn(TestBed.inject(WorkflowComputingUnitManagingService), "renameComputingUnit").mockReturnValue(
         throwError(() => new Error("nope"))
       );
@@ -1764,7 +1754,6 @@ describe("PowerButtonComponent", () => {
 
   describe("PVE modal open/close", () => {
     it("showPVEmodalVisible opens the modal and refreshes packages + saved environments", () => {
-      component.selectedComputingUnit = makeComputingUnit({ cuid: 12 });
       const getPvesSpy = vi.spyOn(component, "getPVEs").mockImplementation(() => {});
       const refreshDbSpy = vi.spyOn(component as any, "refreshAvailableDbPves").mockImplementation(() => {});
 
@@ -1866,7 +1855,6 @@ describe("PowerButtonComponent", () => {
 
     it("renders the PVE modal body: system section, saved environments and env cards", () => {
       component.selectedComputingUnit = makeComputingUnit({ cuid: 12 });
-      component.systemPackagesLoading = false;
       component.systemPackages = [{ name: "numpy", version: "1.26.0" }];
       component.availableDbPves = [{ veid: 1, name: "scanpyenv", packages: {} }];
       component.pves = [
@@ -2165,7 +2153,6 @@ describe("PowerButtonComponent", () => {
       expect(editor?.value).toBe("Alpha");
       editor!.value = "Renamed";
       editor!.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
-      fixture.detectChanges();
 
       expect(renameSpy).toHaveBeenCalledWith(1, "Renamed");
     });
@@ -2175,7 +2162,6 @@ describe("PowerButtonComponent", () => {
 
       editor!.value = "Entered";
       editor!.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", bubbles: true }));
-      fixture.detectChanges();
 
       expect(renameSpy).toHaveBeenCalledWith(1, "Entered");
     });
@@ -2184,7 +2170,6 @@ describe("PowerButtonComponent", () => {
       const { editor, renameSpy } = await openInlineEditor();
 
       editor!.dispatchEvent(new KeyboardEvent("keyup", { key: "Escape", bubbles: true }));
-      fixture.detectChanges();
 
       expect(component.editingNameOfUnit).toBeNull();
       expect(renameSpy).not.toHaveBeenCalled();
@@ -2237,7 +2222,6 @@ describe("PowerButtonComponent", () => {
       const shareSpy = vi
         .spyOn(TestBed.inject(ComputingUnitActionsService), "openShareAccessModal")
         .mockImplementation(() => {});
-      fixture.detectChanges();
       const rows = await openDropdown();
 
       click(rows[0].querySelector(".anticon-share-alt"));
@@ -2595,7 +2579,6 @@ describe("PowerButtonComponent", () => {
       comp.showAddWarehouseModalVisible();
       expect(comp.addWarehouseModalVisible).toBe(true);
 
-      stubWarehouseStatus(true, [makeWarehouse(1, "first"), makeWarehouse(9, "fresh")]);
       comp.onWarehouseCreated(makeWarehouse(9, "fresh"));
 
       expect(selectedWhId()).toBe(9);
@@ -2612,7 +2595,6 @@ describe("PowerButtonComponent", () => {
       expect(confirmAndDeleteSpy).toHaveBeenCalledTimes(1);
       expect(confirmAndDeleteSpy.mock.calls[0][0]).toEqual(doomed);
 
-      stubWarehouseStatus(true, [makeWarehouse(2, "second")]);
       (confirmAndDeleteSpy.mock.calls[0][1] as () => void)();
 
       expect(selectedWhId()).toBe(2);
@@ -2639,20 +2621,14 @@ describe("PowerButtonComponent", () => {
       vi.spyOn(TestBed.inject(WarehouseService), "getStatus")
         .mockReturnValueOnce(first.asObservable())
         .mockReturnValueOnce(second.asObservable());
-      const execService = TestBed.inject(WorkflowExecutionsService);
-      vi.spyOn(execService, "retrieveLatestWorkflowExecution").mockReturnValue(
-        throwError(() => new Error("no execution"))
-      );
       const pickerFixture = TestBed.createComponent(ComputingUnitSelectionComponent);
       pickerFixture.detectChanges();
       const comp = pickerFixture.componentInstance;
 
       comp.onWarehouseDropdownVisibilityChange(true);
       second.next({ enabled: true, warehouses: [makeWarehouse(2, "kept")] });
-      second.complete();
       // The older request settles last; switchMap must already have dropped it.
       first.next({ enabled: true, warehouses: [makeWarehouse(1, "stale"), makeWarehouse(9, "gone")] });
-      first.complete();
 
       expect(comp.warehouses.map(w => w.name)).toEqual(["kept"]);
     });
@@ -2664,7 +2640,6 @@ describe("PowerButtonComponent", () => {
       vi.spyOn(TestBed.inject(WarehouseService), "getStatus").mockReturnValue(
         throwError(() => new Error("status unavailable"))
       );
-      vi.spyOn(console, "error").mockImplementation(() => {});
 
       const failedFixture = TestBed.createComponent(ComputingUnitSelectionComponent);
       failedFixture.detectChanges();
@@ -2682,7 +2657,6 @@ describe("PowerButtonComponent", () => {
 
       comp.onWarehouseSelected(2);
       inFlight.next({ cuId: 55, whId: 1 } as unknown as WorkflowExecutionsEntry);
-      inFlight.complete();
 
       expect(selectedWhId()).toBe(2);
     });

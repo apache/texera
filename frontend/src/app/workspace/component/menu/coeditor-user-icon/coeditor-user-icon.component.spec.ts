@@ -95,7 +95,6 @@ describe("CoeditorUserIconComponent", () => {
   });
 
   it("offers to stop shadowing while this co-editor is the one being shadowed", () => {
-    component.coeditor = { ...component.coeditor, clientId: "c1" };
     coeditorPresenceService.shadowingModeEnabled = true;
     coeditorPresenceService.shadowingCoeditor = component.coeditor;
 
@@ -106,7 +105,6 @@ describe("CoeditorUserIconComponent", () => {
   });
 
   it("shadows the co-editor when the start item is clicked", () => {
-    component.coeditor = { ...component.coeditor, clientId: "c1" };
     const shadow = vi.spyOn(coeditorPresenceService, "shadowCoeditor");
 
     renderDropdownMenu()[0].click();
@@ -115,7 +113,6 @@ describe("CoeditorUserIconComponent", () => {
   });
 
   it("stops shadowing when the stop item is clicked", () => {
-    component.coeditor = { ...component.coeditor, clientId: "c1" };
     coeditorPresenceService.shadowingModeEnabled = true;
     coeditorPresenceService.shadowingCoeditor = component.coeditor;
     const stop = vi.spyOn(coeditorPresenceService, "stopShadowing");

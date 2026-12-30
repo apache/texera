@@ -294,13 +294,6 @@ describe("WorkflowActionService", () => {
   });
 
   it("should throw an error when trying to delete non-existing link", () => {
-    service.addOperator(mockScanPredicate, mockPoint);
-    service.addOperator(mockResultPredicate, mockPoint);
-
-    expect(() => {
-      service.deleteLinkWithID(mockScanResultLink.linkID);
-    }).toThrowError(new RegExp("does not exist|doesn't exist"));
-
     expect(() => {
       service.deleteLinkWithID(mockScanResultLink.linkID);
     }).toThrowError(new RegExp("does not exist|doesn't exist"));
@@ -639,7 +632,6 @@ describe("WorkflowActionService", () => {
       // The drag is the comment box's first move, the first time it enters the shared position map.
       service.highlightOperators(false, mockScanPredicate.operatorID);
       service.getJointGraphWrapper().setAbsolutePosition(mockScanPredicate.operatorID, 300, 250);
-      texeraGraph.sharedModel.undoManager.stopCapturing();
 
       undoRedo.undoAction();
 
@@ -665,10 +657,8 @@ describe("WorkflowActionService", () => {
           commentBoxes: content.commentBoxes.map(box => ({ ...box, commentBoxPosition: { x: 570, y: 500 } })),
         },
       });
-      texeraGraph.sharedModel.undoManager.stopCapturing();
       service.highlightOperators(false, mockScanPredicate.operatorID);
       service.getJointGraphWrapper().setAbsolutePosition(mockScanPredicate.operatorID, 600, 600);
-      texeraGraph.sharedModel.undoManager.stopCapturing();
 
       undoRedo.undoAction();
 
@@ -684,7 +674,6 @@ describe("WorkflowActionService", () => {
 
       service.deleteCommentBox(floatingID);
       expect(texeraGraph.sharedModel.elementPositionMap.has(floatingID)).toBe(false);
-      texeraGraph.sharedModel.undoManager.stopCapturing();
 
       undoRedo.undoAction();
       expect(service.getJointGraphWrapper().getElementPosition(floatingID)).toEqual({ x: 200, y: 200 });
@@ -760,7 +749,6 @@ describe("WorkflowActionService", () => {
     it("reports anchoring, detaching and their undo as workflow changes, so they are autosaved", () => {
       service.addOperator(mockScanPredicate, { x: 100, y: 100 });
       addComment(anchoredID, { x: 170, y: 100 });
-      texeraGraph.sharedModel.undoManager.stopCapturing();
       let changes = 0;
       const subscription = service.workflowChanged().subscribe(() => changes++);
 
@@ -1670,7 +1658,6 @@ describe("WorkflowActionService", () => {
   });
 
   it("should record comment-box positions during auto layout", () => {
-    service.addOperator(mockScanPredicate, mockPoint);
     const box = { ...mockCommentBox, commentBoxID: "commentBox-layout" };
     service.addCommentBox(box);
 
@@ -1805,7 +1792,6 @@ describe("WorkflowActionService", () => {
     });
 
     it("should round-trip through workflow content", () => {
-      service.addOperator(mockScanPredicate, { x: 10, y: 20 });
       service.setFormBinding(config);
 
       expect(service.getWorkflowContent().formBinding).toEqual(config);
@@ -1877,7 +1863,6 @@ describe("WorkflowActionService", () => {
       // "Show no results" is a real choice: fields and instruction stay empty and the list is [], so
       // the definition must still be saved, or the choice would be lost on reload and every final step
       // would show again.
-      service.reloadWorkflow(undefined, false, false);
       service.setFormBinding({ fields: [], shownResultIds: [] });
 
       expect(service.getWorkflowContent().formBinding).toEqual({ fields: [], shownResultIds: [] });

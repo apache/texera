@@ -230,7 +230,6 @@ describe("MenuComponent", () => {
     component.ngOnInit();
     component.writeAccess = true;
     vi.spyOn(component["workflowActionService"], "getWorkflowMetadata").mockReturnValue({ wid: 7 } as any);
-    vi.spyOn(component["workflowActionService"], "setWorkflowMetadata").mockImplementation(() => {});
     const first$ = new Subject<any>();
     const second$ = new Subject<any>();
     const persistSpy = vi
@@ -2237,7 +2236,6 @@ describe("MenuComponent", () => {
 
     beforeEach(() => {
       reportService = TestBed.inject(ReportGenerationService);
-      vi.spyOn(notificationService, "blank");
     });
 
     it("orders the operator results by operator id and blanks the ones the backend omitted", () => {

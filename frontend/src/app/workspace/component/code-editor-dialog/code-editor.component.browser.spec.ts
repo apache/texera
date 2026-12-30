@@ -156,7 +156,6 @@ function makeFakeEditor(): FakeEditor {
   const model = {
     getValue: () => "x = 1\ny = 2\n",
     getValueInRange: () => "x",
-    onDidChangeContent: () => ({ dispose: () => {} }),
     getOffsetAt: () => 0,
     getLineCount: () => 3,
     tokenization: { forceTokenization: vi.fn() },

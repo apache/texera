@@ -59,7 +59,7 @@ describe("OperatorMenuService", () => {
         { provide: ExecuteWorkflowService, useValue: { executeWorkflow: vi.fn() } },
         {
           provide: NotificationService,
-          useValue: { error: vi.fn(), info: vi.fn(), success: vi.fn(), warning: vi.fn() },
+          useValue: { error: vi.fn(), info: vi.fn() },
         },
         ...commonTestProviders,
       ],
