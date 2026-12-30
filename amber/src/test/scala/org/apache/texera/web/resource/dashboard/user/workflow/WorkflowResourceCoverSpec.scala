@@ -21,18 +21,16 @@ package org.apache.texera.web.resource.dashboard.user.workflow
 
 import org.apache.texera.auth.SessionUser
 import org.apache.texera.dao.DatabaseFlatSpec
-import org.apache.texera.dao.jooq.generated.Tables._
 import org.apache.texera.dao.jooq.generated.enums.PrivilegeEnum
-import org.apache.texera.dao.jooq.generated.tables.daos.UserDao
 import org.apache.texera.dao.jooq.generated.tables.pojos.User
+import org.apache.texera.web.ExecutionDatabaseTestSupport
 import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowResource.CoverImageRequest
-import org.apache.texera.web.resource.dashboard.DashboardWorkflowFixtureSupport
 
 import javax.ws.rs.{BadRequestException, ForbiddenException, NotFoundException}
 
 class WorkflowResourceCoverSpec
     extends DatabaseFlatSpec(cleanupAfterEach = true)
-    with DashboardWorkflowFixtureSupport {
+    with ExecutionDatabaseTestSupport {
 
   private val ownerUid = 1000 + scala.util.Random.nextInt(1000)
   private val readerUid = 2000 + scala.util.Random.nextInt(1000)
@@ -45,24 +43,16 @@ class WorkflowResourceCoverSpec
   private var reader: User = _
   private var stranger: User = _
 
-  private var userDao: UserDao = _
   private var resource: WorkflowResource = _
 
   override protected def onBeforeEach(): Unit = {
-    userDao = new UserDao(getDSLContext.configuration())
     resource = new WorkflowResource()
 
-    owner = fixtureUser(ownerUid, "cover_owner")
-    reader = fixtureUser(readerUid, "cover_reader")
-    stranger = fixtureUser(strangerUid, "cover_stranger")
+    owner = insertUser(ownerUid, "cover_owner")
+    reader = insertUser(readerUid, "cover_reader")
+    stranger = insertUser(strangerUid, "cover_stranger")
 
-    val workflow = fixtureWorkflow(testWid, "cover_test_workflow", "desc", isPublic = false)
-
-    userDao.insert(owner)
-    userDao.insert(reader)
-    userDao.insert(stranger)
-    workflowDao.insert(workflow)
-
+    insertWorkflow(testWid, "cover_test_workflow", description = "desc")
     insertWorkflowOfUser(ownerUid, testWid)
     insertWorkflowUserAccess(ownerUid, testWid, PrivilegeEnum.WRITE)
     insertWorkflowUserAccess(readerUid, testWid, PrivilegeEnum.READ)
@@ -70,28 +60,13 @@ class WorkflowResourceCoverSpec
 
   private def session(user: User): SessionUser = new SessionUser(user)
 
-  override protected def cleanup(): Unit = {
-    getDSLContext
-      .deleteFrom(WORKFLOW_COVER_IMAGE)
-      .where(WORKFLOW_COVER_IMAGE.WID.eq(testWid))
-      .execute()
-    getDSLContext
-      .deleteFrom(WORKFLOW_USER_ACCESS)
-      .where(WORKFLOW_USER_ACCESS.WID.eq(testWid))
-      .execute()
-    getDSLContext
-      .deleteFrom(WORKFLOW_OF_USER)
-      .where(WORKFLOW_OF_USER.WID.eq(testWid))
-      .execute()
-    getDSLContext
-      .deleteFrom(WORKFLOW)
-      .where(WORKFLOW.WID.eq(testWid))
-      .execute()
-    getDSLContext
-      .deleteFrom(USER)
-      .where(USER.UID.in(ownerUid, readerUid, strangerUid))
-      .execute()
-  }
+  // Deleting the workflow also deletes its cover image and its owner row.
+  override protected def cleanup(): Unit =
+    cleanupWorkflowRecords(
+      Seq(testWid),
+      Seq(ownerUid, readerUid, strangerUid),
+      includeUserAccess = true
+    )
 
   "workflow metadata" should "return the workflow owner, name and description" in {
     resource.getOwnerName(testWid) shouldBe "cover_owner"

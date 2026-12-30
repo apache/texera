@@ -21,19 +21,13 @@ package org.apache.texera.web.resource
 
 import org.apache.texera.amber.util.JSONUtils
 import org.apache.texera.dao.DatabaseFlatSpec
-import org.apache.texera.dao.jooq.generated.Tables.{USER, WORKFLOW, WORKFLOW_USER_ACCESS}
 import org.apache.texera.dao.jooq.generated.enums.{PrivilegeEnum, UserRoleEnum}
-import org.apache.texera.dao.jooq.generated.tables.daos.{
-  UserDao,
-  WorkflowDao,
-  WorkflowUserAccessDao
-}
-import org.apache.texera.dao.jooq.generated.tables.pojos.{User, Workflow, WorkflowUserAccess}
+import org.apache.texera.dao.jooq.generated.tables.pojos.User
+import org.apache.texera.web.ExecutionDatabaseTestSupport
 import org.apache.texera.web.model.collab.request._
 import org.apache.texera.web.resource.CollaborationResource._
 import org.scalamock.scalatest.MockFactory
 
-import java.sql.Timestamp
 import java.util.concurrent.{Future => JFuture}
 import javax.websocket.{RemoteEndpoint, Session}
 import scala.collection.mutable.ArrayBuffer
@@ -56,7 +50,10 @@ import scala.collection.mutable.ArrayBuffer
 // throws where TryLockRequest copes. Case (2) predates this spec and is pinned
 // by "AcquireLockRequest should rethrow when the holder slot holds the null
 // sentinel" as current behaviour, not as desired behaviour.
-class CollaborationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = true) with MockFactory {
+class CollaborationResourceSpec
+    extends DatabaseFlatSpec(cleanupAfterEach = true)
+    with MockFactory
+    with ExecutionDatabaseTestSupport {
 
   private var resource: CollaborationResource = _
 
@@ -86,42 +83,19 @@ class CollaborationResourceSpec extends DatabaseFlatSpec(cleanupAfterEach = true
   // the given privilege, so WorkflowAccess.getPrivilege(accessWid,
   // accessUid) returns it.
   private def seedAccess(privilege: PrivilegeEnum): Unit = {
-    val workflow = new Workflow
-    workflow.setWid(Integer.valueOf(accessWid))
-    workflow.setName("collab-lock-wf")
-    workflow.setContent("{}")
-    workflow.setDescription("")
-    workflow.setCreationTime(new Timestamp(System.currentTimeMillis()))
-    workflow.setLastModifiedTime(new Timestamp(System.currentTimeMillis()))
-    new WorkflowDao(getDSLContext.configuration()).insert(workflow)
-
+    insertWorkflow(accessWid, "collab-lock-wf")
     seedUserAccess(accessUid, "collab_lock_user", privilege)
   }
 
   // Adds one more (uid, accessWid) row. WORKFLOW_USER_ACCESS is keyed on the
   // pair, so several users can hold different privileges on one workflow.
   private def seedUserAccess(uid: Int, name: String, privilege: PrivilegeEnum): Unit = {
-    val user = new User
-    user.setUid(Integer.valueOf(uid))
-    user.setName(name)
-    user.setRole(UserRoleEnum.REGULAR)
-    new UserDao(getDSLContext.configuration()).insert(user)
-
-    new WorkflowUserAccessDao(getDSLContext.configuration())
-      .insert(
-        new WorkflowUserAccess(Integer.valueOf(uid), Integer.valueOf(accessWid), privilege)
-      )
+    insertUser(uid, name, role = Some(UserRoleEnum.REGULAR))
+    insertWorkflowUserAccess(uid, accessWid, privilege)
   }
 
-  override protected def cleanup(): Unit = {
-    getDSLContext
-      .deleteFrom(WORKFLOW_USER_ACCESS)
-      .where(WORKFLOW_USER_ACCESS.WID.eq(accessWid))
-      .execute()
-    getDSLContext.deleteFrom(WORKFLOW).where(WORKFLOW.WID.eq(accessWid)).execute()
-    getDSLContext.deleteFrom(USER).where(USER.UID.eq(accessUid)).execute()
-    getDSLContext.deleteFrom(USER).where(USER.UID.eq(readOnlyUid)).execute()
-  }
+  override protected def cleanup(): Unit =
+    cleanupWorkflowRecords(Seq(accessWid), Seq(accessUid, readOnlyUid), includeUserAccess = true)
 
   // A session already registered on accessWid, ready to TryLock. Defaults to
   // accessUid; pass readOnlyUid for a session that cannot write the workflow.
