@@ -30,7 +30,9 @@ import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, Workflow
   *
   * @param workflowSettings the settings of the execution, which also say which results are kept
   * @param warehouse        the warehouse that the execution writes to. None is the shared default.
-  * @param matchedResults   the saved results that operators may read, by the output port of each
+  * @param matchedResults   the saved results that operators may read, by the output port of each.
+  *                         The cache lookup adds them after the compile, before the plan is
+  *                         serialized: see [[WorkflowContext.matchedResults]].
   */
 final case class ExecutablePhysicalPlan(
     workflowId: WorkflowIdentity,
