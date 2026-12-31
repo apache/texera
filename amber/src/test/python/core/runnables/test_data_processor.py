@@ -215,6 +215,87 @@ class TestProcessInternalMarker:
         # does not switch.
         assert data_processor.switch_calls == 2
 
+    @pytest.mark.timeout(2)
+    def test_end_channel_declares_the_port_schema_before_producing_the_state(
+        self, context, data_processor
+    ):
+        # A Loop Start runs its cells on the port's table when it produces the
+        # state, so a port that carried no rows must have declared its columns
+        # by then.
+        schema = Schema(raw_schema={"path": "STRING"})
+        port = PortIdentity(0, False)
+        channel = ChannelIdentity(
+            ActorVirtualIdentity("upstream-0"),
+            ActorVirtualIdentity(context.worker_id),
+            False,
+        )
+        context.input_manager.add_input_port(port, schema, [], [])
+        context.input_manager.register_input(channel, port)
+        context.current_input_channel_id = channel
+        executor = _StubExecutor()
+        declared_when_producing = []
+        produce_state_on_finish = executor.produce_state_on_finish
+
+        def spy(port_id):
+            declared_when_producing.append(dict(executor.input_schemas))
+            return produce_state_on_finish(port_id)
+
+        executor.produce_state_on_finish = spy
+        context.executor_manager.executor = executor
+
+        data_processor.process_internal_marker(EndChannel(0))
+
+        assert declared_when_producing == [{0: schema}]
+
+
+class _LoopStartWithOutputCell(LoopStartOperator):
+    """A Loop Start whose Output cell sets `file` and sends the matching row."""
+
+    def open(self):
+        self.run_initialization("i = 0")
+        self.run_output("file = D.path[i]\nD.iloc[[i]]")
+
+    def process_table(self, table, port):
+        yield self.eval_output(table)
+
+
+class TestLoopStartOutputCellOrder:
+    @pytest.mark.timeout(2)
+    def test_the_output_cell_has_run_when_the_state_is_flushed(
+        self, context, data_processor, monkeypatch
+    ):
+        # EndChannel produces the state and flushes it BEFORE on_finish drains
+        # the data, so a control variable the Output cell sets must already be
+        # in the state that leaves first.
+        executor = _LoopStartWithOutputCell()
+        executor.open()
+        for path in ("a.txt", "b.txt"):
+            list(executor.process_tuple(Tuple({"path": path}), 0))
+        context.executor_manager.executor = executor
+        spm = context.state_processing_manager
+        flushed, emitted = [], []
+        monkeypatch.setattr(
+            data_processor,
+            "_switch_context",
+            lambda: flushed.append((spm.current_output_state, len(emitted))),
+        )
+        monkeypatch.setattr(
+            data_processor,
+            "_set_output_tuple",
+            lambda outputs: emitted.extend(o for o in outputs if o is not None),
+        )
+
+        data_processor.process_internal_marker(EndChannel(0))
+
+        assert not context.exception_manager.has_exception()
+        # The first switch is the state's flush; no data has been drained yet.
+        assert flushed[0] == (
+            State({"i": 0, "file": "a.txt", "__loop_variables__": ["file", "i"]}),
+            0,
+        )
+        (data,) = emitted
+        assert list(data["path"]) == ["a.txt"]
+
 
 class _StateSpy(TupleOperatorV2):
     """
@@ -441,7 +522,10 @@ class TestProcessState:
 
         assert executor.loop_variables == {"seed": 7}
         assert state == State({"seed": 7}), "the registered message is unchanged"
-        assert executor.state == State({"i": 0, "seed": 7})
+        # init() runs once the input data has arrived; the merged value stays.
+        assert executor.produce_state_on_finish(0) == State(
+            {"i": 0, "seed": 7, "__loop_variables__": ["i", "seed"]}
+        )
         # LoopStart forwards nothing on first entry.
         assert context.state_processing_manager.current_output_state is None
         assert not context.exception_manager.has_exception()

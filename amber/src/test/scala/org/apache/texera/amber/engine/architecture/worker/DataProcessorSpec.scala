@@ -24,7 +24,7 @@ import org.apache.texera.amber.core.executor.{ExecFactory, OpExecWithClassName, 
 import org.apache.texera.amber.core.state.{State, StateReferencing}
 import org.apache.texera.amber.core.tuple.{AttributeType, Schema, Tuple, TupleLike}
 import org.apache.texera.amber.core.virtualidentity._
-import org.apache.texera.amber.core.workflow.{PhysicalLink, PortIdentity}
+import org.apache.texera.amber.core.workflow.{ControlVariablePort, PhysicalLink, PortIdentity}
 import org.apache.texera.amber.core.workflow.WorkflowContext.DEFAULT_WORKFLOW_ID
 import org.apache.texera.amber.engine.architecture.sendsemantics.partitionings.OneToOnePartitioning
 import org.apache.texera.amber.engine.architecture.logreplay.{ReplayLogManager, ReplayLogRecord}
@@ -447,6 +447,133 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
       }
       .collect { case request: ConsoleMessageTriggeredRequest => request.consoleMessage.title }
       .toList
+
+  private val feederSchema =
+    Schema().add("n", AttributeType.LONG).add("other", AttributeType.STRING)
+
+  private def feederRow(n: Long): Tuple =
+    Tuple
+      .builder(feederSchema)
+      .add(feederSchema.getAttribute("n"), n)
+      .add(feederSchema.getAttribute("other"), "x")
+      .build()
+
+  /** A channel from `feeder` into the control-variable port; each edge into the port has its own. */
+  private def portChannel(dp: DataProcessor, feeder: String): ChannelIdentity = {
+    val channel =
+      ChannelIdentity(
+        ActorVirtualIdentity(s"Worker:WF1-$feeder-main-0"),
+        testWorkerId,
+        isControl = false
+      )
+    if (!dp.inputManager.getAllPorts.contains(ControlVariablePort.Id)) {
+      dp.inputManager.addPort(ControlVariablePort.Id, Schema(), List.empty, List.empty)
+    }
+    dp.inputGateway.getChannel(channel).setPortId(ControlVariablePort.Id)
+    channel
+  }
+
+  "data processor" should "turn a tuple on the control-variable port into control variables, without handing it to the operator" in {
+    val (dp, exec, sent) = initializedWith(limitReferringToN)
+    val feederChannel = portChannel(dp, "feeder")
+    openExecutor(dp)
+
+    dp.processDataPayload(feederChannel, DataFrame(Array(feederRow(3L))))
+    drain(dp)
+
+    assert(exec.tuplesSeen == 0)
+    assert(exec.setting.limit == 3)
+    assert(statesSent(sent).contains(State(Map("n" -> 3L, "other" -> "x"))))
+    assert(!dp.pauseManager.isPaused)
+
+    dp.processECM(senderChannel, startChannelPayload, logManager)
+    dp.processDataPayload(senderChannel, DataFrame(tuples.take(5)))
+    drain(dp)
+    assert(tuplesSent(sent).size == 3)
+  }
+
+  "data processor" should "report an error and pause when an edge into the control-variable port carries a second tuple" in {
+    // Without a row chosen on the port, an edge into it must carry exactly one tuple: taking one row
+    // of several silently would bind a value the user never picked.
+    val (dp, exec, sent) = initializedWith(limitReferringToN)
+    val feederChannel = portChannel(dp, "feeder")
+    openExecutor(dp)
+
+    dp.processDataPayload(feederChannel, DataFrame(Array(feederRow(3L), feederRow(7L))))
+    drain(dp)
+
+    assert(dp.pauseManager.isPaused)
+    assert(consoleTitles(sent).exists(_.contains("more than one tuple")))
+    // The first tuple's variables stay; the second one changes nothing.
+    assert(exec.setting.limit == 3)
+    assert(!statesSent(sent).contains(State(Map("n" -> 7L, "other" -> "x"))))
+  }
+
+  it should "report the second tuple on an edge even when it arrives in a later batch" in {
+    val (dp, _, sent) = initializedWith(limitReferringToN)
+    val feederChannel = portChannel(dp, "feeder")
+    openExecutor(dp)
+
+    dp.processDataPayload(feederChannel, DataFrame(Array(feederRow(3L))))
+    drain(dp)
+    assert(!dp.pauseManager.isPaused)
+
+    dp.processDataPayload(feederChannel, DataFrame(Array(feederRow(7L))))
+    drain(dp)
+    assert(dp.pauseManager.isPaused)
+    assert(consoleTitles(sent).exists(_.contains("more than one tuple")))
+  }
+
+  it should "take one tuple from each of several edges into the control-variable port, and report two that give a variable different values" in {
+    val (dp, exec, sent) = initializedWith(limitReferringToN)
+    val first = portChannel(dp, "feederA")
+    val second = portChannel(dp, "feederB")
+    val third = portChannel(dp, "feederC")
+    openExecutor(dp)
+
+    dp.processDataPayload(first, DataFrame(Array(feederRow(3L))))
+    drain(dp)
+    dp.processDataPayload(second, DataFrame(Array(feederRow(3L))))
+    drain(dp)
+
+    assert(!dp.pauseManager.isPaused)
+    assert(exec.setting.limit == 3)
+    assert(statesSent(sent).contains(State(Map("n" -> 3L, "other" -> "x"))))
+
+    // A loop's variables are write-once: an edge that gives one another value is an error.
+    dp.processDataPayload(third, DataFrame(Array(feederRow(7L))))
+    drain(dp)
+
+    assert(dp.pauseManager.isPaused)
+    assert(
+      consoleTitles(sent).exists(
+        _.contains("loop variable n got two different values in one iteration, 3 and 7")
+      )
+    )
+    assert(exec.setting.limit == 3)
+  }
+
+  it should "take a tuple on the control-variable port into its loop's variables write-once" in {
+    // Inside a loop, the tuple's columns join the variables of the loop state that arrived on the
+    // port before it, write-once as that state's: a column that gives one another value is an
+    // error, even where no setting refers to it.
+    val (dp, _, sent) = initializedWith(limitReferringToN)
+    val port = portChannel(dp, "feeder")
+    openExecutor(dp)
+
+    dp.processDataPayload(port, StateFrame(State(Map("n" -> 3L, "other" -> "y")), 0L, "loop"))
+    drain(dp)
+    assert(!dp.pauseManager.isPaused, consoleTitles(sent))
+    dp.processDataPayload(port, DataFrame(Array(feederRow(3L))))
+    drain(dp)
+
+    assert(dp.pauseManager.isPaused)
+    assert(
+      consoleTitles(sent).exists(
+        _.contains("loop variable other got two different values in one iteration, y and x")
+      )
+    )
+  }
 
   "data processor" should "run an operator whose setting refers to a loop variable as any other, the variable written in as the state arrives" in {
     val (dp, exec, sent) = initializedWith(limitReferringToN)

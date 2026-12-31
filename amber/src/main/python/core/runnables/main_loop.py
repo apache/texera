@@ -756,21 +756,9 @@ class MainLoop(StoppableQueueBlockingRunnable):
                 start_id = get_logical_op_id(self.context.worker_id)
                 doc, _ = DocumentFactory.open_document(self._checkpoint_uri(start_id))
                 (row,) = doc.get()
-                # Replace rather than merge: open() ran Initialization again,
-                # and a name the previous Update deleted must stay deleted.
-                # What Initialization defined for the output expression (a
-                # module, a function, a class) is never saved, so it stays.
-                variables = without_definitions(executor.state)
-                executor.state = State(
-                    {
-                        **{
-                            name: value
-                            for name, value in executor.state.items()
-                            if name not in variables
-                        },
-                        **State.from_tuple(row),
-                    }
-                )
+                # Replace rather than merge, so a name the previous Update
+                # deleted stays deleted (LoopStartOperator.continue_from).
+                executor.continue_from(State.from_tuple(row))
             except Exception as err:
                 self.context.report_exception(err)
                 self._check_exception()
