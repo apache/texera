@@ -20,7 +20,7 @@
 package org.apache.texera.amber.operator.udf.r
 
 import org.apache.texera.amber.core.executor.OpExecWithCode
-import org.apache.texera.amber.core.workflow.{PortIdentity, UnknownPartition}
+import org.apache.texera.amber.core.workflow.{HashPartition, PortIdentity, UnknownPartition}
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.operator.udf.UdfDescriptorSpecSupport
 import org.scalatest.flatspec.AnyFlatSpec
@@ -52,6 +52,39 @@ class RUDFOpDescSpec extends AnyFlatSpec with UdfDescriptorSpecSupport {
 
   it should "reject a non-positive worker count" in {
     expectInvalidWorkerCount(new RUDFOpDesc)(_.workers = 0)
+  }
+
+  it should "have the same ports, partitioning and mounts with one worker and with several" in {
+    Seq(1, 3).foreach { workers =>
+      withClue(s"with $workers worker(s): ") {
+        val d = new RUDFOpDesc
+        d.workers = workers
+        d.inputPorts = List(
+          portDescription("0", "in0"),
+          portDescription("1", "in1", dependencies = List(0))
+        )
+        d.outputPorts = List(portDescription("0", "out0"))
+        d.outputColumns = List(resultColumn)
+        d.uiParameters = List(datasetParameter("DS", "/dataset/owner@x.com/ds/v1"))
+        val physical = buildPhysicalOp(d)
+
+        physical.inputPorts.values.map(_._1).toList shouldBe d.operatorInfo.inputPorts
+        physical.outputPorts.values.map(_._1).toList shouldBe d.operatorInfo.outputPorts
+        physical.partitionRequirement shouldBe List.fill(2)(Some(UnknownPartition()))
+        physical.derivePartition(List(HashPartition(List("k")))) shouldBe UnknownPartition()
+        physical.isOneToManyOp shouldBe true
+        physical.executionTimeBinding should not be empty
+        expectOutputColumns(
+          d,
+          retainInput = false,
+          d.operatorInfo.inputPorts.map(_.id -> inputSchema).toMap
+        )
+
+        // Only the number of workers differs.
+        physical.parallelizable shouldBe (workers > 1)
+        physical.suggestedWorkerNum shouldBe Option.when(workers > 1)(workers)
+      }
+    }
   }
 
   "RUDFOpDesc schema propagation" should
