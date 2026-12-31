@@ -18,6 +18,7 @@
  */
 
 import { ComponentFixture, TestBed } from "@angular/core/testing";
+import { DebugElement } from "@angular/core";
 import { By } from "@angular/platform-browser";
 import { OperatorMetadataService } from "src/app/workspace/service/operator-metadata/operator-metadata.service";
 import { StubOperatorMetadataService } from "src/app/workspace/service/operator-metadata/stub-operator-metadata.service";
@@ -35,11 +36,12 @@ import { ValidationWorkflowService } from "src/app/workspace/service/validation/
 import { WorkflowCompilingService } from "src/app/workspace/service/compile-workflow/workflow-compiling.service";
 import { NzModalService } from "ng-zorro-antd/modal";
 import { commonTestProviders } from "../../../../../common/testing/test-utils"; // Import NzModalModule and NzModalService
-import type { Mocked } from "vitest";
+import type { Mocked, MockInstance } from "vitest";
 import { JointGraphWrapper } from "src/app/workspace/service/workflow-graph/model/joint-graph-wrapper";
 import { WorkflowGraph } from "src/app/workspace/service/workflow-graph/model/workflow-graph";
 import { ResultExportationComponent } from "../../../result-exportation/result-exportation.component";
 import { UndoRedoService } from "src/app/workspace/service/undo-redo/undo-redo.service";
+import { CommentBox } from "src/app/workspace/types/workflow-common.interface";
 import {
   mockCommentBox,
   mockPoint,
@@ -54,6 +56,7 @@ describe("ContextMenuComponent", () => {
   let workflowResultExportService: Mocked<WorkflowResultExportService>;
   let operatorMenuService: Mocked<OperatorMenuService>;
   let jointGraphWrapperSpy: Mocked<JointGraphWrapper>;
+  let texeraGraphSpy: Mocked<WorkflowGraph>;
   let validationWorkflowService: Mocked<ValidationWorkflowService>;
   let workflowCompilingService: Mocked<WorkflowCompilingService>;
   let highlightedOperatorsSubject: BehaviorSubject<readonly string[]>;
@@ -71,14 +74,14 @@ describe("ContextMenuComponent", () => {
     jointGraphWrapperSpy.getCurrentHighlightedCommentBoxIDs.mockReturnValue([]);
     jointGraphWrapperSpy.getCurrentHighlightedLinkIDs.mockReturnValue([]);
 
-    const texeraGraphSpy = {
+    texeraGraphSpy = {
       isOperatorDisabled: vi.fn(),
       hasLinkWithID: vi.fn(),
       bundleActions: vi.fn(),
       getSubDAG: vi.fn(),
       getCommentBox: vi.fn(),
       hasCommentBox: vi.fn(),
-    };
+    } as unknown as Mocked<WorkflowGraph>;
 
     const workflowActionServiceSpy = {
       getJointGraphWrapper: vi.fn(),
@@ -162,6 +165,42 @@ describe("ContextMenuComponent", () => {
     fixture.detectChanges();
   });
 
+  const menuItems = () => fixture.debugElement.queryAll(By.css("li[nz-menu-item]"));
+  const labelOf = (item: DebugElement): string =>
+    item.nativeElement.textContent.replace(/\s+/g, " ").trim().toLowerCase();
+  const renderedLabels = () => menuItems().map(labelOf);
+
+  /** The rendered menu item whose text, in lower case, is `label`. */
+  function findItem(label: string): DebugElement {
+    const item = menuItems().find(li => labelOf(li) === label);
+    if (!item) {
+      throw new Error(`menu item "${label}" not rendered; present: [${renderedLabels().join(" | ")}]`);
+    }
+    return item;
+  }
+
+  /** A real DOM click, so that the nz-menu-item host listener and the template (click) both run as in the browser. */
+  function clickItem(label: string): void {
+    findItem(label).nativeElement.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+  }
+
+  /** Renders the menu, clicks the item, and expects that this calls `action` once. `action` itself does not run. */
+  function expectClickCalls(label: string, action: MockInstance<() => void>): void {
+    action.mockImplementation(() => {});
+    fixture.detectChanges();
+    clickItem(label);
+    expect(action).toHaveBeenCalledTimes(1);
+  }
+
+  /** Selects these operators and comment boxes, and renders the menu for them. */
+  function select(operatorIDs: string[], commentBoxIDs: string[]): void {
+    jointGraphWrapperSpy.getCurrentHighlightedOperatorIDs.mockReturnValue(operatorIDs);
+    jointGraphWrapperSpy.getCurrentHighlightedCommentBoxIDs.mockReturnValue(commentBoxIDs);
+    highlightedOperatorsSubject.next(operatorIDs);
+    highlightedCommentBoxesSubject.next(commentBoxIDs);
+    fixture.detectChanges();
+  }
+
   it("should create", () => {
     expect(component).toBeTruthy();
   });
@@ -211,10 +250,7 @@ describe("ContextMenuComponent", () => {
   });
 
   describe("canExecuteOperator", () => {
-    let texeraGraphSpy: Mocked<WorkflowGraph>;
-
     beforeEach(() => {
-      texeraGraphSpy = workflowActionService.getTexeraGraph() as unknown as Mocked<WorkflowGraph>;
       jointGraphWrapperSpy.getCurrentHighlightedOperatorIDs.mockReturnValue(["op1"]);
       component.isWorkflowModifiable = true;
       validationWorkflowService.validateOperator.mockReturnValue({ isValid: true });
@@ -340,12 +376,6 @@ describe("ContextMenuComponent", () => {
   });
 
   describe("onDelete", () => {
-    let texeraGraphSpy: Mocked<WorkflowGraph>;
-
-    beforeEach(() => {
-      texeraGraphSpy = workflowActionService.getTexeraGraph() as unknown as Mocked<WorkflowGraph>;
-    });
-
     it("should delete highlighted operators, standalone links, and comment boxes in one bundled action", () => {
       jointGraphWrapperSpy.getCurrentHighlightedOperatorIDs.mockReturnValue(["op1", "op2"]);
       jointGraphWrapperSpy.getCurrentHighlightedLinkIDs.mockReturnValue(["link-9"]);
@@ -454,105 +484,65 @@ describe("ContextMenuComponent", () => {
   // The class methods are covered above; these render the menu and click each
   // item so the template's *ngIf-gated (click) bindings are exercised too.
   describe("menu item click bindings", () => {
-    const norm = (s: string | null) => (s ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+    /** Whether the rendered item is greyed out through nzDisabled. */
+    const isItemDisabled = (label: string) => findItem(label).injector.get(NzMenuItemComponent).nzDisabled;
 
-    /**
-     * Click the rendered <li nz-menu-item> whose text matches `label` exactly, with a real DOM
-     * click so that both the nz-menu-item host listener and the template (click) run as in the browser.
-     */
-    function clickItem(label: string): void {
-      const items = fixture.debugElement.queryAll(By.css("li[nz-menu-item]"));
-      const item = items.find(li => norm(li.nativeElement.textContent) === norm(label));
-      if (!item) {
-        throw new Error(
-          `menu item "${label}" not rendered; present: [${items.map(i => norm(i.nativeElement.textContent)).join(" | ")}]`
-        );
-      }
-      item.nativeElement.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-    }
-
-    /** Whether the rendered <li nz-menu-item> with text `label` is greyed out through nzDisabled. */
-    function isItemDisabled(label: string): boolean {
-      const item = fixture.debugElement
-        .queryAll(By.css("li[nz-menu-item]"))
-        .find(li => norm(li.nativeElement.textContent) === norm(label));
-      if (!item) {
-        throw new Error(`menu item "${label}" not rendered`);
-      }
-      return item.injector.get(NzMenuItemComponent).nzDisabled;
+    /** Renders the menu for the selected "op1", which can be executed unless an option says otherwise. */
+    function renderExecuteItem({ isValid = true, isDisabled = false, isModifiable = true } = {}): void {
+      validationWorkflowService.validateOperator.mockReturnValue(
+        isValid ? { isValid: true } : { isValid: false, messages: {} }
+      );
+      texeraGraphSpy.isOperatorDisabled.mockReturnValue(isDisabled);
+      component.isWorkflowModifiable = isModifiable;
+      select(["op1"], []);
     }
 
     it("copy invokes onCopy", () => {
       highlightedOperatorsSubject.next(["op1"]);
-      fixture.detectChanges();
-      const spy = vi.spyOn(component, "onCopy").mockImplementation(() => {});
 
-      clickItem("copy");
-
-      expect(spy).toHaveBeenCalledTimes(1);
+      expectClickCalls("copy", vi.spyOn(component, "onCopy"));
     });
 
     it("cut invokes onCut", () => {
       highlightedOperatorsSubject.next(["op1"]);
       component.isWorkflowModifiable = true;
-      fixture.detectChanges();
-      const spy = vi.spyOn(component, "onCut").mockImplementation(() => {});
 
-      clickItem("cut");
-
-      expect(spy).toHaveBeenCalledTimes(1);
+      expectClickCalls("cut", vi.spyOn(component, "onCut"));
     });
 
     it("paste invokes onPaste", () => {
-      highlightedOperatorsSubject.next([]);
-      highlightedCommentBoxesSubject.next([]);
       component.isWorkflowModifiable = true;
-      fixture.detectChanges();
-      const spy = vi.spyOn(component, "onPaste").mockImplementation(() => {});
+      select([], []);
 
-      clickItem("paste");
-
-      expect(spy).toHaveBeenCalledTimes(1);
+      expectClickCalls("paste", vi.spyOn(component, "onPaste"));
     });
 
     it("disable invokes operatorMenuService.disableHighlightedOperators", () => {
       operatorMenuService.isDisableOperator = true;
       operatorMenuService.isDisableOperatorClickable = true;
-      fixture.detectChanges();
 
-      clickItem("disable");
-
-      expect(operatorMenuService.disableHighlightedOperators).toHaveBeenCalledTimes(1);
+      expectClickCalls("disable", operatorMenuService.disableHighlightedOperators);
     });
 
     it("enable invokes operatorMenuService.disableHighlightedOperators", () => {
       operatorMenuService.isDisableOperator = false;
       operatorMenuService.isDisableOperatorClickable = true;
-      fixture.detectChanges();
 
-      clickItem("enable");
-
-      expect(operatorMenuService.disableHighlightedOperators).toHaveBeenCalledTimes(1);
+      expectClickCalls("enable", operatorMenuService.disableHighlightedOperators);
     });
 
     it("view result invokes operatorMenuService.viewResultHighlightedOperators", () => {
       operatorMenuService.isToViewResult = true;
       operatorMenuService.isToViewResultClickable = true;
-      fixture.detectChanges();
 
-      clickItem("view result");
-
-      expect(operatorMenuService.viewResultHighlightedOperators).toHaveBeenCalledTimes(1);
+      expectClickCalls("view result", operatorMenuService.viewResultHighlightedOperators);
     });
 
     it("remove view result invokes operatorMenuService.viewResultHighlightedOperators", () => {
       operatorMenuService.isToViewResult = false;
       operatorMenuService.isToViewResultClickable = true;
-      fixture.detectChanges();
 
-      clickItem("remove view result");
-
-      expect(operatorMenuService.viewResultHighlightedOperators).toHaveBeenCalledTimes(1);
+      expectClickCalls("remove view result", operatorMenuService.viewResultHighlightedOperators);
     });
 
     it("reuse result renders greyed out and does nothing when clicked", () => {
@@ -570,44 +560,29 @@ describe("ContextMenuComponent", () => {
     it("remove reusing result invokes operatorMenuService.reuseResultHighlightedOperator", () => {
       operatorMenuService.isMarkForReuse = false;
       operatorMenuService.isReuseResultClickable = true;
-      fixture.detectChanges();
 
-      clickItem("remove reusing result");
-
-      expect(operatorMenuService.reuseResultHighlightedOperator).toHaveBeenCalledTimes(1);
+      expectClickCalls("remove reusing result", operatorMenuService.reuseResultHighlightedOperator);
     });
 
     it("delete invokes onDelete when operators are highlighted", () => {
       highlightedOperatorsSubject.next(["op1"]);
       component.isWorkflowModifiable = true;
-      fixture.detectChanges();
-      const spy = vi.spyOn(component, "onDelete").mockImplementation(() => {});
 
-      clickItem("delete");
-
-      expect(spy).toHaveBeenCalledTimes(1);
+      expectClickCalls("delete", vi.spyOn(component, "onDelete"));
     });
 
     it("delete invokes onDelete for a links-only selection", () => {
-      highlightedOperatorsSubject.next([]);
-      highlightedCommentBoxesSubject.next([]);
       jointGraphWrapperSpy.getCurrentHighlightedLinkIDs.mockReturnValue(["link1"]);
       component.isWorkflowModifiable = true;
-      fixture.detectChanges();
-      const spy = vi.spyOn(component, "onDelete").mockImplementation(() => {});
+      select([], []);
 
-      clickItem("delete");
-
-      expect(spy).toHaveBeenCalledTimes(1);
+      expectClickCalls("delete", vi.spyOn(component, "onDelete"));
     });
 
     // The Form View's edit mode turns modification on for the property panel while its embedded
     // preview stays structure-locked; the lock has to reach the menu, or right-click on the preview
     // could still re-shape the graph.
     describe("under a structure lock", () => {
-      const renderedLabels = () =>
-        fixture.debugElement.queryAll(By.css("li[nz-menu-item]")).map(li => norm(li.nativeElement.textContent));
-
       it("keeps cut, delete, disable and enable off even with modification enabled", () => {
         highlightedOperatorsSubject.next(["op1"]);
         component.isWorkflowModifiable = true;
@@ -634,9 +609,7 @@ describe("ContextMenuComponent", () => {
       it("keeps paste and link deletion off", () => {
         component.isWorkflowModifiable = true;
         component.structureLocked = true;
-        highlightedOperatorsSubject.next([]);
-        highlightedCommentBoxesSubject.next([]);
-        fixture.detectChanges();
+        select([], []);
         expect(renderedLabels()).not.toContain("paste");
 
         jointGraphWrapperSpy.getCurrentHighlightedLinkIDs.mockReturnValue(["link1"]);
@@ -659,19 +632,10 @@ describe("ContextMenuComponent", () => {
     });
 
     it("execute to this operator invokes executeUpToOperator", () => {
-      highlightedOperatorsSubject.next(["op1"]);
-      component.isWorkflowModifiable = true;
-      jointGraphWrapperSpy.getCurrentHighlightedOperatorIDs.mockReturnValue(["op1"]);
-      validationWorkflowService.validateOperator.mockReturnValue({ isValid: true });
-      (workflowActionService.getTexeraGraph() as unknown as Mocked<WorkflowGraph>).isOperatorDisabled.mockReturnValue(
-        false
-      );
-      fixture.detectChanges();
+      renderExecuteItem();
       expect(component.canExecuteOperator()).toBe(true); // item is enabled
 
-      clickItem("execute to this operator");
-
-      expect(operatorMenuService.executeUpToOperator).toHaveBeenCalledTimes(1);
+      expectClickCalls("execute to this operator", operatorMenuService.executeUpToOperator);
     });
 
     it("pin result emits pinResult with the highlighted operator", () => {
@@ -686,63 +650,20 @@ describe("ContextMenuComponent", () => {
     });
 
     it("offers pin result for exactly one operator only", () => {
-      const labels = () =>
-        fixture.debugElement.queryAll(By.css("li[nz-menu-item]")).map(li => norm(li.nativeElement.textContent));
+      select(["op1", "op2"], []);
+      expect(renderedLabels()).not.toContain("pin result");
 
-      highlightedOperatorsSubject.next(["op1", "op2"]);
-      fixture.detectChanges();
-      expect(labels()).not.toContain("pin result");
-
-      highlightedOperatorsSubject.next(["op1"]);
-      highlightedCommentBoxesSubject.next(["comment1"]);
-      fixture.detectChanges();
-      expect(labels()).not.toContain("pin result");
+      select(["op1"], ["comment1"]);
+      expect(renderedLabels()).not.toContain("pin result");
     });
 
-    it("execute to this operator does nothing while the item is greyed out", () => {
-      highlightedOperatorsSubject.next(["op1"]);
-      component.isWorkflowModifiable = true;
-      jointGraphWrapperSpy.getCurrentHighlightedOperatorIDs.mockReturnValue(["op1"]);
-      validationWorkflowService.validateOperator.mockReturnValue({ isValid: false, messages: {} });
-      fixture.detectChanges();
+    it.each([
+      ["the item is greyed out", { isValid: false }],
+      ["the workflow is not modifiable", { isModifiable: false }],
+      ["the operator is disabled", { isDisabled: true }],
+    ])("execute to this operator does nothing while %s", (_case, state) => {
+      renderExecuteItem(state);
       expect(component.canExecuteOperator()).toBe(false);
-
-      expect(isItemDisabled("execute to this operator")).toBe(true);
-
-      clickItem("execute to this operator");
-
-      expect(operatorMenuService.executeUpToOperator).not.toHaveBeenCalled();
-    });
-
-    it("execute to this operator does nothing while the workflow is not modifiable", () => {
-      highlightedOperatorsSubject.next(["op1"]);
-      component.isWorkflowModifiable = false;
-      jointGraphWrapperSpy.getCurrentHighlightedOperatorIDs.mockReturnValue(["op1"]);
-      validationWorkflowService.validateOperator.mockReturnValue({ isValid: true });
-      (workflowActionService.getTexeraGraph() as unknown as Mocked<WorkflowGraph>).isOperatorDisabled.mockReturnValue(
-        false
-      );
-      fixture.detectChanges();
-      expect(component.canExecuteOperator()).toBe(false);
-
-      expect(isItemDisabled("execute to this operator")).toBe(true);
-
-      clickItem("execute to this operator");
-
-      expect(operatorMenuService.executeUpToOperator).not.toHaveBeenCalled();
-    });
-
-    it("execute to this operator does nothing while the operator is disabled", () => {
-      highlightedOperatorsSubject.next(["op1"]);
-      component.isWorkflowModifiable = true;
-      jointGraphWrapperSpy.getCurrentHighlightedOperatorIDs.mockReturnValue(["op1"]);
-      validationWorkflowService.validateOperator.mockReturnValue({ isValid: true });
-      (workflowActionService.getTexeraGraph() as unknown as Mocked<WorkflowGraph>).isOperatorDisabled.mockReturnValue(
-        true
-      );
-      fixture.detectChanges();
-      expect(component.canExecuteOperator()).toBe(false);
-
       expect(isItemDisabled("execute to this operator")).toBe(true);
 
       clickItem("execute to this operator");
@@ -751,27 +672,15 @@ describe("ContextMenuComponent", () => {
     });
 
     it("execute to this operator is not offered while more than one operator is highlighted", () => {
-      highlightedOperatorsSubject.next(["op1", "op2"]);
       component.isWorkflowModifiable = true;
-      jointGraphWrapperSpy.getCurrentHighlightedOperatorIDs.mockReturnValue(["op1", "op2"]);
-      fixture.detectChanges();
+      select(["op1", "op2"], []);
       expect(component.canExecuteOperator()).toBe(false);
 
-      const rendered = fixture.debugElement
-        .queryAll(By.css("li[nz-menu-item]"))
-        .some(li => norm(li.nativeElement.textContent) === "execute to this operator");
-      expect(rendered).toBe(false);
+      expect(renderedLabels()).not.toContain("execute to this operator");
     });
 
     it("execute to this operator checks the state at click time, not at the last render", () => {
-      highlightedOperatorsSubject.next(["op1"]);
-      component.isWorkflowModifiable = true;
-      jointGraphWrapperSpy.getCurrentHighlightedOperatorIDs.mockReturnValue(["op1"]);
-      validationWorkflowService.validateOperator.mockReturnValue({ isValid: true });
-      (workflowActionService.getTexeraGraph() as unknown as Mocked<WorkflowGraph>).isOperatorDisabled.mockReturnValue(
-        false
-      );
-      fixture.detectChanges();
+      renderExecuteItem();
       expect(isItemDisabled("execute to this operator")).toBe(false);
 
       clickItem("execute to this operator");
@@ -792,47 +701,22 @@ describe("ContextMenuComponent", () => {
       ).hasResultToExportOnHighlightedOperators = true;
       (component as unknown as { config: { env: Record<string, unknown> } }).config.env.exportExecutionResultEnabled =
         true;
-      fixture.detectChanges();
-      const spy = vi.spyOn(component, "onClickExportHighlightedExecutionResult").mockImplementation(() => {});
 
-      clickItem("export result");
-
-      expect(spy).toHaveBeenCalledTimes(1);
+      expectClickCalls("export result", vi.spyOn(component, "onClickExportHighlightedExecutionResult"));
     });
   });
   describe("comment box anchoring", () => {
-    const norm = (s: string | null) => (s ?? "").replace(/\s+/g, " ").trim().toLowerCase();
     const ANCHOR = "anchor to operator";
     const DETACH = "detach from operator";
     const ADD_COMMENT = "add comment";
     let anchors: Record<string, string | undefined>;
 
-    function renderedLabels(): string[] {
-      return fixture.debugElement.queryAll(By.css("li[nz-menu-item]")).map(li => norm(li.nativeElement.textContent));
-    }
-
-    function clickItem(label: string): void {
-      const item = fixture.debugElement
-        .queryAll(By.css("li[nz-menu-item]"))
-        .find(li => norm(li.nativeElement.textContent) === label);
-      if (!item) throw new Error(`menu item "${label}" not rendered; present: [${renderedLabels().join(" | ")}]`);
-      item.nativeElement.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-    }
-
-    function select(operatorIDs: string[], commentBoxIDs: string[]): void {
-      jointGraphWrapperSpy.getCurrentHighlightedOperatorIDs.mockReturnValue(operatorIDs);
-      jointGraphWrapperSpy.getCurrentHighlightedCommentBoxIDs.mockReturnValue(commentBoxIDs);
-      highlightedOperatorsSubject.next(operatorIDs);
-      highlightedCommentBoxesSubject.next(commentBoxIDs);
-      fixture.detectChanges();
-    }
-
     beforeEach(() => {
       anchors = { "box-floating": undefined, "box-anchored": "op1" };
       // "execute to this operator" renders beside the anchoring items for a lone selected operator.
       validationWorkflowService.validateOperator.mockReturnValue({ isValid: true });
-      (workflowActionService.getTexeraGraph().hasCommentBox as any).mockImplementation((id: string) => id in anchors);
-      (workflowActionService.getTexeraGraph().getCommentBox as any).mockImplementation((id: string) => ({
+      texeraGraphSpy.hasCommentBox.mockImplementation(id => id in anchors);
+      texeraGraphSpy.getCommentBox.mockImplementation(id => ({
         ...mockCommentBox,
         commentBoxID: id,
         anchoredOperatorID: anchors[id],
@@ -905,7 +789,7 @@ describe("ContextMenuComponent", () => {
     it("ignores a selected comment box that has just been deleted", () => {
       select([], ["box-deleted"]);
       expect(renderedLabels()).not.toContain(DETACH);
-      expect(workflowActionService.getTexeraGraph().getCommentBox).not.toHaveBeenCalledWith("box-deleted");
+      expect(texeraGraphSpy.getCommentBox).not.toHaveBeenCalledWith("box-deleted");
     });
 
     it("adds a comment box to the one selected operator", () => {
@@ -980,27 +864,27 @@ describe("ContextMenuComponent onDelete with real WorkflowActionService", () => 
   });
 
   /**
-   * Seeds scan -> sentiment connected by mockScanSentimentLink, then clears the
-   * auto-highlight state and enables multi-select so tests can highlight exactly
-   * the elements they want deleted.
+   * Seeds scan -> sentiment connected by mockScanSentimentLink, and `commentBoxes`,
+   * then clears the auto-highlight state and enables multi-select so tests can
+   * highlight exactly the elements they want deleted.
    */
-  function seedScanSentimentGraph(): void {
+  function seedScanSentimentGraph(commentBoxes: CommentBox[] = []) {
+    const wrapper = workflowActionService.getJointGraphWrapper();
     workflowActionService.addOperatorsAndLinks(
       [
         { op: mockScanPredicate, pos: mockPoint },
         { op: mockSentimentPredicate, pos: mockPoint },
       ],
-      [mockScanSentimentLink]
+      [mockScanSentimentLink],
+      commentBoxes
     );
-    const wrapper = workflowActionService.getJointGraphWrapper();
-    wrapper.unhighlightOperators(...wrapper.getCurrentHighlightedOperatorIDs());
-    wrapper.unhighlightLinks(...wrapper.getCurrentHighlightedLinkIDs());
+    wrapper.unhighlightElements(wrapper.getCurrentHighlights());
     wrapper.setMultiSelectMode(true);
+    return wrapper;
   }
 
   it("should delete a highlighted operator with its attached link without double-deleting the link", () => {
-    seedScanSentimentGraph();
-    const wrapper = workflowActionService.getJointGraphWrapper();
+    const wrapper = seedScanSentimentGraph();
     const texeraGraph = workflowActionService.getTexeraGraph();
     // highlight both the operator and its attached link: deleting the operator
     // removes the link first, so the standalone-link pass must hit the
@@ -1017,8 +901,7 @@ describe("ContextMenuComponent onDelete with real WorkflowActionService", () => 
   });
 
   it("should delete a standalone highlighted link and keep its endpoint operators", () => {
-    seedScanSentimentGraph();
-    const wrapper = workflowActionService.getJointGraphWrapper();
+    const wrapper = seedScanSentimentGraph();
     const texeraGraph = workflowActionService.getTexeraGraph();
     wrapper.highlightLinks(mockScanSentimentLink.linkID);
 
@@ -1041,13 +924,8 @@ describe("ContextMenuComponent onDelete with real WorkflowActionService", () => 
   });
 
   it("should bundle the whole deletion into a single undo step", () => {
-    seedScanSentimentGraph();
-    workflowActionService.addCommentBox(commentBox);
-    const wrapper = workflowActionService.getJointGraphWrapper();
+    const wrapper = seedScanSentimentGraph([commentBox]);
     const texeraGraph = workflowActionService.getTexeraGraph();
-    // addCommentBox turns multi-select off again, so re-enable it before
-    // highlighting the whole graph.
-    wrapper.setMultiSelectMode(true);
     wrapper.highlightOperators(mockScanPredicate.operatorID, mockSentimentPredicate.operatorID);
     wrapper.highlightLinks(mockScanSentimentLink.linkID);
     wrapper.highlightCommentBoxes(commentBox.commentBoxID);
