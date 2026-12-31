@@ -162,8 +162,18 @@ Backend state is the data that a page loads from the backend, such as the datase
    }
    ```
 
+- **One dataset.** A query that needs a parameter is a function, and `queryKey` holds the parameter. Without it, all datasets share one copy, and a page shows the wrong one:
+
+  ```ts
+  export const datasetQuery = (did: number) =>
+    queryOptions({
+      queryKey: ["dataset", did],
+      queryFn: () => api.get<DashboardDataset>(`/dataset/${did}`),
+    });
+  ```
+
 - **No second copy.** Do not put `data` into `useState`. That copy would stay old after a change.
-- **Failed requests.** A failed request is not repeated, and `error` says why it failed. When a later load fails, `data` still holds the last answer, so check `data` before `error`.
+- **Failed requests.** A failed request is not repeated, and `error` says why it failed. A change has its own, here `rename.error`. When a later load fails, `data` still holds the last answer, so check `data` before `error`.
 - **Later loads.** TanStack Query also loads the data again when another component starts to show it, and when the user comes back to the browser tab. A query with `staleTime: Infinity`, such as `publicSettingsQuery` in `src/lib/settings.ts`, does so only after a change.
 - **Other state.** State that belongs in the address, such as a search or a page number, is a search parameter of the route. The rest, such as whether a dialog is open, is React state in the component. There is no global store.
 
