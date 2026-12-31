@@ -37,7 +37,6 @@ describe("AIAssistantService", () => {
 
     TestBed.configureTestingModule({
       imports: [HttpClientTestingModule],
-      providers: [AIAssistantService],
     });
     service = TestBed.inject(AIAssistantService);
     httpMock = TestBed.inject(HttpTestingController);

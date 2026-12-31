@@ -58,8 +58,6 @@ describe("ResultPanelComponent", () => {
     await TestBed.configureTestingModule({
       imports: [ResultPanelComponent, HttpClientTestingModule],
       providers: [
-        WorkflowActionService,
-        ExecuteWorkflowService,
         {
           provide: OperatorMetadataService,
           useClass: StubOperatorMetadataService,

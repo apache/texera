@@ -139,7 +139,6 @@ describe("SearchService", () => {
     TestBed.configureTestingModule({
       imports: [HttpClientTestingModule],
       providers: [
-        SearchService,
         { provide: HubService, useValue: hubSpy },
         { provide: WorkflowPersistService, useValue: persistSpy },
         ...commonTestProviders,

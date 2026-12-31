@@ -33,12 +33,9 @@ import {
   mockSentimentPredicate,
 } from "../workflow-graph/model/mock-workflow-data";
 import { WorkflowActionService } from "../workflow-graph/model/workflow-action.service";
-import { UndoRedoService } from "../undo-redo/undo-redo.service";
 import { OperatorMetadataService } from "../operator-metadata/operator-metadata.service";
 import { StubOperatorMetadataService } from "../operator-metadata/stub-operator-metadata.service";
-import { JointUIService } from "../joint-ui/joint-ui.service";
 import { marbles } from "rxjs-marbles";
-import { WorkflowUtilService } from "../workflow-graph/util/workflow-util.service";
 import { map } from "rxjs/operators";
 import { commonTestProviders } from "../../../common/testing/test-utils";
 
@@ -48,11 +45,6 @@ describe("ValidationWorkflowService", () => {
   beforeEach(() => {
     TestBed.configureTestingModule({
       providers: [
-        WorkflowActionService,
-        WorkflowUtilService,
-        UndoRedoService,
-        ValidationWorkflowService,
-        JointUIService,
         {
           provide: OperatorMetadataService,
           useClass: StubOperatorMetadataService,

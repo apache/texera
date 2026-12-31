@@ -28,10 +28,7 @@ import { WorkflowActionService } from "../../../service/workflow-graph/model/wor
 import { JointGraphWrapper } from "../../../service/workflow-graph/model/joint-graph-wrapper";
 import { OperatorMetadataService } from "../../../service/operator-metadata/operator-metadata.service";
 import { StubOperatorMetadataService } from "../../../service/operator-metadata/stub-operator-metadata.service";
-import { JointUIService } from "../../../service/joint-ui/joint-ui.service";
 import { PanelService } from "../../../service/panel/panel.service";
-import { UndoRedoService } from "../../../service/undo-redo/undo-redo.service";
-import { WorkflowUtilService } from "../../../service/workflow-graph/util/workflow-util.service";
 import { commonTestProviders } from "../../../../common/testing/test-utils";
 
 /**
@@ -118,10 +115,6 @@ describe("MiniMapComponent", () => {
   beforeEach(async () => {
     await TestBed.configureTestingModule({
       providers: [
-        WorkflowActionService,
-        WorkflowUtilService,
-        JointUIService,
-        UndoRedoService,
         {
           provide: OperatorMetadataService,
           useClass: StubOperatorMetadataService,

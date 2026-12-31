@@ -114,7 +114,6 @@ describe("AiWorkflowFixerService", () => {
 
     TestBed.configureTestingModule({
       providers: [
-        AiWorkflowFixerService,
         {
           provide: WorkflowActionService,
           useValue: {

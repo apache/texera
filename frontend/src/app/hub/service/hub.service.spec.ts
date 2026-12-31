@@ -36,7 +36,6 @@ describe("HubService", () => {
   beforeEach(() => {
     TestBed.configureTestingModule({
       imports: [HttpClientTestingModule],
-      providers: [HubService],
     });
     service = TestBed.inject(HubService);
     httpMock = TestBed.inject(HttpTestingController);

@@ -17,7 +17,6 @@
  * under the License.
  */
 
-import { UndoRedoService } from "../../undo-redo/undo-redo.service";
 import { SyncTexeraModel } from "./sync-texera-model";
 import { JointGraphWrapper } from "./joint-graph-wrapper";
 import { WorkflowGraph } from "./workflow-graph";
@@ -33,8 +32,6 @@ import { TestBed } from "@angular/core/testing";
 import { marbles } from "rxjs-marbles";
 import { Observable } from "rxjs";
 import * as joint from "jointjs";
-import { JointUIService } from "../../joint-ui/joint-ui.service";
-import { WorkflowUtilService } from "../util/workflow-util.service";
 import { StubOperatorMetadataService } from "../../operator-metadata/stub-operator-metadata.service";
 import { OperatorMetadataService } from "../../operator-metadata/operator-metadata.service";
 import { commonTestProviders } from "../../../../common/testing/test-utils";
@@ -88,9 +85,6 @@ describe("SyncTexeraModel", () => {
   beforeEach(() => {
     TestBed.configureTestingModule({
       providers: [
-        UndoRedoService,
-        WorkflowUtilService,
-        JointUIService,
         {
           provide: OperatorMetadataService,
           useClass: StubOperatorMetadataService,

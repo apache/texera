@@ -33,7 +33,7 @@ describe("FlarumService", () => {
     getCurrentUser.mockReturnValue(mockUser);
     TestBed.configureTestingModule({
       imports: [HttpClientTestingModule],
-      providers: [FlarumService, { provide: UserService, useValue: { getCurrentUser } }],
+      providers: [{ provide: UserService, useValue: { getCurrentUser } }],
     });
     service = TestBed.inject(FlarumService);
     httpMock = TestBed.inject(HttpTestingController);

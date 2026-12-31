@@ -33,7 +33,6 @@ describe("WorkflowUtilService", () => {
   beforeEach(() => {
     TestBed.configureTestingModule({
       providers: [
-        WorkflowUtilService,
         {
           provide: OperatorMetadataService,
           useClass: StubOperatorMetadataService,

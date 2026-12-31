@@ -24,7 +24,7 @@ describe("PanelService", () => {
   let service: PanelService;
 
   beforeEach(() => {
-    TestBed.configureTestingModule({ providers: [PanelService] });
+    TestBed.configureTestingModule({});
     service = TestBed.inject(PanelService);
   });
 

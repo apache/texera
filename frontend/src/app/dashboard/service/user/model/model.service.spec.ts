@@ -96,7 +96,7 @@ describe("ModelService", () => {
   beforeEach(() => {
     TestBed.configureTestingModule({
       imports: [HttpClientTestingModule],
-      providers: [ModelService, ...commonTestProviders],
+      providers: [...commonTestProviders],
     });
     service = TestBed.inject(ModelService);
     http = TestBed.inject(HttpTestingController);

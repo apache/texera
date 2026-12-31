@@ -37,7 +37,6 @@ describe("CodeareaCustomTemplateComponent", () => {
     await TestBed.configureTestingModule({
       imports: [CodeareaCustomTemplateComponent, HttpClientTestingModule],
       providers: [
-        WorkflowActionService,
         {
           provide: OperatorMetadataService,
           useClass: StubOperatorMetadataService,

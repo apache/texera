@@ -76,7 +76,6 @@ describe("ResultRestoreService", () => {
 
     TestBed.configureTestingModule({
       providers: [
-        ResultRestoreService,
         { provide: StoredResultService, useValue: storedResultService },
         { provide: WorkflowActionService, useValue: actionService },
         { provide: WorkflowResultService, useValue: resultService },

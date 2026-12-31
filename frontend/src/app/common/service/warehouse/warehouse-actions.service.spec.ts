@@ -56,7 +56,6 @@ describe("WarehouseActionsService", () => {
 
     TestBed.configureTestingModule({
       providers: [
-        WarehouseActionsService,
         { provide: NzModalService, useValue: modalService },
         { provide: WarehouseService, useValue: warehouseService },
         { provide: NotificationService, useValue: notificationService },

@@ -31,7 +31,7 @@ describe("WorkflowPveService", () => {
   beforeEach(() => {
     TestBed.configureTestingModule({
       imports: [HttpClientTestingModule],
-      providers: [WorkflowPveService, ...commonTestProviders],
+      providers: [...commonTestProviders],
     });
     service = TestBed.inject(WorkflowPveService);
     httpTestingController = TestBed.inject(HttpTestingController);

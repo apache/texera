@@ -64,7 +64,6 @@ describe("ReportGenerationService", () => {
     deps = stubs();
     TestBed.configureTestingModule({
       providers: [
-        ReportGenerationService,
         { provide: WorkflowActionService, useValue: deps.workflowActionService },
         { provide: WorkflowResultService, useValue: deps.workflowResultService },
         { provide: NotificationService, useValue: deps.notificationService },

@@ -117,7 +117,7 @@ describe("DatasetService", () => {
   beforeEach(() => {
     TestBed.configureTestingModule({
       imports: [HttpClientTestingModule],
-      providers: [DatasetService, ...commonTestProviders],
+      providers: [...commonTestProviders],
     });
     service = TestBed.inject(DatasetService);
     http = TestBed.inject(HttpTestingController);

@@ -97,8 +97,6 @@ describe("CoeditorPresenceService", () => {
     TestBed.configureTestingModule({
       imports: [HttpClientTestingModule, NzDropDownModule],
       providers: [
-        WorkflowActionService,
-        CoeditorPresenceService,
         NzDropdownMenuComponent,
         { provide: UserService, useClass: StubUserService },
         { provide: OperatorMetadataService, useClass: StubOperatorMetadataService },

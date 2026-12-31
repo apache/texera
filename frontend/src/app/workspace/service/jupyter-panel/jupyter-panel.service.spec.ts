@@ -98,7 +98,6 @@ describe("JupyterPanelService", () => {
     TestBed.configureTestingModule({
       imports: [HttpClientTestingModule],
       providers: [
-        JupyterPanelService,
         { provide: WorkflowActionService, useValue: mockWorkflow },
         { provide: NotificationService, useValue: mockNotification },
         { provide: NotebookMigrationService, useValue: mockNotebook },

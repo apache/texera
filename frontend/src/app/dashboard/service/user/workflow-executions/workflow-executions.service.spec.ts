@@ -31,7 +31,6 @@ describe("WorkflowExecutionsService", () => {
   beforeEach(() => {
     TestBed.configureTestingModule({
       imports: [HttpClientTestingModule],
-      providers: [WorkflowExecutionsService],
     });
     service = TestBed.inject(WorkflowExecutionsService);
     httpMock = TestBed.inject(HttpTestingController);

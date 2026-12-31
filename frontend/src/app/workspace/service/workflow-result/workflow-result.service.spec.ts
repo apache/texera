@@ -59,7 +59,7 @@ describe("WorkflowResultService", () => {
   beforeEach(() => {
     TestBed.configureTestingModule({
       imports: [HttpClientTestingModule],
-      providers: [WorkflowResultService, ...commonTestProviders],
+      providers: [...commonTestProviders],
     });
     service = TestBed.inject(WorkflowResultService);
   });

@@ -26,9 +26,6 @@ import { TypeCastingDisplayComponent, TYPE_CASTING_OPERATOR_TYPE } from "./type-
 import { WorkflowActionService } from "../../../service/workflow-graph/model/workflow-action.service";
 import { OperatorMetadataService } from "../../../service/operator-metadata/operator-metadata.service";
 import { StubOperatorMetadataService } from "../../../service/operator-metadata/stub-operator-metadata.service";
-import { JointUIService } from "../../../service/joint-ui/joint-ui.service";
-import { UndoRedoService } from "../../../service/undo-redo/undo-redo.service";
-import { WorkflowUtilService } from "../../../service/workflow-graph/util/workflow-util.service";
 import { commonTestProviders } from "../../../../common/testing/test-utils";
 import { OperatorPredicate } from "../../../types/workflow-common.interface";
 import { WorkflowGraph, WorkflowGraphReadonly } from "../../../service/workflow-graph/model/workflow-graph";
@@ -53,11 +50,6 @@ describe("TypecastingDisplayComponent", () => {
           provide: OperatorMetadataService,
           useClass: StubOperatorMetadataService,
         },
-        JointUIService,
-        UndoRedoService,
-        WorkflowUtilService,
-        WorkflowActionService,
-        WorkflowCompilingService,
         ...commonTestProviders,
       ],
     }).compileComponents();

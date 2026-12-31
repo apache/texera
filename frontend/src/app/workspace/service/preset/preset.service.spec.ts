@@ -22,14 +22,11 @@ import { NzMessageService } from "ng-zorro-antd/message";
 import { config, of } from "rxjs";
 import { UserConfigService } from "src/app/common/service/user/config/user-config.service";
 import { CustomJSONSchema7 } from "../../types/custom-json-schema.interface";
-import { JointUIService } from "../joint-ui/joint-ui.service";
 import { mockPresetEnabledSchema } from "../operator-metadata/mock-operator-metadata.data";
 import { OperatorMetadataService } from "../operator-metadata/operator-metadata.service";
 import { StubOperatorMetadataService } from "../operator-metadata/stub-operator-metadata.service";
-import { UndoRedoService } from "../undo-redo/undo-redo.service";
 import { mockPoint, mockPresetEnabledPredicate } from "../workflow-graph/model/mock-workflow-data";
 import { WorkflowActionService } from "../workflow-graph/model/workflow-action.service";
-import { WorkflowUtilService } from "../workflow-graph/util/workflow-util.service";
 import { commonTestProviders } from "../../../common/testing/test-utils";
 import { Preset, PresetService } from "./preset.service";
 
@@ -103,11 +100,6 @@ describe("PresetService", () => {
 
     TestBed.configureTestingModule({
       providers: [
-        PresetService,
-        WorkflowActionService,
-        WorkflowUtilService,
-        JointUIService,
-        UndoRedoService,
         { provide: OperatorMetadataService, useClass: StubOperatorMetadataService },
         { provide: UserConfigService, useValue: userConfigStub },
         { provide: NzMessageService, useValue: messageStub },

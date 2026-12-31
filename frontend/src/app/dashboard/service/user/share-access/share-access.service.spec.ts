@@ -35,7 +35,6 @@ describe("ShareAccessService", () => {
   beforeEach(() => {
     TestBed.configureTestingModule({
       imports: [HttpClientTestingModule],
-      providers: [ShareAccessService],
     });
     service = TestBed.inject(ShareAccessService);
     httpMock = TestBed.inject(HttpTestingController);
