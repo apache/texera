@@ -38,7 +38,7 @@ import org.apache.texera.amber.engine.architecture.rpc.controlreturns.{
 import org.apache.texera.amber.engine.architecture.rpc.workerservice.WorkerServiceGrpc.METHOD_RETRIEVE_STATE
 import org.apache.texera.amber.engine.common.ambermessage.WorkflowFIFOMessage
 import org.apache.texera.amber.engine.common.virtualidentity.util.COORDINATOR
-import org.apache.texera.amber.engine.e2e.TestUtils.buildWorkflow
+import org.apache.texera.amber.engine.e2e.TestWorkflows.buildLinearWorkflow
 import org.apache.texera.amber.operator.TestOperators
 import org.scalatest.flatspec.AnyFlatSpec
 
@@ -96,10 +96,9 @@ class RetrieveWorkflowStateHandlerSpec extends AnyFlatSpec with CoordinatorMessa
   }
 
   it should "target every operator of a populated physical plan" in {
-    val physicalPlan = buildWorkflow(
-      List(TestOperators.headerlessSmallCsvScanOpDesc()),
-      List(),
-      new WorkflowContext()
+    val physicalPlan = buildLinearWorkflow(
+      new WorkflowContext(),
+      TestOperators.headerlessSmallCsvScanOpDesc()
     ).physicalPlan
     val (init, sent) = createCoordinatorFixture(Some(physicalPlan))
 

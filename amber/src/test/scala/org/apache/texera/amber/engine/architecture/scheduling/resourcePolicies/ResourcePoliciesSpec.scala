@@ -53,9 +53,7 @@ import org.apache.texera.amber.engine.architecture.sendsemantics.partitionings.{
   RangeBasedShufflePartitioning,
   RoundRobinPartitioning
 }
-import org.apache.texera.amber.engine.e2e.TestUtils.buildWorkflow
-import org.apache.texera.amber.operator.TestOperators
-import org.apache.texera.common.compiler.model.LogicalLink
+import org.apache.texera.amber.engine.e2e.TestWorkflows.buildHeaderlessCsvKeywordWorkflow
 import org.scalatest.flatspec.AnyFlatSpec
 
 class ResourcePoliciesSpec extends AnyFlatSpec {
@@ -74,26 +72,8 @@ class ResourcePoliciesSpec extends AnyFlatSpec {
   // DefaultResourceAllocator (helpers + tests)
   // ---------------------------------------------------------------------------
 
-  /** Build a small linear `csv -> keyword` workflow to feed the allocator. */
-  private def buildLinearWorkflow() = {
-    val csv = TestOperators.headerlessSmallCsvScanOpDesc()
-    val keyword = TestOperators.keywordSearchOpDesc("column-1", "Asia")
-    buildWorkflow(
-      List(csv, keyword),
-      List(
-        LogicalLink(
-          csv.operatorIdentifier,
-          PortIdentity(0),
-          keyword.operatorIdentifier,
-          PortIdentity(0)
-        )
-      ),
-      new WorkflowContext()
-    )
-  }
-
   private def newAllocator(): (DefaultResourceAllocator, Region) = {
-    val workflow = buildLinearWorkflow()
+    val workflow = buildHeaderlessCsvKeywordWorkflow(new WorkflowContext())
     val allocator = new DefaultResourceAllocator(
       workflow.physicalPlan,
       new ExecutionClusterInfo(),
@@ -136,7 +116,7 @@ class ResourcePoliciesSpec extends AnyFlatSpec {
   }
 
   it should "honor an explicit suggestedWorkerNum on a parallelizable op" in {
-    val workflow = buildLinearWorkflow()
+    val workflow = buildHeaderlessCsvKeywordWorkflow(new WorkflowContext())
     val keywordPhysicalOpId =
       workflow.physicalPlan.operators.find(_.parallelizable).map(_.id).get
     val rebuiltOps = workflow.physicalPlan.operators.map { op =>

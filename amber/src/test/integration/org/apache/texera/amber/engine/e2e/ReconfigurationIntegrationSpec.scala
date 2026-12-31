@@ -20,13 +20,11 @@
 package org.apache.texera.amber.engine.e2e
 
 import com.typesafe.scalalogging.Logger
-import org.apache.texera.amber.core.executor.{OpExecInitInfo, OpExecWithCode}
-import org.apache.texera.amber.core.tuple.Tuple
-import org.apache.texera.amber.core.virtualidentity.OperatorIdentity
-import org.apache.texera.amber.core.workflow.PortIdentity
-import org.apache.texera.amber.operator.{LogicalOp, TestOperators}
+import org.apache.texera.amber.core.executor.OpExecWithCode
+import org.apache.texera.amber.engine.e2e.TestUtils.shouldReconfigure
+import org.apache.texera.amber.engine.e2e.TestWorkflows.buildLinearWorkflow
+import org.apache.texera.amber.operator.TestOperators
 import org.apache.texera.amber.tags.IntegrationTest
-import org.apache.texera.common.compiler.model.LogicalLink
 
 /**
   * E2E reconfiguration tests that spawn Python UDF workers. Routed to the
@@ -47,17 +45,6 @@ class ReconfigurationIntegrationSpec
     super.beforeAll()
     warmUpPythonWorker(logger)
   }
-
-  // Thin wrapper around the shared TestUtils helper so call sites below stay
-  // ctx/system-implicit. The actual workflow-driver logic lives in TestUtils
-  // and is reused by ReconfigurationSpec.
-  def shouldReconfigure(
-      operators: List[LogicalOp],
-      links: List[LogicalLink],
-      targetOps: Seq[LogicalOp],
-      newOpExecInitInfo: OpExecInitInfo
-  ): Map[OperatorIdentity, List[Tuple]] =
-    TestUtils.shouldReconfigure(system, ctx, operators, links, targetOps, newOpExecInitInfo)
 
   // Small source that emits slowly (30 rows, 0.25s apart) so a pause lands
   // mid-run and the workflow still completes quickly after resume.
@@ -80,15 +67,8 @@ class ReconfigurationIntegrationSpec
     val udfOpDesc = TestOperators.pythonOpDesc()
 
     val result = shouldReconfigure(
-      List(sourceOpDesc, udfOpDesc),
-      List(
-        LogicalLink(
-          sourceOpDesc.operatorIdentifier,
-          PortIdentity(),
-          udfOpDesc.operatorIdentifier,
-          PortIdentity()
-        )
-      ),
+      system,
+      buildLinearWorkflow(ctx, sourceOpDesc, udfOpDesc),
       Seq(udfOpDesc),
       OpExecWithCode(reconfiguredUdfCode, "python")
     )
@@ -101,15 +81,8 @@ class ReconfigurationIntegrationSpec
     val sourceOpDesc = slowSource()
     val udfOpDesc = TestOperators.pythonOpDesc()
     val result = shouldReconfigure(
-      List(sourceOpDesc, udfOpDesc),
-      List(
-        LogicalLink(
-          sourceOpDesc.operatorIdentifier,
-          PortIdentity(),
-          udfOpDesc.operatorIdentifier,
-          PortIdentity()
-        )
-      ),
+      system,
+      buildLinearWorkflow(ctx, sourceOpDesc, udfOpDesc),
       Seq(udfOpDesc),
       OpExecWithCode(reconfiguredUdfCode, "python")
     )
@@ -124,21 +97,8 @@ class ReconfigurationIntegrationSpec
     val udfOpDesc2 = TestOperators.pythonOpDesc()
 
     val result = shouldReconfigure(
-      List(sourceOpDesc, udfOpDesc1, udfOpDesc2),
-      List(
-        LogicalLink(
-          sourceOpDesc.operatorIdentifier,
-          PortIdentity(),
-          udfOpDesc1.operatorIdentifier,
-          PortIdentity()
-        ),
-        LogicalLink(
-          udfOpDesc1.operatorIdentifier,
-          PortIdentity(),
-          udfOpDesc2.operatorIdentifier,
-          PortIdentity()
-        )
-      ),
+      system,
+      buildLinearWorkflow(ctx, sourceOpDesc, udfOpDesc1, udfOpDesc2),
       Seq(udfOpDesc1, udfOpDesc2),
       OpExecWithCode(reconfiguredUdfCode, "python")
     )
