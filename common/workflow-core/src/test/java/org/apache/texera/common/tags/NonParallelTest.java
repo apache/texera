@@ -30,11 +30,11 @@ import org.scalatest.TagAnnotation;
  * Class-level marker for ScalaTest specs that must not run concurrently with one another.
  * {@code common/workflow-core/build.sbt} reflects over the tagged suites and gives each its own
  * forked JVM via {@code Test/testGrouping}; sbt runs forked groups one at a time (the
- * {@code Tags.ForkedTestGroup} limit), so tagged suites are serialized while every untagged suite
- * runs in parallel in a single shared group.
+ * {@code Tags.ForkedTestGroup} limit), so tagged suites are serialized. The untagged suites share
+ * one forked JVM, which runs them one after another by default.
  *
  * <p>Use this for suites that share a JVM-wide singleton backed by an external resource and would
- * otherwise contend when the ScalaTest distributor runs them in parallel — e.g. the RustFS-backed
+ * contend if they ran in parallel — e.g. the RustFS-backed
  * suites mixing {@code S3StorageTestBase}, which share one {@code S3StorageClient.s3Client} and
  * {@code StorageConfig} endpoint (see issue #7049).
  *

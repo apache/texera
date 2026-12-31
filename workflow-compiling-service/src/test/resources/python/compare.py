@@ -268,9 +268,29 @@ def _declared_strings(path: str, columns: list) -> dict:
     number where the engine declared text compared equal to the text. The
     engine's own output is always text here, so a number is the divergence.
     """
-    import json
-
     import pandas as pd
+
+    def as_text(cell, column):
+        if cell is None:
+            return pd.NA
+        if isinstance(cell, str):
+            return cell
+        raise AssertionError(
+            f"column '{column}' is declared text but holds {cell!r} in {path}"
+        )
+
+    values = _raw_column(path, columns, as_text)
+    return {column: pd.array(cells, dtype="string") for column, cells in values.items()}
+
+
+def _raw_column(path: str, columns: list, convert=None) -> dict:
+    """The named columns as Python's json read them, where an integer is exact
+    and a float is still a float.
+
+    `convert`, when given, runs on each cell in file order, so the first invalid
+    cell is the one reported; [[_declared_strings]] relies on that.
+    """
+    import json
 
     values = {column: [] for column in columns}
     with open(path, encoding="utf-8") as fh:
@@ -281,31 +301,9 @@ def _declared_strings(path: str, columns: list) -> dict:
             row = json.loads(line)
             for column in columns:
                 cell = row.get(column)
-                if cell is None:
-                    values[column].append(pd.NA)
-                elif isinstance(cell, str):
-                    values[column].append(cell)
-                else:
-                    raise AssertionError(
-                        f"column '{column}' is declared text but holds {cell!r} in {path}"
-                    )
-    return {column: pd.array(cells, dtype="string") for column, cells in values.items()}
-
-
-def _raw_column(path: str, columns: list) -> dict:
-    """The named columns as Python's json read them, where an integer is exact
-    and a float is still a float."""
-    import json
-
-    values = {column: [] for column in columns}
-    with open(path, encoding="utf-8") as fh:
-        for line in fh:
-            line = line.strip()
-            if not line:
-                continue
-            row = json.loads(line)
-            for column in columns:
-                values[column].append(row.get(column))
+                values[column].append(
+                    cell if convert is None else convert(cell, column)
+                )
     return values
 
 
@@ -340,9 +338,12 @@ def _assert_sides_agree(actual: dict, expected: dict, columns: list, declared: s
             )
 
 
-def _exact_integers(actual_path: str, expected_path: str, columns: list) -> tuple:
-    """Both sides' named columns re-read with Python's json, whose integers are
-    exact, having first agreed on what each column holds.
+def _declared_arrays(
+    actual_path: str, expected_path: str, columns: list, declared: str
+) -> tuple:
+    """Both sides' named columns, all declared `integral` or all `boolean`,
+    re-read with Python's json, whose integers are exact, having first agreed
+    on what each column holds.
 
     `read_json` parses a column holding a null through float64, so a LONG of
     9007199254740993 is already 9007199254740992 by the time anything compares
@@ -353,53 +354,39 @@ def _exact_integers(actual_path: str, expected_path: str, columns: list) -> tupl
     that both spell the same integer, but they do not survive the same: a later
     cast to text writes "6" from one and "6.0" from the other.
 
-    Both sides writing a float is not a divergence; see [[_assert_sides_agree]].
-    """
-    import pandas as pd
-
-    actual = _raw_column(actual_path, columns)
-    expected = _raw_column(expected_path, columns)
-    _assert_sides_agree(actual, expected, columns, "integral")
-
-    def arrays(values):
-        out = {}
-        for column, cells in values.items():
-            # A column either side widened is compared as the float it now is,
-            # exactly rather than by tolerance; one both sides kept integral is
-            # carried in the nullable integer, where a long stays exact. A null
-            # stays None so each dtype takes its own hole: float64 cannot hold
-            # pd.NA.
-            widened = any(isinstance(c, float) for c in cells)
-            out[column] = pd.array(cells, dtype="float64" if widened else "Int64")
-        return out
-
-    return arrays(actual), arrays(expected)
-
-
-def _declared_booleans(actual_path: str, expected_path: str, columns: list) -> tuple:
-    """Both sides' declared BOOLEAN columns, having first agreed on what each
-    one holds.
-
     numpy counts True as 1, and `assert_frame_equal` is asked not to check
     dtypes, so a column of booleans compared equal to a column of ones. The
     engine says of a BOOLEAN column that it holds true and false, and a side
     that wrote a number there has changed the type of the answer.
 
-    As with the integers, both sides widening alike is not a divergence: a hole
-    costs a pandas boolean column its type on whichever path went through
-    pandas, and if both did they still agree.
+    Both sides writing a float is not a divergence; see [[_assert_sides_agree]].
+    For a BOOLEAN column, a hole costs a pandas boolean column its type on
+    whichever path went through pandas, and if both did they still agree.
     """
     import pandas as pd
 
+    if declared not in ("integral", "boolean"):
+        raise ValueError(f"no dtype rule for columns declared {declared!r}")
+
     actual = _raw_column(actual_path, columns)
     expected = _raw_column(expected_path, columns)
-    _assert_sides_agree(actual, expected, columns, "boolean")
+    _assert_sides_agree(actual, expected, columns, declared)
 
     def arrays(values):
         out = {}
         for column, cells in values.items():
-            kept = all(c is None or isinstance(c, bool) for c in cells)
-            out[column] = pd.array(cells, dtype="boolean" if kept else "float64")
+            if declared == "integral":
+                # A column either side widened is compared as the float it now is,
+                # exactly rather than by tolerance; one both sides kept integral is
+                # carried in the nullable integer, where a long stays exact. A null
+                # stays None so each dtype takes its own hole: float64 cannot hold
+                # pd.NA.
+                widened = any(isinstance(c, float) for c in cells)
+                dtype = "float64" if widened else "Int64"
+            else:  # "boolean", checked above
+                kept = all(c is None or isinstance(c, bool) for c in cells)
+                dtype = "boolean" if kept else "float64"
+            out[column] = pd.array(cells, dtype=dtype)
         return out
 
     return arrays(actual), arrays(expected)
@@ -473,13 +460,16 @@ def _run_comparison(
     actual = pd.read_json(actual_path, lines=True, dtype=str_cols or None)
     expected = pd.read_json(expected_path, lines=True, dtype=str_cols or None)
 
+    shared = [name for name in declared if name in actual and name in expected]
+
+    def shared_columns(types):
+        return [name for name in shared if declared[name] in types]
+
     # `dtype=str` above settles the spelling, which a text column needs, but it
     # also turns a JSON number into text, so a side that wrote 6 where the engine
     # declared text compared equal to "6". Re-read those columns from the raw
     # JSON, where a number is still a number and so still a divergence.
-    raw_str_cols = [
-        name for name in str_cols if name in actual.columns and name in expected.columns
-    ]
+    raw_str_cols = shared_columns(("string",))
     if raw_str_cols:
         try:
             for frame, path in ((actual, actual_path), (expected, expected_path)):
@@ -488,44 +478,28 @@ def _run_comparison(
         except AssertionError as exc:
             return str(exc)
 
-    # Both sides take the ENGINE's declared type, which also settles a column a
-    # hole widened to float on one path and not the other.
-    int_cols = [
-        name
-        for name, kind in declared.items()
-        if kind in ("integer", "long") and name in actual.columns and name in expected.columns
-    ]
-    if int_cols:
-        try:
-            exact_a, exact_e = _exact_integers(actual_path, expected_path, int_cols)
-        except AssertionError as exc:
-            return str(exc)
-        for column in int_cols:
-            actual[column] = exact_a[column]
-            expected[column] = exact_e[column]
+    int_cols = shared_columns(("integer", "long"))
+    for columns, kind in (
+        # Both sides take the ENGINE's declared type, which also settles a column a
+        # hole widened to float on one path and not the other.
+        (int_cols, "integral"),
+        # numpy counts True as 1 and the dtype check is off, so a column of booleans
+        # compared equal to a column of ones. The engine says a BOOLEAN column holds
+        # true and false; a side that wrote a number there changed the answer's type.
+        (shared_columns(("boolean",)), "boolean"),
+    ):
+        if columns:
+            try:
+                actual_arrays, expected_arrays = _declared_arrays(
+                    actual_path, expected_path, columns, kind
+                )
+            except AssertionError as exc:
+                return str(exc)
+            for column in columns:
+                actual[column] = actual_arrays[column]
+                expected[column] = expected_arrays[column]
 
-    # numpy counts True as 1 and the dtype check is off, so a column of booleans
-    # compared equal to a column of ones. The engine says a BOOLEAN column holds
-    # true and false; a side that wrote a number there changed the answer's type.
-    bool_cols = [
-        name
-        for name, kind in declared.items()
-        if kind == "boolean" and name in actual.columns and name in expected.columns
-    ]
-    if bool_cols:
-        try:
-            bool_a, bool_e = _declared_booleans(actual_path, expected_path, bool_cols)
-        except AssertionError as exc:
-            return str(exc)
-        for column in bool_cols:
-            actual[column] = bool_a[column]
-            expected[column] = bool_e[column]
-
-    double_cols = [
-        name
-        for name, kind in declared.items()
-        if kind == "double" and name in actual.columns and name in expected.columns
-    ]
+    double_cols = shared_columns(("double",))
     double_kinds_a, double_kinds_e = {}, {}
     if double_cols:
         (numbers_a, double_kinds_a), (numbers_e, double_kinds_e) = _declared_doubles(

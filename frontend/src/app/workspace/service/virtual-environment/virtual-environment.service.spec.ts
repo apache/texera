@@ -81,7 +81,6 @@ describe("WorkflowPveService", () => {
 
     const req = httpTestingController.expectOne(`${AppSettings.getApiEndpoint()}/pve/db/9`);
     expect(req.request.method).toBe("DELETE");
-    req.flush(null);
   });
 
   describe("token-parameterized endpoints", () => {
@@ -89,7 +88,6 @@ describe("WorkflowPveService", () => {
 
     afterEach(() => {
       httpTestingController.verify();
-      vi.restoreAllMocks();
     });
 
     describe("getAccessToken()", () => {
@@ -131,7 +129,6 @@ describe("WorkflowPveService", () => {
         const req = httpTestingController.expectOne(r => r.url === `${endpoint}/pve/system`);
         expect(req.request.params.get("cuid")).toBe("8");
         expect(req.request.params.has("access-token")).toBe(false);
-        req.flush({ system: [] });
       });
     });
 
@@ -156,7 +153,6 @@ describe("WorkflowPveService", () => {
 
     describe("getUserPackages()", () => {
       it("returns the userPackages of the matching PVE", () => {
-        vi.spyOn(AuthService, "getAccessToken").mockReturnValue(null);
         const pves: PvePackageResponse[] = [
           { pveName: "env-a", userPackages: ["numpy"] },
           { pveName: "env-b", userPackages: ["scipy", "torch"] },
@@ -172,7 +168,6 @@ describe("WorkflowPveService", () => {
       });
 
       it("returns an empty array when no PVE matches the given name", () => {
-        vi.spyOn(AuthService, "getAccessToken").mockReturnValue(null);
         const pves: PvePackageResponse[] = [{ pveName: "env-a", userPackages: ["numpy"] }];
         let received: string[] | undefined;
         service.getUserPackages(4, "does-not-exist").subscribe(resp => {
@@ -191,7 +186,6 @@ describe("WorkflowPveService", () => {
 
         const req = httpTestingController.expectOne(`${endpoint}/pve/pves/11`);
         expect(req.request.method).toBe("DELETE");
-        req.flush(null);
       });
     });
 
@@ -203,7 +197,6 @@ describe("WorkflowPveService", () => {
         const req = httpTestingController.expectOne(r => r.url === `${endpoint}/pve/6/env%20a/packages/pkg%2Bx`);
         expect(req.request.method).toBe("DELETE");
         expect(req.request.params.get("access-token")).toBe("jwt-123");
-        req.flush(["remaining"]);
       });
 
       it("omits the access-token param when unauthenticated", () => {
@@ -212,7 +205,6 @@ describe("WorkflowPveService", () => {
 
         const req = httpTestingController.expectOne(r => r.url === `${endpoint}/pve/6/env-x/packages/numpy`);
         expect(req.request.params.has("access-token")).toBe(false);
-        req.flush([]);
       });
     });
   });
@@ -231,10 +223,6 @@ describe("WorkflowPveService", () => {
       }
     };
 
-    afterEach(() => {
-      vi.restoreAllMocks();
-    });
-
     it("uses the ws:// scheme over http and encodes an empty package list with no token param", () => {
       vi.spyOn(AuthService, "getAccessToken").mockReturnValue(null);
       const url = withLocation({ protocol: "http:", host: "localhost:9000" }, () =>
@@ -244,7 +232,6 @@ describe("WorkflowPveService", () => {
     });
 
     it("uses the wss:// scheme over https", () => {
-      vi.spyOn(AuthService, "getAccessToken").mockReturnValue(null);
       const url = withLocation({ protocol: "https:", host: "example.com" }, () =>
         service.getPveWebSocketUrl(2, "env-a", "install")
       );

@@ -46,21 +46,21 @@ class ECDFPlotOpDescSpec extends AnyFlatSpec with BeforeAndAfter with GeneratedC
     opDesc.showMarkers = true
     opDesc.marginal = "histogram"
 
-    val plain = opDesc.createPlotlyFigure().plain
+    val figureCode = opDesc.createPlotlyFigure().encode
 
-    assert(plain.contains("fig = px.ecdf(table"))
-    assert(plain.contains("ecdfnorm=None"))
-    assert(plain.contains("orientation='h'"))
-    assert(plain.contains("markers=True"))
+    assert(figureCode.contains("fig = px.ecdf(table"))
+    assert(figureCode.contains("ecdfnorm=None"))
+    assert(figureCode.contains("orientation='h'"))
+    assert(figureCode.contains("markers=True"))
     // Assert WHICH value reaches each keyword, not merely that a decode site is
     // present there. Every one of these arguments renders to the same marker, so a
     // presence-only check cannot tell x from color, or ecdfmode from marginal, and
     // the payloads stay freely substitutable underneath it.
-    assert(plain.contains(s"x=$decodeSite('${b64("score")}')"))
-    assert(plain.contains(s"color=$decodeSite('${b64("group")}')"))
-    assert(plain.contains(s"facet_col=$decodeSite('${b64("category")}')"))
-    assert(plain.contains(s"ecdfmode=$decodeSite('${b64("reversed")}')"))
-    assert(plain.contains(s"marginal=$decodeSite('${b64("histogram")}')"))
+    assert(figureCode.contains(s"x=$decodeSite('${b64("score")}')"))
+    assert(figureCode.contains(s"color=$decodeSite('${b64("group")}')"))
+    assert(figureCode.contains(s"facet_col=$decodeSite('${b64("category")}')"))
+    assert(figureCode.contains(s"ecdfmode=$decodeSite('${b64("reversed")}')"))
+    assert(figureCode.contains(s"marginal=$decodeSite('${b64("histogram")}')"))
   }
 
   it should "throw AssertionError naming the Value Column when valueColumn is left empty (manipulateTable)" in {
@@ -128,7 +128,7 @@ class ECDFPlotOpDescSpec extends AnyFlatSpec with BeforeAndAfter with GeneratedC
   "ECDFPlotOpDesc.createPlotlyFigure" should
     "emit only the value column when every optional setting is left at its default" in {
     opDesc.valueColumn = "score"
-    val call = lineContaining(opDesc.createPlotlyFigure().plain, "px.ecdf(")
+    val call = lineContaining(opDesc.createPlotlyFigure().encode, "px.ecdf(")
 
     decodeSiteCount(call) shouldBe 1
     // The payload, not just the marker: a decode site carrying colorColumn (empty by
@@ -147,7 +147,7 @@ class ECDFPlotOpDescSpec extends AnyFlatSpec with BeforeAndAfter with GeneratedC
   it should "request a cumulative sum by turning off normalization and passing y" in {
     opDesc.valueColumn = "score"
     opDesc.yAxisMode = "sum"
-    val call = lineContaining(opDesc.createPlotlyFigure().plain, "px.ecdf(")
+    val call = lineContaining(opDesc.createPlotlyFigure().encode, "px.ecdf(")
 
     call should include("ecdfnorm=None")
     call should include(s", y=$decodeSite('${b64("score")}')")
@@ -158,7 +158,7 @@ class ECDFPlotOpDescSpec extends AnyFlatSpec with BeforeAndAfter with GeneratedC
   it should "turn off normalization without a y argument for raw counts" in {
     opDesc.valueColumn = "score"
     opDesc.yAxisMode = "count"
-    val call = lineContaining(opDesc.createPlotlyFigure().plain, "px.ecdf(")
+    val call = lineContaining(opDesc.createPlotlyFigure().encode, "px.ecdf(")
 
     call should include("ecdfnorm=None")
     call should not include ", y="
@@ -188,7 +188,7 @@ class ECDFPlotOpDescSpec extends AnyFlatSpec with BeforeAndAfter with GeneratedC
     val d = objectMapper.readValue(json, classOf[LogicalOp]).asInstanceOf[ECDFPlotOpDesc]
     d.yAxisMode shouldBe null
 
-    val call = lineContaining(d.createPlotlyFigure().plain, "px.ecdf(")
+    val call = lineContaining(d.createPlotlyFigure().encode, "px.ecdf(")
     call should not include "ecdfnorm"
     call should not include ", y="
     decodeSiteCount(call) shouldBe 1
@@ -199,7 +199,7 @@ class ECDFPlotOpDescSpec extends AnyFlatSpec with BeforeAndAfter with GeneratedC
   "ECDFPlotOpDesc.manipulateTable" should
     "require only the value column when no optional column is configured" in {
     opDesc.valueColumn = "score"
-    val required = lineContaining(opDesc.manipulateTable().plain, "required_cols = [")
+    val required = lineContaining(opDesc.manipulateTable().encode, "required_cols = [")
 
     decodeSiteCount(required) shouldBe 1
     assert(carries(required, "score"))
@@ -209,7 +209,7 @@ class ECDFPlotOpDescSpec extends AnyFlatSpec with BeforeAndAfter with GeneratedC
     opDesc.valueColumn = "score"
     opDesc.colorColumn = "group"
     opDesc.separateBy = "category"
-    val required = lineContaining(opDesc.manipulateTable().plain, "required_cols = [")
+    val required = lineContaining(opDesc.manipulateTable().encode, "required_cols = [")
 
     decodeSiteCount(required) shouldBe 3
     assert(carries(required, "score"))

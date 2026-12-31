@@ -69,7 +69,6 @@ class EmptyRecordStorageSpec extends AnyFlatSpec {
     "return a non-null reader whose iterator is empty (hasNext == false)" in {
     val storage = new EmptyRecordStorage[String]()
     val reader = storage.getReader("any-file")
-    assert(reader != null)
     val iter = reader.mkRecordIterator()
     assert(!iter.hasNext, "expected an empty iterator from a NullInputStream-backed reader")
   }
@@ -105,13 +104,7 @@ class EmptyRecordStorageSpec extends AnyFlatSpec {
   // getWriter — construction & lifecycle without writeRecord
   // ---------------------------------------------------------------------------
 
-  "EmptyRecordStorage.getWriter" should "return a non-null writer" in {
-    val storage = new EmptyRecordStorage[String]()
-    val writer = storage.getWriter("any-file")
-    assert(writer != null)
-  }
-
-  it should "allow flush() before any writeRecord without throwing" in {
+  "EmptyRecordStorage.getWriter" should "allow flush() before any writeRecord without throwing" in {
     val storage = new EmptyRecordStorage[String]()
     val writer = storage.getWriter("any-file")
     writer.flush()

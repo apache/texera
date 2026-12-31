@@ -68,7 +68,6 @@
   <ul
     nz-menu
     id="dock"
-    [ngClass]="{'shadow':  !width}"
     cdkDropList
     (cdkDropListDropped)="onDrop($event)"
     *ngIf="width">
@@ -98,15 +97,11 @@
   <ul
     id="return-button"
     nz-menu
-    [ngClass]="{'shadow':  !width}"
-    cdkDropList
-    (cdkDropListDropped)="onDrop($event)"
     *ngIf="width">
     <button
       nz-button
       nzType="text"
-      (click)="resetPanelPosition()"
-      *ngIf="width">
+      (click)="resetPanelPosition()">
       <span
         nz-icon
         nzType="enter"></span>

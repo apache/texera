@@ -20,17 +20,14 @@
 package org.apache.texera.auth.util
 
 import org.apache.texera.dao.DatabaseFlatSpec
+import org.apache.texera.dao.TestRows.{newComputingUnit, newUser}
 import org.apache.texera.dao.jooq.generated.enums.PrivilegeEnum
 import org.apache.texera.dao.jooq.generated.tables.daos.{
   ComputingUnitUserAccessDao,
   UserDao,
   WorkflowComputingUnitDao
 }
-import org.apache.texera.dao.jooq.generated.tables.pojos.{
-  ComputingUnitUserAccess,
-  User,
-  WorkflowComputingUnit
-}
+import org.apache.texera.dao.jooq.generated.tables.pojos.ComputingUnitUserAccess
 
 // Exercises getComputingUnitAccess against an embedded Postgres seeded with a
 // computing unit (cuid=100) owned by uid=1, plus a READ grant (uid=2) and a
@@ -40,35 +37,20 @@ class ComputingUnitAccessSpec extends DatabaseFlatSpec() {
 
   private val cuid = 100
 
-  private def newUser(uid: Int, name: String): User = {
-    val u = new User
-    u.setUid(uid)
-    u.setName(name)
-    u
-  }
-
   override protected def onBeforeAll(): Unit = {
     val config = getDSLContext.configuration()
 
     val userDao = new UserDao(config)
     Seq(1 -> "owner", 2 -> "reader", 3 -> "writer", 4 -> "stranger").foreach {
-      case (uid, name) => userDao.insert(newUser(uid, name))
+      case (uid, name) => userDao.insert(newUser(name, uid))
     }
 
-    val unit = new WorkflowComputingUnit
-    unit.setUid(1)
-    unit.setName("cu")
-    unit.setCuid(cuid)
-    new WorkflowComputingUnitDao(config).insert(unit)
+    new WorkflowComputingUnitDao(config).insert(newComputingUnit("cu", uid = 1, cuid))
 
     val accessDao = new ComputingUnitUserAccessDao(config)
     Seq(2 -> PrivilegeEnum.READ, 3 -> PrivilegeEnum.WRITE).foreach {
       case (uid, privilege) =>
-        val access = new ComputingUnitUserAccess
-        access.setCuid(cuid)
-        access.setUid(uid)
-        access.setPrivilege(privilege)
-        accessDao.insert(access)
+        accessDao.insert(new ComputingUnitUserAccess(cuid, uid, privilege))
     }
   }
 

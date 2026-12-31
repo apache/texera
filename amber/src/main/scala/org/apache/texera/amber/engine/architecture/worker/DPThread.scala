@@ -88,39 +88,37 @@ class DPThread(
     if (dp.stateManager.getCurrentState == UNINITIALIZED) {
       dp.stateManager.transitTo(READY)
     }
-    if (dpThread == null) {
-      // TODO: setup context
-      // operator.context = new OperatorContext(new TimeService(logManager))
-      val startFuture = new CompletableFuture[Unit]()
-      dpThread = dpThreadExecutor.submit(new Runnable() {
-        def run(): Unit = {
-          Thread.currentThread().setName(getThreadName)
-          // Seed this thread's large-binary base URI (from WorkerConfig) before any tuple,
-          // so create() can append a suffix without the execution id. Once per thread,
-          // assuming a thread serves one execution.
-          LargeBinaryManager.setCurrentBaseUri(largeBinaryBaseUri)
-          logger.debug("DP thread started")
-          startFuture.complete(())
-          dp.statisticsManager.initializeWorkerStartTime(System.nanoTime())
-          try {
-            runDPThreadMainLogic()
-          } catch safely {
-            case _: InterruptedException =>
-              // dp thread will stop here
-              logger.debug("DP Thread exits")
-            case err: Throwable =>
-              logger.error("DP Thread exists unexpectedly", err)
-              dp.outputHandler(Left(MainThreadDelegateMessage((worker) => {
-                // notify main thread
-                throw err
-              })))
-          }
-          dp.statisticsManager.updateTotalExecutionTime(System.nanoTime())
-          endFuture.complete(())
+    // TODO: setup context
+    // operator.context = new OperatorContext(new TimeService(logManager))
+    val startFuture = new CompletableFuture[Unit]()
+    dpThread = dpThreadExecutor.submit(new Runnable() {
+      def run(): Unit = {
+        Thread.currentThread().setName(getThreadName)
+        // Seed this thread's large-binary base URI (from WorkerConfig) before any tuple,
+        // so create() can append a suffix without the execution id. Once per thread,
+        // assuming a thread serves one execution.
+        LargeBinaryManager.setCurrentBaseUri(largeBinaryBaseUri)
+        logger.debug("DP thread started")
+        startFuture.complete(())
+        dp.statisticsManager.initializeWorkerStartTime(System.nanoTime())
+        try {
+          runDPThreadMainLogic()
+        } catch safely {
+          case _: InterruptedException =>
+            // dp thread will stop here
+            logger.debug("DP Thread exits")
+          case err: Throwable =>
+            logger.error("DP Thread exists unexpectedly", err)
+            dp.outputHandler(Left(MainThreadDelegateMessage((worker) => {
+              // notify main thread
+              throw err
+            })))
         }
-      })
-      startFuture.get()
-    }
+        dp.statisticsManager.updateTotalExecutionTime(System.nanoTime())
+        endFuture.complete(())
+      }
+    })
+    startFuture.get()
   }
 
   def handleActorCommand(cmd: ActorCommand): Unit = {

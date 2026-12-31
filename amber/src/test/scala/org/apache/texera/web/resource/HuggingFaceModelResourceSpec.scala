@@ -408,12 +408,8 @@ class HuggingFaceModelResourceSpec extends AnyFunSuite with BeforeAndAfterEach {
     StubHttpResponse(status, body, headers, contentType, None)
 
   /** A response whose body is produced lazily, so huge payloads never hit heap. */
-  private def streamResponse(
-      content: () => InputStream,
-      contentType: String,
-      headers: Map[String, String] = Map.empty
-  ): StubHttpResponse =
-    StubHttpResponse(200, Array.emptyByteArray, headers, contentType, Some(content))
+  private def streamResponse(content: () => InputStream, contentType: String): StubHttpResponse =
+    StubHttpResponse(200, Array.emptyByteArray, Map.empty, contentType, Some(content))
 
   private val stubUnirestConfig = new UnirestConfig()
 
@@ -505,14 +501,9 @@ class HuggingFaceModelResourceSpec extends AnyFunSuite with BeforeAndAfterEach {
   private def hasQueryParam(url: String, param: String): Boolean =
     url.split("[?&]").contains(param)
 
-  /** A raw HF model payload; omitted fields exercise the defaulting branches. */
-  private def hfModel(
-      id: String = "openai-community/gpt2",
-      downloads: String = "5000",
-      likes: String = "42",
-      pipelineTag: String = "text-generation"
-  ): String =
-    s"""{"id":"$id","downloads":$downloads,"likes":$likes,"pipeline_tag":"$pipelineTag",
+  /** A raw HF model payload. */
+  private def hfModel(id: String = "openai-community/gpt2"): String =
+    s"""{"id":"$id","downloads":5000,"likes":42,"pipeline_tag":"text-generation",
        |"private":false,"library_name":"transformers"}""".stripMargin.replace("\n", "")
 
   private def parseArray(response: Response): JsonNode = {

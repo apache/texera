@@ -114,11 +114,6 @@ describe("OperatorResultPreviewComponent", () => {
     component.operatorId = id;
   });
 
-  afterEach(() => {
-    vi.restoreAllMocks();
-    fixture.destroy();
-  });
-
   it("shows a table result's size and its columns", () => {
     withRows(1240);
     withColumns(3);
@@ -198,6 +193,13 @@ describe("OperatorResultPreviewComponent", () => {
     expect(component.preview.detail).toContain("Turn on its eye icon");
   });
 
+  it("says nothing of a run waiting in the queue, rather than that it did not keep the result", () => {
+    vi.spyOn(executeService, "getExecutionState").mockReturnValue({ state: ExecutionState.Queued, position: 2 });
+
+    expect([component.preview.kind, component.preview.summary]).toEqual(["none", "no result"]);
+    expect(component.preview.detail).toBeUndefined();
+  });
+
   it("renders the first rows under the first columns, and counts the columns left out", () => {
     withRows(
       2,
@@ -207,7 +209,6 @@ describe("OperatorResultPreviewComponent", () => {
       ],
       Array.from({ length: PREVIEW_COLUMN_LIMIT + 1 }, (_, i) => `col${i}`)
     );
-    withColumns(PREVIEW_COLUMN_LIMIT + 1);
     hover(id);
 
     const text = (css: string) => fixture.debugElement.query(By.css(css)).nativeElement.textContent.trim();
@@ -273,7 +274,6 @@ describe("OperatorResultPreviewComponent", () => {
 
   it("asks for the first rows only, and shows that they are loading until they come", () => {
     const peek = withRows(10);
-    withColumns(2);
     hover(id);
 
     expect(peek).toHaveBeenCalledWith(PREVIEW_ROW_LIMIT);
@@ -285,7 +285,6 @@ describe("OperatorResultPreviewComponent", () => {
 
   it("asks for no rows when the result has none", () => {
     const peek = withRows(0);
-    withColumns(2);
     hover(id);
 
     expect(peek).not.toHaveBeenCalled();
@@ -296,7 +295,6 @@ describe("OperatorResultPreviewComponent", () => {
     const resultUpdates = new Subject<Record<string, WebResultUpdate | undefined>>();
     vi.spyOn(resultService, "getResultUpdateStream").mockReturnValue(resultUpdates);
     withRows(0);
-    withColumns(1);
     hover(id);
     expect(component.rows).toEqual([]);
 
@@ -333,7 +331,6 @@ describe("OperatorResultPreviewComponent", () => {
     const resultUpdates = new Subject<Record<string, WebResultUpdate | undefined>>();
     vi.spyOn(resultService, "getResultUpdateStream").mockReturnValue(resultUpdates);
     withRows(1, [{ col0: "a" }]);
-    withColumns(1);
     hover(id);
 
     withRows(2);

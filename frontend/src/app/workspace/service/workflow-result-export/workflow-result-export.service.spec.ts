@@ -26,7 +26,6 @@ import { WorkflowResultService } from "../workflow-result/workflow-result.servic
 import { Observable, of, Subject, throwError } from "rxjs";
 import { ExecutionState } from "../../types/execute-workflow.interface";
 import { DownloadService, ExportWorkflowJsonResponse } from "src/app/dashboard/service/user/download/download.service";
-import { DatasetService } from "../../../dashboard/service/user/dataset/dataset.service";
 import { commonTestProviders } from "../../../common/testing/test-utils";
 import type { Mocked } from "vitest";
 import { JointGraphWrapper } from "../workflow-graph/model/joint-graph-wrapper";
@@ -61,22 +60,8 @@ describe("WorkflowResultExportService", () => {
 
     texeraGraphSpy = {
       getAllOperators: vi.fn(),
-      getOperatorAddStream: vi.fn(),
-      getOperatorDeleteStream: vi.fn(),
-      getOperatorPropertyChangeStream: vi.fn(),
-      getLinkAddStream: vi.fn(),
-      getLinkDeleteStream: vi.fn(),
-      getDisabledOperatorsChangedStream: vi.fn(),
-      getAllLinks: vi.fn(),
     } as unknown as Mocked<WorkflowGraph>;
     texeraGraphSpy.getAllOperators.mockReturnValue([]);
-    texeraGraphSpy.getOperatorAddStream.mockReturnValue(of());
-    texeraGraphSpy.getOperatorDeleteStream.mockReturnValue(of());
-    texeraGraphSpy.getOperatorPropertyChangeStream.mockReturnValue(of());
-    texeraGraphSpy.getLinkAddStream.mockReturnValue(of());
-    texeraGraphSpy.getLinkDeleteStream.mockReturnValue(of());
-    texeraGraphSpy.getDisabledOperatorsChangedStream.mockReturnValue(of());
-    texeraGraphSpy.getAllLinks.mockReturnValue([]);
 
     const waSpy = { getJointGraphWrapper: vi.fn(), getTexeraGraph: vi.fn(), getWorkflow: vi.fn() };
     waSpy.getJointGraphWrapper.mockReturnValue(jointGraphWrapperSpy);
@@ -106,9 +91,6 @@ describe("WorkflowResultExportService", () => {
     };
     downloadSpy.downloadOperatorsResult.mockReturnValue(of(new Blob()));
 
-    const datasetSpy = { retrieveAccessibleDatasets: vi.fn() };
-    datasetSpy.retrieveAccessibleDatasets.mockReturnValue(of([]));
-
     TestBed.configureTestingModule({
       providers: [
         WorkflowResultExportService,
@@ -117,7 +99,6 @@ describe("WorkflowResultExportService", () => {
         { provide: ExecuteWorkflowService, useValue: ewSpy },
         { provide: WorkflowResultService, useValue: wrSpy },
         { provide: DownloadService, useValue: downloadSpy },
-        { provide: DatasetService, useValue: datasetSpy },
         ...commonTestProviders,
       ],
     });
@@ -129,13 +110,6 @@ describe("WorkflowResultExportService", () => {
     executeWorkflowServiceSpy = TestBed.inject(ExecuteWorkflowService) as unknown as Mocked<ExecuteWorkflowService>;
     workflowResultServiceSpy = TestBed.inject(WorkflowResultService) as unknown as Mocked<WorkflowResultService>;
     downloadServiceSpy = TestBed.inject(DownloadService) as unknown as Mocked<DownloadService>;
-    TestBed.inject(DatasetService) as unknown as Mocked<DatasetService>;
-
-    // Reset the GuiConfig to a known baseline (export disabled) so tests that
-    // enable it via enableExport() do not leak state and become order-dependent.
-    (TestBed.inject(GuiConfigService) as unknown as MockGuiConfigService).setConfig({
-      exportExecutionResultEnabled: false,
-    });
   });
 
   it("should be created", () => {

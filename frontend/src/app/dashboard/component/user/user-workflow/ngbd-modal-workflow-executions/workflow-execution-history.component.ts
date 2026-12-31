@@ -335,7 +335,6 @@ export class WorkflowExecutionHistoryComponent implements OnInit, AfterViewInit 
       .pipe(untilDestroyed(this))
       .subscribe(workflowExecutions => {
         this.allExecutionEntries = workflowExecutions;
-        this.dscSort("Execution Start Time");
         this.updatePaginatedExecutions();
       });
   }
@@ -379,20 +378,16 @@ export class WorkflowExecutionHistoryComponent implements OnInit, AfterViewInit 
   }
 
   setBookmarked(): void {
-    if (this.setOfExecution !== undefined) {
-      // isBookmarked: true if all the execution are bookmarked, false if there is one that is unbookmarked
-      const isBookmarked = !Array.from(this.setOfExecution).some(execution => {
-        return execution.bookmarked === null || !execution.bookmarked;
-      });
-      // update the bookmark locally
-      this.setOfExecution.forEach(execution => {
-        execution.bookmarked = !isBookmarked;
-      });
-      this.workflowExecutionsService
-        .groupSetIsBookmarked(this.wid, Array.from(this.setOfEid), isBookmarked)
-        .pipe(untilDestroyed(this))
-        .subscribe({});
-    }
+    // isBookmarked: true if all the execution are bookmarked, false if there is one that is unbookmarked
+    const isBookmarked = Array.from(this.setOfExecution).every(execution => execution.bookmarked);
+    // update the bookmark locally
+    this.setOfExecution.forEach(execution => {
+      execution.bookmarked = !isBookmarked;
+    });
+    this.workflowExecutionsService
+      .groupSetIsBookmarked(this.wid, Array.from(this.setOfEid), isBookmarked)
+      .pipe(untilDestroyed(this))
+      .subscribe({});
   }
 
   /* delete a single execution */
@@ -403,7 +398,7 @@ export class WorkflowExecutionHistoryComponent implements OnInit, AfterViewInit 
       .pipe(untilDestroyed(this))
       .subscribe({
         complete: () => {
-          this.allExecutionEntries?.splice(this.allExecutionEntries.indexOf(row), 1);
+          this.allExecutionEntries.splice(this.allExecutionEntries.indexOf(row), 1);
           this.handlePaginationAfterDeletingExecutions();
         },
       });
@@ -415,7 +410,7 @@ export class WorkflowExecutionHistoryComponent implements OnInit, AfterViewInit 
       .pipe(untilDestroyed(this))
       .subscribe({
         complete: () => {
-          this.allExecutionEntries = this.allExecutionEntries?.filter(
+          this.allExecutionEntries = this.allExecutionEntries.filter(
             execution => !Array.from(this.setOfExecution).includes(execution)
           );
           this.handlePaginationAfterDeletingExecutions();
@@ -552,11 +547,9 @@ export class WorkflowExecutionHistoryComponent implements OnInit, AfterViewInit 
    * @param value true if we need to check all false if we need to uncheck all
    */
   onAllChecked(value: boolean): void {
-    if (this.paginatedExecutionEntries !== undefined) {
-      for (let execution of this.paginatedExecutionEntries) {
-        this.updateEidSet(execution.eId, value);
-        this.updateRowSet(execution, value);
-      }
+    for (let execution of this.paginatedExecutionEntries) {
+      this.updateEidSet(execution.eId, value);
+      this.updateRowSet(execution, value);
     }
     this.refreshCheckedStatus();
   }
@@ -576,9 +569,7 @@ export class WorkflowExecutionHistoryComponent implements OnInit, AfterViewInit 
    * Check the status of the all check
    */
   refreshCheckedStatus(): void {
-    if (this.paginatedExecutionEntries !== undefined) {
-      this.checked = this.paginatedExecutionEntries.length === this.setOfEid.size;
-    }
+    this.checked = this.paginatedExecutionEntries.length === this.setOfEid.size;
   }
 
   private tokenizeSearchQuery(value: string): string[] {
@@ -597,9 +588,9 @@ export class WorkflowExecutionHistoryComponent implements OnInit, AfterViewInit 
         executionSearchValue = conditionArray[1];
       } else {
         executionSearchField = "executionName";
-        executionSearchValue = preCondition
-          ? value.slice(preCondition.map(c => c.length).reduce((a, b) => a + b, 0) + preCondition.length)
-          : value;
+        executionSearchValue = value.slice(
+          preCondition.map(c => c.length).reduce((a, b) => a + b, 0) + preCondition.length
+        );
       }
       const filteredExecutionInfo: string[] = [];
       this.paginatedExecutionEntries.forEach(executionEntry => {
@@ -712,7 +703,7 @@ export class WorkflowExecutionHistoryComponent implements OnInit, AfterViewInit 
    */
   changePaginatedExecutions(): WorkflowExecutionsEntry[] {
     this.executionSearchValue = "";
-    return this.allExecutionEntries?.slice(
+    return this.allExecutionEntries.slice(
       (this.currentPageIndex - 1) * this.pageSize,
       this.currentPageIndex * this.pageSize
     );

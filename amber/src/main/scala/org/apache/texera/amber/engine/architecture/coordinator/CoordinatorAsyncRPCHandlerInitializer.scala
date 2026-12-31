@@ -73,9 +73,6 @@ class CoordinatorAsyncRPCHandlerInitializer(
       sourceOps: Iterable[PhysicalOpIdentity],
       cmdMapping: Map[String, ControlInvocation]
   ): Unit = {
-    if (sourceOps.isEmpty) {
-      return
-    }
     val sourceWorkers = sourceOps.iterator
       .flatMap(source => cp.workflowExecution.getLatestOperatorExecution(source).getWorkerIds)
       .toList

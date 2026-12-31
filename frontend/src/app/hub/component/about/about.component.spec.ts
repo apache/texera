@@ -18,7 +18,6 @@
  */
 
 import { ComponentFixture, TestBed } from "@angular/core/testing";
-import { RouterTestingModule } from "@angular/router/testing";
 
 import { AboutComponent } from "./about.component";
 import { commonTestProviders } from "../../../common/testing/test-utils";
@@ -29,7 +28,7 @@ describe("AboutComponent", () => {
 
   beforeEach(() => {
     TestBed.configureTestingModule({
-      imports: [AboutComponent, RouterTestingModule.withRoutes([])],
+      imports: [AboutComponent],
       providers: [...commonTestProviders],
     });
     fixture = TestBed.createComponent(AboutComponent);

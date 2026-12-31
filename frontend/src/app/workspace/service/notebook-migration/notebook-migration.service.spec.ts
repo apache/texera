@@ -65,7 +65,6 @@ describe("NotebookMigrationService", () => {
 
   afterEach(() => {
     httpMock.verify();
-    vi.restoreAllMocks();
   });
 
   // getAvailableModels

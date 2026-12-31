@@ -309,14 +309,15 @@ object ComputingUnitManagingResource {
     EnvironmentalVariable.ENV_AUTH_JWT_SECRET
   )
 
-  // Overrides, forwarded only when set: application.conf defaults both, so their absence is not
+  // Overrides, forwarded only when set: application.conf defaults each, so their absence is not
   // an error. USER_SYS_ENABLED and
   // SCHEDULE_GENERATOR_ENABLE_COST_BASED_SCHEDULE_GENERATOR are absent from both lists --
   // their conf keys went away with #3831 and #3542, so nothing reads them.
   // TODO: use AmberConfig here; it is only accessible in workflow-executing-service
   private val optionalComputingUnitEnvNames: Seq[String] = Seq(
     EnvironmentalVariable.ENV_MAX_WORKFLOW_WEBSOCKET_REQUEST_PAYLOAD_SIZE_KB,
-    EnvironmentalVariable.ENV_WEB_SERVER_WORKFLOW_STATE_CLEANUP_IN_SECONDS
+    EnvironmentalVariable.ENV_WEB_SERVER_WORKFLOW_STATE_CLEANUP_IN_SECONDS,
+    EnvironmentalVariable.ENV_WEB_SERVER_MAX_CONCURRENT_EXECUTIONS
   )
 
   /**
@@ -948,7 +949,6 @@ class ComputingUnitManagingResource(
           .where(WORKFLOW_COMPUTING_UNIT.CUID.eq(cuid))
           .execute()
         unit.setTerminateTime(terminateTime)
-        unit.setTerminationReason(terminationReason)
         // owner_* describes the unit, terminated_by_* the caller: an ADMIN may terminate a unit
         // they do not own, so a single `uid`/`username` pair would mix the two identities.
         logger.info(

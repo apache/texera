@@ -74,6 +74,7 @@ describe("useSession", () => {
 
   it.each([
     ["without a subject", { sub: undefined }],
+    ["without a role", { role: undefined }],
     ["without an expiry", { exp: undefined }],
   ])("returns null for a token %s", (_, claims) => {
     signIn(claims);

@@ -17,7 +17,7 @@
  * under the License.
  */
 
-import { ChangeDetectorRef, Component, Input, OnChanges, OnInit } from "@angular/core";
+import { ChangeDetectorRef, Component, Input, OnChanges } from "@angular/core";
 import { DashboardEntry } from "../../../dashboard/type/dashboard-entry";
 import { EntityType } from "../../service/hub.service";
 import { ResourceRegistryService } from "../../../dashboard/service/user/resource-registry/resource-registry.service";
@@ -26,7 +26,6 @@ import { NgIf, NgFor, NgStyle, DatePipe } from "@angular/common";
 import { NzCardComponent } from "ng-zorro-antd/card";
 import { RouterLink } from "@angular/router";
 import { UserAvatarComponent } from "../../../dashboard/component/user/user-avatar/user-avatar.component";
-import { ɵNzTransitionPatchDirective } from "ng-zorro-antd/core/transition-patch";
 import { NzAvatarComponent } from "ng-zorro-antd/avatar";
 
 @UntilDestroy()
@@ -34,19 +33,9 @@ import { NzAvatarComponent } from "ng-zorro-antd/avatar";
   selector: "texera-browse-section",
   templateUrl: "./browse-section.component.html",
   styleUrls: ["./browse-section.component.scss"],
-  imports: [
-    NgIf,
-    NgFor,
-    NzCardComponent,
-    RouterLink,
-    UserAvatarComponent,
-    ɵNzTransitionPatchDirective,
-    NzAvatarComponent,
-    NgStyle,
-    DatePipe,
-  ],
+  imports: [NgIf, NgFor, NzCardComponent, RouterLink, UserAvatarComponent, NzAvatarComponent, NgStyle, DatePipe],
 })
-export class BrowseSectionComponent implements OnInit, OnChanges {
+export class BrowseSectionComponent implements OnChanges {
   @Input() entities: DashboardEntry[] = [];
   @Input() sectionTitle: string = "";
   @Input() currentUid: number | undefined;
@@ -61,10 +50,6 @@ export class BrowseSectionComponent implements OnInit, OnChanges {
     private resourceRegistry: ResourceRegistryService,
     private cdr: ChangeDetectorRef
   ) {}
-
-  ngOnInit(): void {
-    this.loadCoverImages();
-  }
 
   ngOnChanges(): void {
     // The routes depend on the viewer as well as on the entities, and both arrive as inputs.
@@ -94,8 +79,6 @@ export class BrowseSectionComponent implements OnInit, OnChanges {
 
   /** Asks each kind's descriptor for its cover, so the hub renders the same picture as the cards. */
   private loadCoverImages(): void {
-    if (!this.entities) return;
-
     this.entities
       .filter(
         (entity): entity is DashboardEntry & { id: number } =>

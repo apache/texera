@@ -77,8 +77,6 @@ describe("WorkflowEditorComponent - mouse and pointer event integration", () => 
 
   it("should try to highlight the operator when user mouse clicks on an operator", () => {
     const jointGraphWrapper = workflowActionService.getJointGraphWrapper();
-    // install a spy on the highlight operator function and pass the call through
-    vi.spyOn(jointGraphWrapper, "highlightOperators");
     workflowActionService.addOperator(mockScanPredicate, mockPoint);
 
     // unhighlight the operator in case it's automatically highlighted
@@ -96,7 +94,6 @@ describe("WorkflowEditorComponent - mouse and pointer event integration", () => 
 
   it("should highlight the commentBox when user clicks on a commentBox", () => {
     const jointGraphWrapper = workflowActionService.getJointGraphWrapper();
-    vi.spyOn(jointGraphWrapper, "highlightCommentBoxes");
     workflowActionService.addCommentBox(mockCommentBox);
     jointGraphWrapper.unhighlightCommentBoxes(mockCommentBox.commentBoxID);
     const jointCellView = component.paper.findViewByModel(mockCommentBox.commentBoxID);

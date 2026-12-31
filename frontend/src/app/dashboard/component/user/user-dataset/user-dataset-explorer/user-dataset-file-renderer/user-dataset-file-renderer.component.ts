@@ -299,9 +299,6 @@ export class UserDatasetFileRendererComponent implements OnInit, OnChanges, OnDe
     if (this.fileURL) {
       URL.revokeObjectURL(this.fileURL);
     }
-    if (this.safeFileURL) {
-      URL.revokeObjectURL(this.safeFileURL.toString());
-    }
   }
 
   onFileLoadingError() {

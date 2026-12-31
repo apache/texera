@@ -24,21 +24,14 @@ import org.apache.texera.auth.JwtAuth
 import org.apache.texera.auth.util.HeaderField
 import org.apache.texera.common.config.ComputingUnitConfig
 import org.apache.texera.dao.DatabaseFlatSpec
-import org.apache.texera.dao.jooq.generated.enums.{
-  PrivilegeEnum,
-  UserRoleEnum,
-  WorkflowComputingUnitTypeEnum
-}
+import org.apache.texera.dao.TestRows.{newComputingUnit, newUser}
+import org.apache.texera.dao.jooq.generated.enums.PrivilegeEnum
 import org.apache.texera.dao.jooq.generated.tables.daos.{
   ComputingUnitUserAccessDao,
   UserDao,
   WorkflowComputingUnitDao
 }
-import org.apache.texera.dao.jooq.generated.tables.pojos.{
-  ComputingUnitUserAccess,
-  User,
-  WorkflowComputingUnit
-}
+import org.apache.texera.dao.jooq.generated.tables.pojos.{ComputingUnitUserAccess, User}
 import org.apache.texera.service.resource.AccessControlResource
 import org.mockito.Mockito._
 
@@ -52,28 +45,16 @@ import java.util
   */
 class AccessControlSharingDisabledSpec extends DatabaseFlatSpec() {
 
-  private def makeUser(uid: Int, name: String): User = {
-    val user = new User()
-    user.setUid(uid)
-    user.setName(name)
-    user.setEmail(s"$name@example.com")
-    user.setRole(UserRoleEnum.REGULAR)
-    user
-  }
-
-  private val owner = makeUser(2, "owner")
-  private val grantee = makeUser(1, "grantee")
+  private val owner = newUser("owner", uid = 2)
+  private val grantee = newUser("grantee", uid = 1)
 
   // Shared with WRITE before sharing was turned off: the grant row stays, but must not work.
-  private val sharedCU: WorkflowComputingUnit = {
-    val cu = new WorkflowComputingUnit()
-    cu.setUid(owner.getUid)
-    cu.setType(WorkflowComputingUnitTypeEnum.kubernetes)
-    cu.setCuid(2)
-    cu.setName("shared-cu")
-    cu.setUri("computing-unit-2.compute-unit-svc.default.svc.cluster.local:8888")
-    cu
-  }
+  private val sharedCU = newComputingUnit(
+    "shared-cu",
+    owner.getUid,
+    cuid = 2,
+    uri = "computing-unit-2.compute-unit-svc.default.svc.cluster.local:8888"
+  )
 
   override protected def onBeforeAll(): Unit = {
     val config = getDSLContext.configuration()

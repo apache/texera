@@ -619,16 +619,10 @@ describe("FilesUploaderComponent rendered", () => {
     await TestBed.configureTestingModule({
       imports: [FilesUploaderComponent, NoopAnimationsModule],
       providers: [
-        { provide: NotificationService, useValue: { error: vi.fn() } },
+        { provide: NotificationService, useValue: {} },
         { provide: AdminSettingsService, useValue: { getPublicSetting: vi.fn().mockReturnValue(of("20")) } },
-        {
-          provide: MultipartUploadService,
-          useValue: {
-            listMultipartUploads: vi.fn().mockReturnValue(of([])),
-            findExistingUploadFiles: vi.fn().mockReturnValue(of([])),
-          },
-        },
-        { provide: NzModalService, useValue: { create: vi.fn() } },
+        { provide: MultipartUploadService, useValue: {} },
+        { provide: NzModalService, useValue: {} },
         ...commonTestProviders,
       ],
     }).compileComponents();

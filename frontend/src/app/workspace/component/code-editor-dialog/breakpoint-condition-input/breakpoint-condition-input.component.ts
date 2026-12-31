@@ -50,7 +50,7 @@ export class BreakpointConditionInputComponent implements OnChanges {
       return;
     }
     // when the line number changes, update the condition
-    this.condition = this.udfDebugService.getCondition(this.operatorId, this.lineNum!) ?? "";
+    this.condition = this.udfDebugService.getCondition(this.operatorId, this.lineNum!);
 
     // update position
     const layoutInfo = this.monacoEditor.getLayoutInfo();

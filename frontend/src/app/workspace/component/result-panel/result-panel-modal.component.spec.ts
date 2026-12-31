@@ -53,7 +53,7 @@ describe("RowModalComponent", () => {
       imports: [RowModalComponent, HttpClientTestingModule],
       providers: [
         { provide: NZ_MODAL_DATA, useValue: { operatorId: "op-1", rowIndex: 3 } },
-        { provide: NzModalRef, useValue: { getConfig: () => ({}), close: vi.fn() } },
+        { provide: NzModalRef, useValue: {} },
         { provide: WorkflowResultService, useValue: workflowResultServiceSpy },
         { provide: PanelResizeService, useValue: resizeServiceSpy },
       ],
@@ -94,8 +94,6 @@ describe("RowModalComponent", () => {
 
   it("should use data URL directly without fetching for base64 media", () => {
     const dataUrl = "data:image/png;base64,abc123";
-    (component as any).buildRowEntries({ img: dataUrl });
-    httpMock.expectNone(`${AppSettings.getApiEndpoint()}/huggingface/media-proxy`);
     const entry = (component as any).buildRowEntries({ img: dataUrl })[0];
     expect(entry.mediaSrc).toBe(dataUrl);
     expect(entry.isImage).toBe(true);
@@ -117,7 +115,6 @@ describe("RowModalComponent", () => {
 
     expect(createObjectURLSpy).toHaveBeenCalled();
     expect(entry.mediaSrc).toBe("blob:fake-url");
-    createObjectURLSpy.mockRestore();
   });
 
   it("should fall back to the text view (not the raw remote URL) when media-proxy request fails", () => {
@@ -149,7 +146,6 @@ describe("RowModalComponent", () => {
     component.ngOnDestroy();
     expect(revokeSpy).toHaveBeenCalledWith("blob:url-1");
     expect(revokeSpy).toHaveBeenCalledWith("blob:url-2");
-    revokeSpy.mockRestore();
   });
 
   // #8727: the modal is reused across rows — the footer's < / > buttons mutate
@@ -165,7 +161,6 @@ describe("RowModalComponent", () => {
     expect(revokeSpy).toHaveBeenCalledWith("blob:row-3-a");
     expect(revokeSpy).toHaveBeenCalledWith("blob:row-3-b");
     expect((component as any).allocatedBlobUrls).toEqual([]);
-    revokeSpy.mockRestore();
   });
 
   it("should ignore a previous row's response that arrives after navigating away", () => {
@@ -209,7 +204,6 @@ describe("RowModalComponent", () => {
     // write its media into the row now on screen.
     expect(req.cancelled).toBe(true);
     expect(createObjectURLSpy).not.toHaveBeenCalled();
-    createObjectURLSpy.mockRestore();
   });
 
   it("prettyRowJson should return pretty-printed JSON of currentDisplayRowData", () => {
@@ -252,7 +246,6 @@ describe("RowModalComponent", () => {
     component.copyText("hello world");
     await new Promise(r => setTimeout(r, 0));
     expect(successSpy).toHaveBeenCalledWith("Copied to clipboard");
-    successSpy.mockRestore();
   });
 
   it("should call notificationService.error on clipboard copy failure", async () => {
@@ -266,7 +259,6 @@ describe("RowModalComponent", () => {
     component.copyText("hello world");
     await new Promise(r => setTimeout(r, 0));
     expect(errorSpy).toHaveBeenCalledWith("Failed to copy");
-    errorSpy.mockRestore();
   });
 });
 
@@ -281,12 +273,11 @@ describe("RowModalComponent (with pre-loaded rowData)", () => {
       imports: [RowModalComponent, HttpClientTestingModule],
       providers: [
         { provide: NZ_MODAL_DATA, useValue: { operatorId: "op-2", rowIndex: 0, rowData } },
-        { provide: NzModalRef, useValue: { getConfig: () => ({}), close: vi.fn() } },
+        { provide: NzModalRef, useValue: {} },
         {
           provide: WorkflowResultService,
           useValue: { getPortPaginatedResultService: vi.fn().mockReturnValue(null) },
         },
-        { provide: PanelResizeService, useValue: { pageSize: 10 } },
       ],
     }).compileComponents();
 
@@ -332,12 +323,11 @@ describe("RowModalComponent (with pre-loaded remote media)", () => {
       imports: [RowModalComponent, HttpClientTestingModule],
       providers: [
         { provide: NZ_MODAL_DATA, useValue: { operatorId: "op-3", rowIndex: 0, rowData: { img: remoteUrl } } },
-        { provide: NzModalRef, useValue: { getConfig: () => ({}), close: vi.fn() } },
+        { provide: NzModalRef, useValue: {} },
         {
           provide: WorkflowResultService,
           useValue: { getPortPaginatedResultService: vi.fn().mockReturnValue(null) },
         },
-        { provide: PanelResizeService, useValue: { pageSize: 10 } },
       ],
     }).compileComponents();
 
@@ -352,7 +342,7 @@ describe("RowModalComponent (with pre-loaded remote media)", () => {
   });
 
   it("should load the first row's remote media even with no pagination service to refetch it", () => {
-    const createObjectURLSpy = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:preloaded");
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:preloaded");
     const req = httpMock.expectOne(
       `${AppSettings.getApiEndpoint()}/huggingface/media-proxy?url=${encodeURIComponent(remoteUrl)}`
     );
@@ -361,7 +351,6 @@ describe("RowModalComponent (with pre-loaded remote media)", () => {
     req.flush(new Blob(["img"], { type: "image/png" }));
 
     expect(component.rowEntries.find(e => e.key === "img")?.mediaSrc).toBe("blob:preloaded");
-    createObjectURLSpy.mockRestore();
   });
 });
 
@@ -381,12 +370,11 @@ describe("RowModalComponent (template rendering)", () => {
       imports: [RowModalComponent, HttpClientTestingModule],
       providers: [
         { provide: NZ_MODAL_DATA, useValue: { operatorId: "op-3", rowIndex: 0, rowData } },
-        { provide: NzModalRef, useValue: { getConfig: () => ({}), close: vi.fn() } },
+        { provide: NzModalRef, useValue: {} },
         {
           provide: WorkflowResultService,
           useValue: { getPortPaginatedResultService: vi.fn().mockReturnValue(null) },
         },
-        { provide: PanelResizeService, useValue: { pageSize: 10 } },
       ],
     }).compileComponents();
 
@@ -438,6 +426,5 @@ describe("RowModalComponent (template rendering)", () => {
     videoEntryButton.triggerEventHandler("click", null);
 
     expect(copyTextSpy).toHaveBeenCalledWith(rowData.video);
-    copyTextSpy.mockRestore();
   });
 });

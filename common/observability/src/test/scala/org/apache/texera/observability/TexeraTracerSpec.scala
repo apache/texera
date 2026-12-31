@@ -33,9 +33,4 @@ class TexeraTracerSpec extends AnyFlatSpec with Matchers {
     span should not be null
     span.end()
   }
-
-  "TexeraTracer.tracer" should "be stable across calls (same instrumentation scope)" in {
-    TexeraTracer.tracer should not be null
-    TexeraTracer.tracer should not be null
-  }
 }

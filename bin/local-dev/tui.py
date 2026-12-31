@@ -1308,9 +1308,7 @@ class LocalDevApp(App):
         for name, phase in active.items():
             # Skip if the poller has already declared the service running —
             # don't fight the steady-state render.
-            svc = SERVICES_BY_NAME.get(name)
-            if svc is None:
-                continue
+            svc = SERVICES_BY_NAME[name]
             if svc.type == "docker":
                 ds, dstatus = self.live.docker.get(name, ("", ""))
                 if docker_state(ds, dstatus) == "running":
@@ -1745,7 +1743,7 @@ class LocalDevApp(App):
     # Enter on a focused row works too (keyboard equivalent of double-click).
     def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
         svc = str(event.row_key.value) if event.row_key.value else ""
-        if svc and svc in SERVICES_BY_NAME:
+        if svc:
             self._spawn_logs(svc)
 
 

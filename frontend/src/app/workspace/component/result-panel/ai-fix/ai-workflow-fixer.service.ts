@@ -213,6 +213,11 @@ export class AiWorkflowFixerService {
       .getExecutionStateStream()
       .pipe(
         filter(event => TERMINAL_STATES.has(event.current.state)),
+        // A run that ends while still queued never ran, so the shown error is still current,
+        // unless that run is the re-run of an applied fix.
+        filter(
+          event => event.previous.state !== ExecutionState.Queued || this.stateSubject.getValue().status === "applied"
+        ),
         // applyFix kills a live execution before it writes; that kill must not wipe the
         // state the apply is in the middle of publishing.
         filter(() => this.stateSubject.getValue().status !== "applying")
@@ -478,6 +483,11 @@ export class AiWorkflowFixerService {
     // run is killed on their behalf and they wait fifteen seconds to hear it would not stop.
     if (this.workflowActionService.getWorkflowMetadata().readonly) {
       throw new Error("this workflow is read-only, so the fix cannot be written");
+    }
+    // A queued run may belong to a co-editor, and killing it would lose its queue position.
+    // Let the user stop it.
+    if (this.executeWorkflowService.getExecutionState().state === ExecutionState.Queued) {
+      throw new Error("a run is waiting in the computing unit's queue; stop it, then apply the fix");
     }
     // The lock has other causes -- loading, a version preview -- and killing then both fails
     // and reports the wrong reason.

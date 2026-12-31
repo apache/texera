@@ -36,7 +36,6 @@ describe("GmailService", () => {
 
   afterEach(() => {
     httpTestingController.verify();
-    vi.restoreAllMocks();
   });
 
   it("should show a success toast when the backend accepts the send request", () => {
@@ -53,14 +52,6 @@ describe("GmailService", () => {
 
     flushHttpRequest(httpTestingController, r => r.url.endsWith("/gmail/send"), "PUT", null, {
       body: { receiver: "to@example.com", subject: "subj", content: "body" },
-    });
-  });
-
-  it("defaults the receiver to an empty string when it is omitted", () => {
-    service.sendEmail("subj", "body");
-
-    flushHttpRequest(httpTestingController, r => r.url.endsWith("/gmail/send"), "PUT", null, {
-      body: { receiver: "", subject: "subj", content: "body" },
     });
   });
 

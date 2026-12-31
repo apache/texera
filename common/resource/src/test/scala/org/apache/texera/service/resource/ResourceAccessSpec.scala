@@ -20,10 +20,11 @@ package org.apache.texera.service.resource
 
 import jakarta.ws.rs.{BadRequestException, ForbiddenException}
 import org.apache.texera.dao.MockTexeraDB
-import org.apache.texera.dao.jooq.generated.enums.{PrivilegeEnum, UserRoleEnum}
+import org.apache.texera.dao.TestRows.{newDataset, newUser}
+import org.apache.texera.dao.jooq.generated.enums.PrivilegeEnum
 import org.apache.texera.dao.jooq.generated.tables.DatasetUserAccess.DATASET_USER_ACCESS
 import org.apache.texera.dao.jooq.generated.tables.daos.{DatasetDao, DatasetUserAccessDao, UserDao}
-import org.apache.texera.dao.jooq.generated.tables.pojos.{Dataset, DatasetUserAccess, User}
+import org.apache.texera.dao.jooq.generated.tables.pojos.{Dataset, DatasetUserAccess}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import org.scalatest.{BeforeAndAfterAll, BeforeAndAfterEach}
@@ -40,29 +41,11 @@ class ResourceAccessSpec
 
   private val resource = ResourceTables.Dataset
 
-  private def newUser(name: String): User = {
-    val user = new User
-    user.setName(name)
-    user.setEmail(s"$name@test.com")
-    user.setRole(UserRoleEnum.REGULAR)
-    user
-  }
-
   private val owner = newUser("owner")
   private val grantee = newUser("grantee")
   private val stranger = newUser("stranger")
 
-  private def newDataset(name: String, isPublic: Boolean): Dataset = {
-    val dataset = new Dataset
-    dataset.setName(name)
-    dataset.setRepositoryName(name)
-    dataset.setIsPublic(isPublic)
-    dataset.setIsDownloadable(true)
-    dataset.setDescription("")
-    dataset
-  }
-
-  private val privateDataset = newDataset("private-dataset", isPublic = false)
+  private val privateDataset = newDataset("private-dataset")
   private val publicDataset = newDataset("public-dataset", isPublic = true)
 
   private def did: Integer = privateDataset.getDid

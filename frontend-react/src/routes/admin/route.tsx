@@ -17,12 +17,15 @@
  * under the License.
  */
 
-// Minimal entry for the test-only build configuration. The unit-test
-// builder uses the buildTarget's `main` to seed the bundle graph; pointing
-// it at the real `main.ts` pulls AppModule (and every component declared
-// there) into the spec compile, surfacing template type-check failures
-// for components that no active spec actually references. This stub
-// keeps the bundle graph minimal so only the modules each spec imports
-// directly get compiled. Tests' Angular setup is provided by the unit-test
-// builder itself (TestBed init).
-export {};
+import { createFileRoute, redirect } from "@tanstack/react-router";
+import { getSession, isAdmin } from "@/lib/session";
+
+/**
+ * The parent of the pages under /admin, which only an admin may open. As Angular's AdminGuardService does, it
+ * sends anyone else to the workflows page, a page of the Angular app, which asks a signed-out visitor to sign in.
+ */
+export const Route = createFileRoute("/admin")({
+  beforeLoad: () => {
+    if (!isAdmin(getSession())) redirect({ href: "/user/workflow", reloadDocument: true, throw: true });
+  },
+});

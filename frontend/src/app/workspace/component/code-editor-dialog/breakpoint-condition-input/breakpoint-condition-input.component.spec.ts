@@ -76,7 +76,6 @@ describe("BreakpointConditionInputComponent", () => {
    */
   describe("popup placement", () => {
     it("writes both css offsets when the target line changes", () => {
-      mockUdfDebugService.getCondition.mockReturnValue("x > 1");
       component.lineNum = 3;
       const changes: SimpleChanges = {
         lineNum: { currentValue: 3, previousValue: 1, firstChange: false, isFirstChange: () => false },
@@ -93,7 +92,6 @@ describe("BreakpointConditionInputComponent", () => {
       // glyph margin reports 0. The remaining terms stay non-zero (line bottom
       // 40, scrollTop 5), so a stub that simply returned 0 everywhere would not
       // produce the numbers asserted below.
-      mockUdfDebugService.getCondition.mockReturnValue("x > 1");
       component.monacoEditor = {
         getLayoutInfo: () => ({ glyphMarginLeft: 0 }),
         getDomNode: () => undefined,
@@ -112,23 +110,6 @@ describe("BreakpointConditionInputComponent", () => {
       expect(component.topPosition).toBe("35px");
       // left: 0 (no rect) + 0 (glyph margin) - 160 (popup width)
       expect(component.leftPosition).toBe("-160px");
-    });
-
-    it("defaults the condition to empty when the debugger holds none for that line", () => {
-      mockUdfDebugService.getCondition.mockReturnValue(undefined as unknown as string);
-      component.lineNum = 4;
-      const changes: SimpleChanges = {
-        lineNum: { currentValue: 4, previousValue: 1, firstChange: false, isFirstChange: () => false },
-      };
-      // Seed a stale value first. `condition` initialises to "" on the class, so
-      // without this the assertion below would also hold if ngOnChanges never
-      // assigned anything at all -- it has to observe an overwrite.
-      component.condition = "stale from the previous line";
-
-      component.ngOnChanges(changes);
-
-      // An unset breakpoint yields an empty box, not "undefined" in the input.
-      expect(component.condition).toBe("");
     });
   });
 

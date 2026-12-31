@@ -31,12 +31,7 @@ class CartesianProductOpExecSpec extends AnyFlatSpec with BeforeAndAfter {
   var opDesc: CartesianProductOpDesc = _
 
   def generate_tuple(schema: Schema, value: Option[Int]): Tuple = {
-    Tuple
-      .builder(schema)
-      .addSequentially(
-        (1 to schema.getAttributes.length).map(_ => value.map(_.toString).orNull).toArray
-      )
-      .build()
+    Tuple(schema, Array.fill[Any](schema.getAttributes.length)(value.map(_.toString).orNull))
   }
 
   def generate_schema(

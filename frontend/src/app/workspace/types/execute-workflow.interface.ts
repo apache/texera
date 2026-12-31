@@ -157,6 +157,8 @@ export function isNotInExecution(state: ExecutionState) {
 
 export enum ExecutionState {
   Uninitialized = "Uninitialized",
+  // Waiting in the computing unit's queue for a free slot. Becomes Initializing when it starts.
+  Queued = "Queued",
   Initializing = "Initializing",
   Running = "Running",
   Pausing = "Pausing",
@@ -180,6 +182,11 @@ export type ExecutionStateInfo = Readonly<
         | ExecutionState.Recovering;
     }
   | {
+      state: ExecutionState.Queued;
+      // 1-based queue position.
+      position: number;
+    }
+  | {
       state: ExecutionState.Paused;
       currentTuples: Readonly<Record<string, OperatorCurrentTuples>>;
     }
@@ -191,3 +198,8 @@ export type ExecutionStateInfo = Readonly<
       errorMessages: ReadonlyArray<WorkflowFatalError>;
     }
 >;
+
+/** "Queued #<position>" for a queued run, else undefined. */
+export function queuedLabel(info: ExecutionStateInfo): string | undefined {
+  return info.state === ExecutionState.Queued ? `Queued #${info.position}` : undefined;
+}

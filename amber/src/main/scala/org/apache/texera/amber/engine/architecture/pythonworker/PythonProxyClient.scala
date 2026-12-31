@@ -185,14 +185,13 @@ class PythonProxyClient(portNumberPromise: Promise[Int], val actorId: ActorVirtu
   private def sendControl(
       from: ChannelIdentity,
       payload: DirectControlMessagePayload
-  ): Result = {
+  ): Unit = {
     var payloadV2 = DirectControlMessagePayloadV2.defaultInstance
     payloadV2 = payload match {
       case c: ControlInvocation =>
         payloadV2.withControlInvocation(c)
       case r: ReturnInvocation =>
         payloadV2.withReturnInvocation(r)
-      case _ => ???
     }
     val controlMessage = PythonControlMessage(from, payloadV2)
     val action: Action = new Action("control", controlMessage.toByteArray)
@@ -201,12 +200,12 @@ class PythonProxyClient(portNumberPromise: Promise[Int], val actorId: ActorVirtu
 
   private def sendActorCommand(
       command: ActorCommand
-  ): Result = {
+  ): Unit = {
     val action: Action = new Action("actor", PythonActorMessage(command).toByteArray)
     sendCreditedAction(action)
   }
 
-  private def sendCreditedAction(action: Action) = {
+  private def sendCreditedAction(action: Action): Unit = {
     logger.debug(s"sending ${action.getType} message")
     // Arrow allows multiple results from the Action call return as a stream (interator).
     // In Arrow 11, it alerts if the results are not consumed fully.
@@ -221,8 +220,6 @@ class PythonProxyClient(portNumberPromise: Promise[Int], val actorId: ActorVirtu
     logger.debug(s"action ${action.getType} updated queue size $pythonQueueInMemSize")
     // However, we will only expect exactly one result for now.
     assert(!results.hasNext)
-
-    result
   }
 
   private def writeArrowStream(
@@ -265,7 +262,6 @@ class PythonProxyClient(portNumberPromise: Promise[Int], val actorId: ActorVirtu
       flightClient.close()
     } catch {
       case _: NullPointerException =>
-        running = false
         logger.warn(
           s"Unable to close the flight client because it is null"
         )

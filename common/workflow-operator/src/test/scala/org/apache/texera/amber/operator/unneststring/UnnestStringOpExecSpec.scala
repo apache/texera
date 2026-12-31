@@ -29,12 +29,7 @@ class UnnestStringOpExecSpec extends AnyFlatSpec {
     .add(new Attribute("field2", AttributeType.INTEGER))
     .add(new Attribute("field3", AttributeType.STRING))
 
-  private val tuple: Tuple = Tuple
-    .builder(tupleSchema)
-    .add(new Attribute("field1", AttributeType.STRING), "a-b-c")
-    .add(new Attribute("field2", AttributeType.INTEGER), 1)
-    .add(new Attribute("field3", AttributeType.STRING), "a")
-    .build()
+  private val tuple: Tuple = Tuple(tupleSchema, Array[Any]("a-b-c", 1, "a"))
 
   private def unnest(
       delimiter: String,
@@ -59,15 +54,8 @@ class UnnestStringOpExecSpec extends AnyFlatSpec {
   }
 
   // Runs the operator over one value and returns the pieces it emits.
-  private def unnestValue(delimiter: String, value: String): List[String] = {
-    val input = Tuple
-      .builder(tupleSchema)
-      .add(new Attribute("field1", AttributeType.STRING), value)
-      .add(new Attribute("field2", AttributeType.INTEGER), 1)
-      .add(new Attribute("field3", AttributeType.STRING), "a")
-      .build()
-    unnest(delimiter, "field1", input)
-  }
+  private def unnestValue(delimiter: String, value: String): List[String] =
+    unnest(delimiter, "field1", Tuple(tupleSchema, Array[Any](value, 1, "a")))
 
   it should "open" in {
     val opDesc = new UnnestStringOpDesc()
@@ -92,35 +80,17 @@ class UnnestStringOpExecSpec extends AnyFlatSpec {
   }
 
   it should "only contain split results that are not null" in {
-    val customTuple = Tuple
-      .builder(tupleSchema)
-      .add(new Attribute("field1", AttributeType.STRING), "//a//b/")
-      .add(new Attribute("field2", AttributeType.INTEGER), 1)
-      .add(new Attribute("field3", AttributeType.STRING), "a")
-      .build()
-    assert(unnest("/", targetTuple = customTuple) == List("a", "b"))
+    assert(unnestValue("/", "//a//b/") == List("a", "b"))
   }
 
   it should "produce no rows when the attribute is empty" in {
     // A blank CSV cell arrives as null. This used to throw a NullPointerException on
     // the toString instead of unnesting to nothing.
-    val customTuple = Tuple
-      .builder(tupleSchema)
-      .add(new Attribute("field1", AttributeType.STRING), null)
-      .add(new Attribute("field2", AttributeType.INTEGER), 1)
-      .add(new Attribute("field3", AttributeType.STRING), "a")
-      .build()
-    assert(unnest("-", targetTuple = customTuple).isEmpty)
+    assert(unnestValue("-", null).isEmpty)
   }
 
   it should "split by regex delimiter" in {
-    val customTuple = Tuple
-      .builder(tupleSchema)
-      .add(new Attribute("field1", AttributeType.STRING), "<>a<1>b<12>")
-      .add(new Attribute("field2", AttributeType.INTEGER), 1)
-      .add(new Attribute("field3", AttributeType.STRING), "a")
-      .build()
-    assert(unnest("<\\d*>", targetTuple = customTuple) == List("a", "b"))
+    assert(unnestValue("<\\d*>", "<>a<1>b<12>") == List("a", "b"))
   }
 
   // The presets the delimiter picker offers in regex mode, exactly as it stores them.

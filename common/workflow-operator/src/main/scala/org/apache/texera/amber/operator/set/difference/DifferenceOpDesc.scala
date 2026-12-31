@@ -20,7 +20,6 @@
 package org.apache.texera.amber.operator.set.difference
 
 import com.google.common.base.Preconditions
-import org.apache.texera.amber.core.executor.OpExecWithClassName
 import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
 import org.apache.texera.amber.core.workflow._
 import org.apache.texera.amber.operator.metadata.{OperatorGroupConstants, OperatorInfo}
@@ -31,15 +30,7 @@ class DifferenceOpDesc extends LogicalOp with StandaloneCodeGenerator {
       workflowId: WorkflowIdentity,
       executionId: ExecutionIdentity
   ): PhysicalOp = {
-    PhysicalOp
-      .oneToOnePhysicalOp(
-        workflowId,
-        executionId,
-        operatorIdentifier,
-        OpExecWithClassName("org.apache.texera.amber.operator.set.difference.DifferenceOpExec")
-      )
-      .withInputPorts(operatorInfo.inputPorts)
-      .withOutputPorts(operatorInfo.outputPorts)
+    executorPhysicalOp(workflowId, executionId, classOf[DifferenceOpExec], descString = "")
       .withPartitionRequirement(List(Option(HashPartition()), Option(HashPartition())))
       .withDerivePartition(_ => HashPartition())
       .withPropagateSchema(SchemaPropagationFunc(inputSchemas => {

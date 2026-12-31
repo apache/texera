@@ -17,7 +17,6 @@
  * under the License.
  */
 
-import { UntilDestroy } from "@ngneat/until-destroy";
 import {
   AfterViewInit,
   Component,
@@ -58,7 +57,6 @@ function countNodes(nodes: DatasetFileNode[]): number {
   return nodes.reduce((count, node) => count + 1 + countNodes(node.children ?? []), 0);
 }
 
-@UntilDestroy()
 @Component({
   selector: "texera-user-dataset-version-filetree",
   templateUrl: "./user-dataset-version-filetree.component.html",
@@ -154,8 +152,6 @@ export class UserDatasetVersionFiletreeComponent implements AfterViewInit, OnDes
 
   @Output()
   public deletedTreeNode = new EventEmitter<DatasetFileNode>();
-
-  constructor() {}
 
   onNodeDeleted(node: DatasetFileNode): void {
     this.deletedTreeNode.emit(node);

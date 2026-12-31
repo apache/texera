@@ -73,7 +73,7 @@ describe("AgentService", () => {
   let httpMock: HttpTestingController;
   let selectedUnit: DashboardWorkflowComputingUnit | null;
   let selectedWarehouseId: number | undefined;
-  let notification: Record<"error" | "success" | "info" | "warning", ReturnType<typeof vi.fn>>;
+  let notification: Record<"error" | "info" | "warning", ReturnType<typeof vi.fn>>;
   let workflowPersist: { retrieveWorkflow: ReturnType<typeof vi.fn> };
 
   const apiAgent = {
@@ -113,7 +113,7 @@ describe("AgentService", () => {
   beforeEach(() => {
     selectedUnit = null;
     selectedWarehouseId = undefined;
-    notification = { error: vi.fn(), success: vi.fn(), info: vi.fn(), warning: vi.fn() };
+    notification = { error: vi.fn(), info: vi.fn(), warning: vi.fn() };
     workflowPersist = { retrieveWorkflow: vi.fn().mockReturnValue(of(stubWorkflow)) };
     TestBed.configureTestingModule({
       imports: [HttpClientTestingModule],
@@ -140,10 +140,6 @@ describe("AgentService", () => {
 
   afterEach(() => {
     httpMock.verify();
-    // Belt and braces: TestBed rebuilds the injector per test, so the spies installed
-    // on the service's own collaborators are already discarded with it. This keeps the
-    // spec safe if any of them ever moves to a shared provider.
-    vi.restoreAllMocks();
   });
 
   describe("createAgent", () => {
@@ -173,7 +169,6 @@ describe("AgentService", () => {
       expect(req.request.body.computingUnitId).toEqual(7);
       expect(req.request.body.userToken).toBeUndefined();
       expect(req.request.headers.get("X-Agent-Workflow-Id")).toEqual("42");
-      req.flush(apiAgent);
     });
   });
 
@@ -444,12 +439,6 @@ describe("AgentService", () => {
       vi.stubGlobal("WebSocket", FakeWebSocket);
     });
 
-    afterEach(() => {
-      vi.unstubAllGlobals();
-      vi.useRealTimers();
-      vi.restoreAllMocks();
-    });
-
     describe("activateAgent / deactivateAgent", () => {
       it("returns false for unknown agents and opens no socket", () => {
         expect(service.activateAgent("nope")).toBe(false);
@@ -471,16 +460,12 @@ describe("AgentService", () => {
         // The agent service opens the socket only for the agent's owner; a browser cannot set
         // headers on a WebSocket, so the token has to travel in the URL.
         localStorage.setItem(TOKEN_KEY, "header.payload.signature+/=");
-        try {
-          seedAgent("agent-1");
-          service.activateAgent("agent-1");
+        seedAgent("agent-1");
+        service.activateAgent("agent-1");
 
-          const url = new URL(FakeWebSocket.latest().url);
-          expect(url.pathname).toBe("/api/agents/agent-1/react");
-          expect(url.searchParams.get("access-token")).toBe("header.payload.signature+/=");
-        } finally {
-          localStorage.removeItem(TOKEN_KEY);
-        }
+        const url = new URL(FakeWebSocket.latest().url);
+        expect(url.pathname).toBe("/api/agents/agent-1/react");
+        expect(url.searchParams.get("access-token")).toBe("header.payload.signature+/=");
       });
 
       it("closes the socket and recreates stopPolling$ on deactivate, then reconnects on activate", () => {
@@ -1211,8 +1196,6 @@ describe("AgentService", () => {
         workflowPersist.retrieveWorkflow.mockClear();
         vi.advanceTimersByTime(3000);
         expect(workflowPersist.retrieveWorkflow).not.toHaveBeenCalled();
-
-        service.deactivateAgent("agent-1");
       });
 
       it("polls again after an unexpected close, since the reconnect snapshot carries no workflow", () => {
@@ -1245,8 +1228,6 @@ describe("AgentService", () => {
         vi.advanceTimersByTime(1000);
         expect(workflowPersist.retrieveWorkflow).toHaveBeenCalledWith(42);
         expect(workflow).toBe(stubWorkflow);
-
-        service.deactivateAgent("agent-1");
       });
 
       it("swallows polling errors and keeps the interval alive", () => {
@@ -1265,8 +1246,6 @@ describe("AgentService", () => {
         workflowPersist.retrieveWorkflow.mockReturnValue(of(stubWorkflow));
         vi.advanceTimersByTime(1000);
         expect(workflow).toBe(stubWorkflow);
-
-        service.deactivateAgent("agent-1");
       });
     });
   });
@@ -1339,19 +1318,16 @@ describe("AgentService", () => {
       service.getAgentSettings("agent-1").subscribe();
       const settingsReq = httpMock.expectOne(r => r.url === "/api/agents/agent-1/settings");
       expect(settingsReq.request.headers.get("X-Agent-Workflow-Id")).toBe("42");
-      settingsReq.flush({ maxSteps: 5 });
 
       service.getSystemInfo("agent-1").subscribe();
       const sysReq = httpMock.expectOne(r => r.url === "/api/agents/agent-1/system-info");
       expect(sysReq.request.headers.get("X-Agent-Workflow-Id")).toBe("42");
-      sysReq.flush({ systemPrompt: "p", tools: [] });
     });
 
     it("omits the header when no workflow is associated", () => {
       service.getAgentSettings("agent-2").subscribe();
       const req = httpMock.expectOne(r => r.url === "/api/agents/agent-2/settings");
       expect(req.request.headers.get("X-Agent-Workflow-Id")).toBeNull();
-      req.flush({});
     });
 
     it("falls back to the documented default settings when the fetch fails", () => {
@@ -1695,7 +1671,6 @@ describe("AgentService", () => {
       service.stopGeneration("agent-1");
 
       expect(errSpy).toHaveBeenCalledWith("Failed to send stop command:", expect.any(Error));
-      errSpy.mockRestore();
     });
 
     it("logs when the REST fallback fails", () => {
@@ -1710,7 +1685,6 @@ describe("AgentService", () => {
         .flush("boom", { status: 500, statusText: "Server Error" });
 
       expect(errSpy).toHaveBeenCalledWith("Error stopping agent agent-1:", expect.anything());
-      errSpy.mockRestore();
     });
   });
 
@@ -1729,7 +1703,6 @@ describe("AgentService", () => {
       service.getAgentSettings("agent-1").subscribe();
       const req = httpMock.expectOne(r => r.url === "/api/agents/agent-1/settings");
       expect(req.request.headers.get("X-Agent-Workflow-Id")).toBe("55");
-      req.flush({});
     });
   });
 });

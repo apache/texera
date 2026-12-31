@@ -22,7 +22,14 @@ package org.apache.texera.amber.translator.verify
 import com.fasterxml.jackson.databind.node.ObjectNode
 import com.typesafe.scalalogging.LazyLogging
 import org.apache.texera.amber.core.executor.{ExecFactory, OpExecWithClassName, OperatorExecutor}
-import org.apache.texera.amber.core.tuple.{AttributeType, LargeBinary, Schema, Tuple, TupleLike}
+import org.apache.texera.amber.core.tuple.{
+  Attribute,
+  AttributeType,
+  LargeBinary,
+  Schema,
+  Tuple,
+  TupleLike
+}
 import org.apache.texera.amber.core.virtualidentity.{
   ExecutionIdentity,
   PhysicalOpIdentity,
@@ -350,6 +357,22 @@ object OpExecHarness extends LazyLogging {
   * supported types (STRING / INTEGER / LONG / DOUBLE / BOOLEAN).
   */
 object TupleIO {
+
+  /** Builds tuples of the given typed columns from the rows as they are and writes
+    * them with [[writeTuples]], schema sidecar included. Returns `path`.
+    */
+  def writeRows(path: Path, columns: Seq[(String, AttributeType)], rows: Seq[Seq[Any]]): Path = {
+    val schema = new Schema(columns.map { case (name, kind) => new Attribute(name, kind) }: _*)
+    val tuples = rows.map { row =>
+      val builder = Tuple.builder(schema)
+      columns.zip(row).foreach {
+        case ((name, _), value) => builder.add(schema.getAttribute(name), value)
+      }
+      builder.build()
+    }
+    writeTuples(path, tuples.iterator, schema)
+    path
+  }
 
   private def sidecar(path: Path): Path =
     path.resolveSibling(path.getFileName.toString + ".schema.json")

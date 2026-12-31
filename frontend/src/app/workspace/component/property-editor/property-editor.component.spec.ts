@@ -73,10 +73,6 @@ describe("PropertyEditorComponent", () => {
     // perpetually unstable, so awaiting it hangs teardown and leaves TestBed un-reset
     // (causing "test module already instantiated" on the next spec). Destroy synchronously.
     fixture.destroy();
-    vi.restoreAllMocks();
-    localStorage.removeItem("right-panel-width");
-    localStorage.removeItem("right-panel-height");
-    localStorage.removeItem("right-panel-style");
   });
 
   // An overlay opened inside follows this panel's scrolling only once the scroller is registered
@@ -114,7 +110,6 @@ describe("PropertyEditorComponent", () => {
   it("restores the docked panel's saved placement when persistPlacement is on", () => {
     localStorage.setItem("right-panel-style", "width: 321px;");
     const container = document.getElementById("right-container")!;
-    container.style.cssText = "";
 
     component.ngOnInit();
 
@@ -237,8 +232,6 @@ describe("PropertyEditorComponent", () => {
     workflowActionService.addOperator(mockScanPredicate, mockPoint);
     jointGraphWrapper.highlightOperators(mockScanPredicate.operatorID);
 
-    fixture.detectChanges();
-
     expect(component.currentComponent).toBe(OperatorPropertyEditFrameComponent);
     expect(component.componentInputs).toEqual({
       currentOperatorId: mockScanPredicate.operatorID,
@@ -249,7 +242,6 @@ describe("PropertyEditorComponent", () => {
     // unhighlight the operator
     jointGraphWrapper.unhighlightOperators(mockScanPredicate.operatorID);
     expect(jointGraphWrapper.getCurrentHighlightedOperatorIDs()).toEqual([]);
-    fixture.detectChanges();
 
     // check if the clearPropertyEditor called after the operator
     //  is unhighlighted has correctly updated the variables
@@ -272,7 +264,6 @@ describe("PropertyEditorComponent", () => {
     // assert that multiple operators are highlighted
     expect(jointGraphWrapper.getCurrentHighlightedOperatorIDs()).toContain(mockResultPredicate.operatorID);
     expect(jointGraphWrapper.getCurrentHighlightedOperatorIDs()).toContain(mockScanPredicate.operatorID);
-    fixture.detectChanges();
 
     // expect that the property editor is cleared
     expect(component.currentComponent).toBeNull();
@@ -287,7 +278,6 @@ describe("PropertyEditorComponent", () => {
 
     // highlight the first operator
     jointGraphWrapper.highlightOperators(mockScanPredicate.operatorID);
-    fixture.detectChanges();
 
     // check the variables
     expect(component.currentComponent).toBe(OperatorPropertyEditFrameComponent);
@@ -299,13 +289,11 @@ describe("PropertyEditorComponent", () => {
 
     // unhighlight the operator
     jointGraphWrapper.unhighlightOperators(mockScanPredicate.operatorID);
-    fixture.detectChanges();
 
     expect(component.currentComponent).toBeNull();
 
     // highlight the second operator
     jointGraphWrapper.highlightOperators(mockResultPredicate.operatorID);
-    fixture.detectChanges();
 
     expect(component.currentComponent).toBe(OperatorPropertyEditFrameComponent);
     expect(component.componentInputs).toEqual({
@@ -326,7 +314,6 @@ describe("PropertyEditorComponent", () => {
     workflowActionService.addOperator(mockScanPredicate, mockPoint);
 
     jointGraphWrapper.highlightOperators(mockScanPredicate.operatorID);
-    fixture.detectChanges();
     expect(component.componentInputs).toEqual({
       currentOperatorId: mockScanPredicate.operatorID,
       exposeChoosing: false,
@@ -334,7 +321,6 @@ describe("PropertyEditorComponent", () => {
     });
 
     jointGraphWrapper.unhighlightOperators(mockScanPredicate.operatorID);
-    fixture.detectChanges();
 
     expect(component.currentComponent).toBeNull();
     expect(awareness).not.toHaveBeenCalledWith("currentlyEditing", undefined);
@@ -347,7 +333,6 @@ describe("PropertyEditorComponent", () => {
     const port = { operatorID: mockScanPredicate.operatorID, portID: mockScanPredicate.outputPorts[0].portID };
 
     jointGraphWrapper.highlightPorts(port);
-    fixture.detectChanges();
 
     expect(jointGraphWrapper.getCurrentHighlightedPortIDs()).toEqual([port]);
     expect(component.currentComponent).toBe(PortPropertyEditFrameComponent);
@@ -361,14 +346,12 @@ describe("PropertyEditorComponent", () => {
 
     // start on the operator frame
     jointGraphWrapper.highlightOperators(mockScanPredicate.operatorID);
-    fixture.detectChanges();
     expect(component.currentComponent).toBe(OperatorPropertyEditFrameComponent);
 
     // moving the highlight to one of its ports swaps the frame
     const port = { operatorID: mockScanPredicate.operatorID, portID: mockScanPredicate.outputPorts[0].portID };
     jointGraphWrapper.unhighlightOperators(mockScanPredicate.operatorID);
     jointGraphWrapper.highlightPorts(port);
-    fixture.detectChanges();
 
     expect(jointGraphWrapper.getCurrentHighlightedOperatorIDs()).toEqual([]);
     expect(component.currentComponent).toBe(PortPropertyEditFrameComponent);
@@ -389,12 +372,10 @@ describe("PropertyEditorComponent", () => {
     // highlight the link first; highlighting a port afterwards does not clear the link,
     // so both a link and a port end up highlighted -> the port branch guard fails
     jointGraphWrapper.highlightLinks(mockScanResultLink.linkID);
-    fixture.detectChanges();
     expect(component.currentComponent).toBeNull();
 
     const port = { operatorID: mockScanPredicate.operatorID, portID: mockScanPredicate.outputPorts[0].portID };
     jointGraphWrapper.highlightPorts(port);
-    fixture.detectChanges();
 
     expect(jointGraphWrapper.getCurrentHighlightedLinkIDs()).toEqual([mockScanResultLink.linkID]);
     expect(jointGraphWrapper.getCurrentHighlightedPortIDs()).toEqual([port]);
@@ -408,11 +389,9 @@ describe("PropertyEditorComponent", () => {
     // add and highlight an operator, then unhighlight to fall into the "clear" branch
     workflowActionService.addOperator(mockScanPredicate, mockPoint);
     jointGraphWrapper.highlightOperators(mockScanPredicate.operatorID);
-    fixture.detectChanges();
     awarenessSpy.mockClear();
 
     jointGraphWrapper.unhighlightOperators(mockScanPredicate.operatorID);
-    fixture.detectChanges();
 
     expect(component.currentComponent).toBeNull();
     expect(awarenessSpy).toHaveBeenCalledWith("currentlyEditing", undefined);
@@ -424,13 +403,11 @@ describe("PropertyEditorComponent", () => {
     // establish the operator frame while the graph is syncing
     workflowActionService.addOperator(mockScanPredicate, mockPoint);
     jointGraphWrapper.highlightOperators(mockScanPredicate.operatorID);
-    fixture.detectChanges();
     expect(component.currentComponent).toBe(OperatorPropertyEditFrameComponent);
 
     // turn off graph sync -> the filter guard should reject every subsequent highlight event
     workflowActionService.getTexeraGraph().setSyncTexeraGraph(false);
     jointGraphWrapper.unhighlightOperators(mockScanPredicate.operatorID);
-    fixture.detectChanges();
 
     // the graph state changed (nothing highlighted) but the panel did not react to it
     expect(jointGraphWrapper.getCurrentHighlightedOperatorIDs()).toEqual([]);
@@ -528,7 +505,6 @@ describe("PropertyEditorComponent", () => {
   }));
 
   it("ngOnDestroy should persist width/height but skip the style when the right-container is missing", () => {
-    localStorage.removeItem("right-panel-style");
     component.width = 137;
     component.height = 246;
     // The panel looks for the container inside its own host, so "missing" means gone from there.
@@ -555,9 +531,6 @@ describe("PropertyEditorComponent", () => {
   });
 
   it("should fall back to default dimensions when localStorage has no persisted size", () => {
-    localStorage.removeItem("right-panel-width");
-    localStorage.removeItem("right-panel-height");
-
     const freshFixture = TestBed.createComponent(PropertyEditorComponent);
     try {
       expect(freshFixture.componentInstance.width).toBe(260);
@@ -581,7 +554,6 @@ describe("PropertyEditorComponent", () => {
       const items = dockedItems();
       expect(items).toHaveLength(1); // only the collapse arm renders while open
       items[0].click();
-      fixture.detectChanges();
 
       expect(component.width).toBe(0);
     });
@@ -596,7 +568,6 @@ describe("PropertyEditorComponent", () => {
       const items = dockedItems();
       expect(items).toHaveLength(1); // only the expand arm renders while collapsed
       items[0].click();
-      fixture.detectChanges();
 
       expect(component.width).toBe(280);
     });

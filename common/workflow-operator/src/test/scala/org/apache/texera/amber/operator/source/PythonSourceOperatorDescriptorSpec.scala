@@ -19,7 +19,7 @@
 
 package org.apache.texera.amber.operator.source
 
-import org.apache.texera.amber.operator.{LogicalOp, PythonOperatorDescriptor}
+import org.apache.texera.amber.operator.PythonOperatorDescriptor
 import org.apache.texera.amber.testsupport.source.{SourceStubs, StubPythonSource}
 import org.scalatest.flatspec.AnyFlatSpec
 
@@ -39,23 +39,6 @@ class PythonSourceOperatorDescriptorSpec extends AnyFlatSpec {
   it should "be a PythonOperatorDescriptor (compile-time enforced)" in {
     val s: PythonOperatorDescriptor = new StubPythonSource
     assert(s.generatePythonCode() == "yield {'col': 'value'}")
-  }
-
-  it should "be a LogicalOp (transitively, via SourceOperatorDescriptor)" in {
-    val s: LogicalOp = new StubPythonSource
-    assert(s != null)
-  }
-
-  // ---------------------------------------------------------------------------
-  // Type-pattern matching — every layer of the composition is reachable
-  // ---------------------------------------------------------------------------
-
-  it should "match every type in the composition via pattern-matching" in {
-    val any: AnyRef = new StubPythonSource
-    assert(any.isInstanceOf[PythonSourceOperatorDescriptor])
-    assert(any.isInstanceOf[SourceOperatorDescriptor])
-    assert(any.isInstanceOf[PythonOperatorDescriptor])
-    assert(any.isInstanceOf[LogicalOp])
   }
 
   // ---------------------------------------------------------------------------

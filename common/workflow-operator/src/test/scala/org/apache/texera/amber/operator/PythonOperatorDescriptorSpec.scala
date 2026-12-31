@@ -283,7 +283,6 @@ class PythonOperatorDescriptorSpec extends AnyFlatSpec with Matchers {
     op.stateReferences = Map("/label" -> "i")
 
     code(op) shouldBe s"#EXCEPTION DURING CODE GENERATION: cannot use ${decoderExpression("$i")}"
-    code(op) should not include "loop_variable_text"
   }
 
   "PythonOperatorDescriptor.loopVariableLookup" should

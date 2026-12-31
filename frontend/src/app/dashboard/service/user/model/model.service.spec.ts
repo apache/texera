@@ -135,7 +135,6 @@ describe("ModelService", () => {
       framework: "pytorch",
       format: "torchscript",
     });
-    req.flush({});
   });
 
   it("returns the created model to the caller", async () => {
@@ -157,30 +156,27 @@ describe("ModelService", () => {
     service.updateModelName(7, "new-name").subscribe();
     const rename = http.expectOne(`${API}/model/update/name`);
     expect(rename.request.body).toEqual({ mid: 7, name: "new-name" });
-    rename.flush({});
 
     service.updateModelDescription(7, "new description").subscribe();
     const describe = http.expectOne(`${API}/model/update/description`);
     expect(describe.request.body).toEqual({ mid: 7, description: "new description" });
-    describe.flush({});
   });
 
   it("reads a model from the authenticated or the public endpoint", () => {
     service.getModel(7).subscribe();
     const authenticated = http.expectOne(`${API}/model/7`);
     expect(authenticated.request.method).toBe("GET");
-    authenticated.flush({});
 
     service.getModel(7, false).subscribe();
-    http.expectOne(`${API}/model/public/7`).flush({});
+    http.expectOne(`${API}/model/public/7`);
   });
 
   it("lists versions from the endpoint matching the caller's login state", () => {
     service.retrieveModelVersionList(7).subscribe();
-    http.expectOne(`${API}/model/7/version/list`).flush([]);
+    http.expectOne(`${API}/model/7/version/list`);
 
     service.retrieveModelVersionList(7, false).subscribe();
-    http.expectOne(`${API}/model/7/publicVersion/list`).flush([]);
+    http.expectOne(`${API}/model/7/publicVersion/list`);
   });
 
   it("reads a version's root file nodes with its size", async () => {
@@ -190,7 +186,7 @@ describe("ModelService", () => {
     expect(await pending).toEqual(tree);
 
     service.retrieveModelVersionFileTree(7, 3, false).subscribe();
-    http.expectOne(`${API}/model/7/publicVersion/3/rootFileNodes`).flush(tree);
+    http.expectOne(`${API}/model/7/publicVersion/3/rootFileNodes`);
   });
 
   it("asks for exactly one of mvid or latest on a version zip", () => {
@@ -199,13 +195,11 @@ describe("ModelService", () => {
     const byId = http.expectOne(req => req.url === `${API}/model/7/versionZip`);
     expect(byId.request.params.get("mvid")).toBe("3");
     expect(byId.request.params.has("latest")).toBe(false);
-    byId.flush(new Blob());
 
     service.retrieveModelVersionZip(7).subscribe();
     const latest = http.expectOne(req => req.url === `${API}/model/7/versionZip`);
     expect(latest.request.params.get("latest")).toBe("true");
     expect(latest.request.params.has("mvid")).toBe(false);
-    latest.flush(new Blob());
   });
 
   it("fetches a single file by following the presigned url it is handed", async () => {
@@ -226,7 +220,7 @@ describe("ModelService", () => {
     http
       .expectOne(`${API}/model/public-presign-download?filePath=${encodeURIComponent("/model/a/m/v1/model.pt")}`)
       .flush({ presignedUrl: "http://rustfs/model.pt" });
-    http.expectOne("http://rustfs/model.pt").flush(new Blob());
+    http.expectOne("http://rustfs/model.pt");
   });
 
   it("reads the presigned cover url, which is null for a model without one", async () => {
@@ -258,12 +252,10 @@ describe("ModelService", () => {
     service.updateModelFramework(7, "onnx").subscribe();
     const framework = http.expectOne(`${API}/model/update/framework`);
     expect(framework.request.body).toEqual({ mid: 7, framework: "onnx" });
-    framework.flush({});
 
     service.updateModelFormat(7, "safetensors").subscribe();
     const format = http.expectOne(`${API}/model/update/format`);
     expect(format.request.body).toEqual({ mid: 7, format: "safetensors" });
-    format.flush({});
   });
 
   it("toggles publicity and downloadability without a payload", () => {
@@ -271,19 +263,16 @@ describe("ModelService", () => {
     const publicity = http.expectOne(`${API}/model/7/update/publicity`);
     expect(publicity.request.method).toBe("POST");
     expect(publicity.request.body).toEqual({});
-    publicity.flush({});
 
     service.updateModelDownloadable(7).subscribe();
     const downloadable = http.expectOne(`${API}/model/7/update/downloadable`);
     expect(downloadable.request.body).toEqual({});
-    downloadable.flush({});
   });
 
   it("points the cover at a path already committed to the model", () => {
     service.updateModelCoverImage(7, "v2/preview.png").subscribe();
     const req = http.expectOne(`${API}/model/7/update/cover`);
     expect(req.request.body).toEqual({ coverImage: "v2/preview.png" });
-    req.flush({});
   });
 
   it("lists the owners of the models the user can see", async () => {

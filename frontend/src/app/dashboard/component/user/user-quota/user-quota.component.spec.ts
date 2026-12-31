@@ -128,8 +128,6 @@ describe("UserQuotaComponent", () => {
     ({ fixture, component } = createQuotaComponent([{ provide: UserQuotaService, useValue: mockUserQuotaService }]));
   });
 
-  afterEach(() => vi.restoreAllMocks());
-
   it("should create", () => {
     fixture.detectChanges();
     expect(component).toBeTruthy();
@@ -183,7 +181,7 @@ describe("UserQuotaComponent", () => {
         [isoDaysAgo(20), 2],
         [isoDaysAgo(30), 3],
       ];
-      expect(component.aggregateData(data, 5)).toEqual(data);
+      expect(component.aggregateData(data)).toEqual(data);
     });
 
     it("aggregates by month when the data spans at least three months", () => {
@@ -197,14 +195,14 @@ describe("UserQuotaComponent", () => {
         [isoInMonthsAgo(0, 6), 1],
         [isoInMonthsAgo(0, 9), 1],
       ];
-      const result = component.aggregateData(data, 5) as Array<[string, number]>;
+      const result = component.aggregateData(data) as Array<[string, number]>;
       expect(result.length).toBe(3); // one bucket per month
       expect(sumValues(result)).toBe(sumValues(data)); // aggregation preserves the total
     });
 
     it("aggregates by day-group when there are 8+ points within fewer than three months", () => {
       const data: Array<[string, number]> = Array.from({ length: 8 }, (_, i) => [isoInMonthsAgo(0, i + 1), i + 1]);
-      const result = component.aggregateData(data, 5) as Array<[string, number]>;
+      const result = component.aggregateData(data) as Array<[string, number]>;
       expect(result.length).toBeGreaterThan(0);
       expect(result.length).toBeLessThan(data.length); // grouping collapses points
       expect(sumValues(result)).toBe(sumValues(data)); // total preserved
@@ -335,7 +333,6 @@ describe("UserQuotaComponent", () => {
         { workflowId: 1, workflowName: "wf-1", executions: [execution(10, 1, 100, 5, 10), execution(11, 1, 50, 5, 5)] },
       ];
       component.totalQuotaSize = 175; // 115 + 60
-      mockUserQuotaService.deleteExecutionCollection.mockReturnValue(of(undefined));
 
       component.deleteCollection(10);
 
@@ -346,8 +343,6 @@ describe("UserQuotaComponent", () => {
 
     it("drops the workflow when its last execution is removed", () => {
       component.workflows = [{ workflowId: 1, workflowName: "wf-1", executions: [execution(10, 1, 100, 5, 10)] }];
-      component.totalQuotaSize = 115;
-      mockUserQuotaService.deleteExecutionCollection.mockReturnValue(of(undefined));
 
       component.deleteCollection(10);
 
@@ -360,7 +355,6 @@ describe("UserQuotaComponent", () => {
         { workflowId: 2, workflowName: "wf-2", executions: [execution(20, 2, 7, 3, 1), execution(21, 2, 4, 2, 1)] },
       ];
       component.totalQuotaSize = 133; // 115 for wf-1, 11 + 7 for wf-2
-      mockUserQuotaService.deleteExecutionCollection.mockReturnValue(of(undefined));
 
       component.deleteCollection(10);
 
@@ -610,8 +604,6 @@ describe("UserQuotaComponent (opened from the admin user modal)", () => {
       { provide: NZ_MODAL_DATA, useValue: { uid: MODAL_UID } },
     ]));
   });
-
-  afterEach(() => vi.restoreAllMocks());
 
   it("reads the quota of the user named by the modal, through the admin service", () => {
     fixture.detectChanges();

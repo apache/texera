@@ -69,7 +69,6 @@ describe("ModelDetailComponent", () => {
   let modelService: Record<string, ReturnType<typeof vi.fn>>;
   let downloadService: Record<string, ReturnType<typeof vi.fn>>;
   let notificationService: Record<string, ReturnType<typeof vi.fn>>;
-  let multipartUploadService: Record<string, ReturnType<typeof vi.fn>>;
   let stagedFileService: Record<string, ReturnType<typeof vi.fn>>;
   let adminSettingsService: Record<string, ReturnType<typeof vi.fn>>;
   let hubService: Record<string, ReturnType<typeof vi.fn>>;
@@ -78,18 +77,14 @@ describe("ModelDetailComponent", () => {
     isOwner: true,
     ownerEmail: OWNER,
     accessPrivilege: "WRITE",
-    size: 0,
     ...overrides,
     model: {
       mid: MID,
-      ownerUid: 9,
       name: "resnet-50",
-      repositoryName: "model-5",
       isPublic: false,
       isDownloadable: true,
       description: "a description",
       creationTime: 1699000000000,
-      coverImage: undefined,
       framework: "pytorch",
       format: "torchscript",
       ...((overrides["model"] as object) ?? {}),
@@ -104,8 +99,6 @@ describe("ModelDetailComponent", () => {
   };
 
   beforeEach(() => {
-    TestBed.resetTestingModule();
-
     modelService = {
       getModel: vi.fn(() => of(dashboardModel())),
       retrieveModelVersionList: vi.fn(() => of([])),
@@ -118,16 +111,9 @@ describe("ModelDetailComponent", () => {
       downloadModelSingleFile: vi.fn(() => of("url")),
       downloadModelVersion: vi.fn(() => of(new Blob())),
     };
-    notificationService = { success: vi.fn(), error: vi.fn(), info: vi.fn() };
-    multipartUploadService = {
-      multipartUpload: vi.fn(() => of({ filePath: "f", percentage: 100, status: "finished", totalTime: 1 })),
-      listMultipartUploads: vi.fn(() => of([])),
-      findExistingUploadFiles: vi.fn(() => of([])),
-      finalizeMultipartUpload: vi.fn(() => of({})),
-    };
+    notificationService = { success: vi.fn(), error: vi.fn() };
     stagedFileService = {
       getDiff: vi.fn(() => of([])),
-      resetFileDiff: vi.fn(() => of({})),
       deleteFile: vi.fn(() => of({})),
     };
     // Every model upload key is absent in this stub, so the component keeps its own defaults.
@@ -149,7 +135,7 @@ describe("ModelDetailComponent", () => {
         { provide: UserService, useClass: StubUserService },
         { provide: MarkdownService, useValue: { parse: vi.fn(() => "") } },
         { provide: NzModalService, useValue: {} },
-        { provide: MultipartUploadService, useValue: multipartUploadService },
+        { provide: MultipartUploadService, useValue: {} },
         { provide: StagedFileService, useValue: stagedFileService },
         { provide: AdminSettingsService, useValue: adminSettingsService },
         { provide: HubService, useValue: hubService },
@@ -758,7 +744,6 @@ describe("ModelDetailComponent", () => {
       of({ fileNodes: [aFile("model.pt", `/model/${OWNER}/resnet-50/v1`)], size: 4 })
     );
     create();
-    modelService["retrieveModelVersionFileTree"].mockClear();
     // The renamed model's tree comes back under the new path.
     modelService["retrieveModelVersionFileTree"] = vi.fn(() =>
       of({ fileNodes: [aFile("model.pt", `/model/${OWNER}/resnet-101/v1`)], size: 4 })
@@ -860,7 +845,6 @@ describe("ModelDetailComponent", () => {
   it("skips the tree refresh for a model with no versions", () => {
     modelService["updateModelName"] = vi.fn(() => of({}));
     create();
-    modelService["retrieveModelVersionFileTree"].mockClear();
     component.editedModelName = "resnet-101";
 
     component.onSaveModelName();
@@ -1227,14 +1211,12 @@ describe("ModelDetailComponent", () => {
   });
 
   it("clears the Model Card facts when no version is left to describe", () => {
-    const versions = [aVersion(2, "v2"), aVersion(1, "v1")];
     modelService["updateModelName"] = vi.fn(() => of({}));
-    modelService["retrieveModelVersionList"] = vi.fn(() => of(versions));
+    modelService["retrieveModelVersionList"] = vi.fn(() => of([aVersion(2, "v2")]));
     modelService["retrieveModelVersionFileTree"] = vi.fn(() =>
       of({ fileNodes: [aFile("model.pt", `/model/${OWNER}/resnet-50/v2`)], size: 512 })
     );
     create();
-    component.onVersionSelected(versions[1]);
     expect(component.latestVersionSize).toBe(512);
 
     // Every version was deleted from another tab, so the refresh finds nothing to describe.
@@ -1377,7 +1359,6 @@ describe("ModelDetailComponent", () => {
     fixture.detectChanges();
     expect(component.isMaximized).toBe(true);
     byTooltip("Minimize View").click();
-    fixture.detectChanges();
     expect(component.isMaximized).toBe(false);
 
     byTooltip("Hide the right bar").click();
@@ -1411,7 +1392,6 @@ describe("ModelDetailComponent", () => {
     // bindings: without the write-back the picker snaps back to the version it was showing.
     expect(root.querySelectorAll("nz-select").length).toBe(1);
     fixture.debugElement.query(By.css("nz-select")).injector.get(NgModel).viewToModelUpdate(versions[1]);
-    fixture.detectChanges();
 
     expect(component.selectedVersion).toBe(versions[1]);
     expect(component.currentDisplayedFileName).toBe(`/model/${OWNER}/resnet-50/v1/v1.pt`);
@@ -1428,7 +1408,6 @@ describe("ModelDetailComponent", () => {
     const nameInput = q<HTMLInputElement>(root, ".settings-name-controls input");
     nameInput.value = "resnet-101";
     nameInput.dispatchEvent(new Event("input"));
-    fixture.detectChanges();
     expect(component.editedModelName).toBe("resnet-101");
 
     const save = Array.from(root.querySelectorAll<HTMLButtonElement>("button")).find(
@@ -1461,14 +1440,12 @@ describe("ModelDetailComponent", () => {
     expect(selects[1].injector.get(NgModel).model).toBe("torchscript");
     selects[0].injector.get(NgModel).viewToModelUpdate("tensorflow");
     selects[1].injector.get(NgModel).viewToModelUpdate("onnx");
-    fixture.detectChanges();
 
     expect(modelService["updateModelFramework"]).toHaveBeenCalledWith(MID, "tensorflow");
     expect(modelService["updateModelFormat"]).toHaveBeenCalledWith(MID, "onnx");
   });
 
   it("wires the version uploader's own outputs to the page's state", () => {
-    oneVersionWithOneFile();
     create();
     openTab("Versions & Files");
     const panel = fixture.debugElement.query(By.directive(VersionUploaderComponent))
@@ -1484,7 +1461,6 @@ describe("ModelDetailComponent", () => {
     // And this output is the only thing that arms the rename-during-upload block: unbound,
     // the guard can never engage on a real page however well it is tested on the instance.
     panel.uploadsInFlightChange.emit(true);
-    fixture.detectChanges();
 
     expect(component.uploadsInFlight).toBe(true);
   });

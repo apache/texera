@@ -60,7 +60,6 @@ describe("MarkdownDescriptionComponent", () => {
 
   it("should create and render the preview template when not opened in a modal", async () => {
     const fixture = await render({ description: "hello" });
-    await fixture.whenStable();
 
     expect(fixture.componentInstance).toBeTruthy();
     expect(fixture.nativeElement.querySelector(".preview-box")).toBeTruthy();
@@ -116,7 +115,6 @@ describe("MarkdownDescriptionComponent", () => {
   it("ngOnChanges refreshes editingContent from a new description while in preview mode", async () => {
     const fixture = await render({ description: "old" });
     const component = fixture.componentInstance;
-    parse.mockClear();
 
     component.description = "new";
     component.ngOnChanges(descriptionChange("old", "new"));
@@ -259,7 +257,6 @@ describe("MarkdownDescriptionComponent", () => {
 
     it("re-renders the preview from the spliced content", async () => {
       const fixture = await editorWith("hi", [0, 2]);
-      parse.mockClear();
 
       fixture.componentInstance.insert(bold);
       // Not whenStable(): insert() schedules a requestAnimationFrame to refocus the textarea, which
@@ -399,7 +396,6 @@ describe("MarkdownDescriptionComponent", () => {
       fixture.debugElement
         .queryAll(By.css(".md-toolbar button"))[0]
         .triggerEventHandler("click", new MouseEvent("click"));
-      fixture.detectChanges();
 
       expect(fixture.componentInstance.editingContent).toBe("**hello**");
     });
@@ -414,7 +410,6 @@ describe("MarkdownDescriptionComponent", () => {
       fixture.debugElement
         .queryAll(By.css(".md-toolbar button"))[0]
         .triggerEventHandler("click", new MouseEvent("click"));
-      fixture.detectChanges();
 
       expect(fixture.componentInstance.editingContent).toBe("hello**bold**");
     });

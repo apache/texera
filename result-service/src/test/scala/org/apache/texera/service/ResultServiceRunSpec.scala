@@ -21,11 +21,6 @@ package org.apache.texera.service
 
 import io.dropwizard.auth.AuthDynamicFeature
 import io.dropwizard.configuration.SubstitutingSourceProvider
-import io.dropwizard.core.setup.{Bootstrap, Environment}
-import io.dropwizard.jersey.DropwizardResourceConfig
-import io.dropwizard.jersey.setup.JerseyEnvironment
-import io.dropwizard.jetty.MutableServletContextHandler
-import io.dropwizard.jetty.setup.ServletEnvironment
 import org.apache.texera.auth.{RoleAnnotationEnforcer, UnauthorizedExceptionMapper}
 import org.apache.texera.dao.SqlServer
 import org.apache.texera.service.resource.{HealthCheckResource, ResultResource}
@@ -33,39 +28,16 @@ import org.eclipse.jetty.server.session.SessionHandler
 import org.eclipse.jetty.servlet.FilterHolder
 import org.glassfish.jersey.server.filter.RolesAllowedDynamicFeature
 import org.mockito.ArgumentMatchers.{any, eq => eqTo, isA}
-import org.mockito.Mockito.{mock, verify, when}
+import org.mockito.Mockito.verify
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import scala.util.Try
 
-class ResultServiceRunSpec extends AnyFlatSpec with Matchers {
-
-  private case class Wiring(
-      jersey: JerseyEnvironment,
-      servlets: ServletEnvironment,
-      context: MutableServletContextHandler
-  )
-
-  /** One `run` against mocked Dropwizard wiring. */
-  private def run(): Wiring = {
-    val wiring = Wiring(
-      mock(classOf[JerseyEnvironment]),
-      mock(classOf[ServletEnvironment]),
-      mock(classOf[MutableServletContextHandler])
-    )
-    val env = mock(classOf[Environment])
-    when(env.jersey).thenReturn(wiring.jersey)
-    when(env.servlets).thenReturn(wiring.servlets)
-    when(env.getApplicationContext).thenReturn(wiring.context)
-    when(wiring.jersey.getResourceConfig).thenReturn(DropwizardResourceConfig.forTesting())
-
-    new ResultService().run(mock(classOf[ResultServiceConfiguration]), env)
-    wiring
-  }
+class ResultServiceRunSpec extends AnyFlatSpec with Matchers with ServiceRunBehaviors {
 
   "ResultService.run" should "install the API prefix, session handling and its resources" in {
-    val Wiring(jersey, servlets, _) = run()
+    val Wiring(jersey, servlets, _) = runMocked(new ResultService)
 
     // Everything the service serves lives under /api; losing this silently moves every
     // endpoint to the root.
@@ -78,14 +50,14 @@ class ResultServiceRunSpec extends AnyFlatSpec with Matchers {
   it should "open the database connection" in {
     val before = Try(SqlServer.getInstance()).toOption
 
-    run()
+    runMocked(new ResultService)
 
     // initConnection replaces the shared instance, so a run that skipped it leaves the old one.
     Some(SqlServer.getInstance()) should not be before
   }
 
   it should "install the auth stack and the request logging filter" in {
-    val Wiring(jersey, _, context) = run()
+    val Wiring(jersey, _, context) = runMocked(new ResultService)
 
     // AuthFeatures.register: without these, @Auth parameters do not resolve and
     // @RolesAllowed on the result endpoints is ignored.
@@ -103,10 +75,7 @@ class ResultServiceRunSpec extends AnyFlatSpec with Matchers {
   }
 
   "ResultService.initialize" should "substitute variables and register the Scala module" in {
-    val application = new ResultService
-    val bootstrap = new Bootstrap[ResultServiceConfiguration](application)
-
-    application.initialize(bootstrap)
+    val bootstrap = initializedBootstrap(new ResultService)
 
     bootstrap.getConfigurationSourceProvider shouldBe a[SubstitutingSourceProvider]
     bootstrap.getObjectMapper.getRegisteredModuleIds should contain(

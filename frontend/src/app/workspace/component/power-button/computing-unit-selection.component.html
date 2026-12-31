@@ -22,9 +22,8 @@
   [ngClass]="{ 'metrics-visible': isComputingUnitRunning(), 'warehouse-visible': warehouseEnabled }">
   <div
     *ngIf="isComputingUnitRunning() && selectedComputingUnit && selectedComputingUnit.computingUnit.type !== 'local'"
-    nz-button
     nz-popover
-    [nzPopoverContent]="selectedComputingUnit ? metricsTemplate : undefined"
+    [nzPopoverContent]="metricsTemplate"
     nzPopoverTrigger="hover"
     nzPopoverPlacement="bottom"
     id="metrics-container-id"
@@ -95,7 +94,6 @@
       <li
         nz-menu-item
         *ngFor="let warehouse of warehouses; trackBy: trackByWhid"
-        [id]="'warehouse-option-' + warehouse.whid"
         class="warehouse-option"
         [ngClass]="{ 'warehouse-selected': warehouse.whid === selectedWarehouseId }"
         (click)="onWarehouseSelected(warehouse.whid)">
@@ -156,9 +154,9 @@
     <div class="button-content">
       <texera-user-avatar
         *ngIf="selectedComputingUnit"
-        [avatar]="selectedComputingUnit ? selectedComputingUnit.ownerAvatar : ''"
+        [avatar]="selectedComputingUnit.ownerAvatar"
         userColor="grey"
-        [userName]="selectedComputingUnit ? selectedComputingUnit.ownerName : ''"
+        [userName]="selectedComputingUnit.ownerName"
         class="picker-avatar"
         [style.opacity]="0.7">
       </texera-user-avatar>
@@ -191,7 +189,6 @@
       <li
         nz-menu-item
         *ngFor="let unit of allComputingUnits; trackBy: trackByCuid"
-        id="computing-unit-option"
         class="computing-unit-option"
         [nzDisabled]="cannotSelectUnit(unit)"
         [ngClass]="{
@@ -242,7 +239,7 @@
             nz-tooltip
             *ngIf="unit.isOwner"
             [nzTooltipTitle]="'Python Environment'"
-            (click)="selectedComputingUnit = unit; showPVEmodalVisible(); $event.stopPropagation()">
+            (click)="pveComputingUnit = unit; showPVEmodalVisible(); $event.stopPropagation()">
           </i>
           <i
             nz-icon

@@ -20,7 +20,7 @@ from types import SimpleNamespace
 
 import pytest
 from pandas import DataFrame
-from pyarrow import ArrowNotImplementedError, Table, py_buffer
+from pyarrow import ArrowNotImplementedError, Table
 from queue import Queue
 
 import core.proxy.proxy_client as proxy_client_module
@@ -53,13 +53,13 @@ class TestProxyClient:
         with closing(ProxyClient()) as client:
             do_put = client.do_put
 
-            def do_put_with_credit(descriptor, schema, options=None):
+            # ProxyServer acks only after it has read the whole stream, which
+            # send_data ends only after the ack, so skip the wait.
+            def do_put_without_ack(descriptor, schema, options=None):
                 writer, _ = do_put(descriptor, schema, options)
-                return writer, SimpleNamespace(
-                    read=lambda: py_buffer((31).to_bytes(8, "little"))
-                )
+                return writer, SimpleNamespace(read=lambda: None)
 
-            monkeypatch.setattr(client, "do_put", do_put_with_credit)
+            monkeypatch.setattr(client, "do_put", do_put_without_ack)
             yield client
 
     @pytest.fixture

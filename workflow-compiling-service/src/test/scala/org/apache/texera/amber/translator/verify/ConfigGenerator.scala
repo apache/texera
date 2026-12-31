@@ -1639,8 +1639,7 @@ object ConfigGenerator {
     * cdfMode = standard / reversed / complementary). To the JVM these are plain
     * Strings, so [[enumSiteFor]]'s `isEnum` check can't see them, yet each value
     * takes a different branch in the generated code exactly as a real enum does.
-    * Empty unless the annotation carries an array (TimeSeries declares
-    * `"enum": "autofill"`, a UI directive rather than a value list).
+    * Empty unless the annotation carries an array.
     */
   private def declaredEnumValues(f: Field): Seq[JsonNode] =
     Option(f.getAnnotation(classOf[JsonSchemaInject]))

@@ -92,6 +92,10 @@ class DendrogramOpDesc extends PythonVisualizationOpDesc {
     assert(xVal.nonEmpty, "Value X Column cannot be empty")
     assert(yVal.nonEmpty, "Value Y Column cannot be empty")
     assert(labels.nonEmpty, "Labels cannot be empty")
+    figureCode
+  }
+
+  private def figureCode: PythonTemplateBuilder =
     pyb"""
        |        x = np.array(table[$xVal])
        |        y = np.array(table[$yVal])
@@ -101,7 +105,6 @@ class DendrogramOpDesc extends PythonVisualizationOpDesc {
        |        fig = ff.create_dendrogram(data, labels=labels, color_threshold=$thresholdExpr)
        |        fig.update_layout(yaxis_title="Linkage Distance", margin=dict(l=0, r=0, b=0, t=0))
        |"""
-  }
 
   override def generatePythonCode(): String = {
     val finalcode =
@@ -137,11 +140,10 @@ class DendrogramOpDesc extends PythonVisualizationOpDesc {
     finalcode.encode
   }
 
-  override def generateStandaloneCode(): String = {
-
+  override def generateStandaloneCode(): String =
     // render_error's continuation line keeps the runtime path's indentation — the
     // HTML is triple-quoted, so those spaces reach the browser. scipy refuses a NaN and a
-    // single row, so both get an error page; chart_df keeps the input whole.
+    // single row, so both get an error page; `table` is a new frame, so in1df stays whole.
     s"""import numpy as np
        |import plotly.figure_factory as ff
        |
@@ -154,19 +156,13 @@ class DendrogramOpDesc extends PythonVisualizationOpDesc {
        |if in1df.empty:
        |    _write_error("input table is empty.")
        |else:
-       |    chart_df = in1df.dropna(subset=[${pyStringLiteral(xVal)}, ${pyStringLiteral(yVal)}])
-       |    if chart_df.empty:
+       |    table = in1df.dropna(subset=[${pyStringLiteral(xVal)}, ${pyStringLiteral(yVal)}])
+       |    if table.empty:
        |        _write_error("input table has no rows with all of the configured columns filled in.")
-       |    elif len(chart_df) < 2:
+       |    elif len(table) < 2:
        |        _write_error("input table has fewer than two rows to cluster.")
        |    else:
-       |        x = np.array(chart_df[${pyStringLiteral(xVal)}])
-       |        y = np.array(chart_df[${pyStringLiteral(yVal)}])
-       |        data = np.column_stack((x, y))
-       |        labels = chart_df[${pyStringLiteral(labels)}].tolist()
-       |        fig = ff.create_dendrogram(data, labels=labels, color_threshold=$thresholdExpr)
-       |        fig.update_layout(yaxis_title="Linkage Distance", margin=dict(l=0, r=0, b=0, t=0))
+       |${standaloneBody(figureCode)}
        |${standaloneFigure("Dendrogram")}""".stripMargin
-  }
 
 }

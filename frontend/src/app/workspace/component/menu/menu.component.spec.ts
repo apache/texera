@@ -230,7 +230,6 @@ describe("MenuComponent", () => {
     component.ngOnInit();
     component.writeAccess = true;
     vi.spyOn(component["workflowActionService"], "getWorkflowMetadata").mockReturnValue({ wid: 7 } as any);
-    vi.spyOn(component["workflowActionService"], "setWorkflowMetadata").mockImplementation(() => {});
     const first$ = new Subject<any>();
     const second$ = new Subject<any>();
     const persistSpy = vi
@@ -306,31 +305,27 @@ describe("MenuComponent", () => {
     // the wait existed, and an edit landed meanwhile is not saved again: that save would queue
     // behind the request that never answers.
     vi.useFakeTimers();
-    try {
-      const edits = new Subject<unknown>();
-      vi.spyOn(component["workflowActionService"], "workflowChanged").mockReturnValue(edits.asObservable());
-      component.ngOnInit();
-      component.writeAccess = true;
-      vi.spyOn(component["workflowActionService"], "getWorkflowMetadata").mockReturnValue({ wid: 7 } as any);
-      vi.spyOn(component["workflowActionService"], "setWorkflowMetadata").mockImplementation(() => {});
-      const persistSpy = vi
-        .spyOn(workflowPersistService, "persistWorkflow")
-        .mockReturnValue(of({ wid: 7, name: "saved" } as any));
-      vi.spyOn(workflowPersistService, "whenSavesDrained").mockReturnValue(new Subject<void>().asObservable());
-      const navigate = vi.spyOn(component as any, "openFormViewPage").mockImplementation(() => {});
+    const edits = new Subject<unknown>();
+    vi.spyOn(component["workflowActionService"], "workflowChanged").mockReturnValue(edits.asObservable());
+    component.ngOnInit();
+    component.writeAccess = true;
+    vi.spyOn(component["workflowActionService"], "getWorkflowMetadata").mockReturnValue({ wid: 7 } as any);
+    vi.spyOn(component["workflowActionService"], "setWorkflowMetadata").mockImplementation(() => {});
+    const persistSpy = vi
+      .spyOn(workflowPersistService, "persistWorkflow")
+      .mockReturnValue(of({ wid: 7, name: "saved" } as any));
+    vi.spyOn(workflowPersistService, "whenSavesDrained").mockReturnValue(new Subject<void>().asObservable());
+    const navigate = vi.spyOn(component as any, "openFormViewPage").mockImplementation(() => {});
 
-      component.onClickOpenFormView();
-      edits.next(undefined); // an edit while the queue is waited for
-      vi.advanceTimersByTime(HANDOVER_DRAIN_TIMEOUT_MS - 1);
-      expect(navigate).not.toHaveBeenCalled();
-      vi.advanceTimersByTime(1);
+    component.onClickOpenFormView();
+    edits.next(undefined); // an edit while the queue is waited for
+    vi.advanceTimersByTime(HANDOVER_DRAIN_TIMEOUT_MS - 1);
+    expect(navigate).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
 
-      expect(navigate).toHaveBeenCalledWith(7);
-      expect(persistSpy).toHaveBeenCalledTimes(1); // not saved again behind a request that never answers
-      expect(component.isSaving).toBe(false);
-    } finally {
-      vi.useRealTimers();
-    }
+    expect(navigate).toHaveBeenCalledWith(7);
+    expect(persistSpy).toHaveBeenCalledTimes(1); // not saved again behind a request that never answers
+    expect(component.isSaving).toBe(false);
   });
 
   it("ignores a second click while the hand-over is already in progress", () => {
@@ -414,6 +409,8 @@ describe("MenuComponent", () => {
       [ExecutionState.Running, ComputingUnitState.NoComputingUnit, true, false],
       [ExecutionState.Running, ComputingUnitState.Running, false, true],
       [ExecutionState.Running, ComputingUnitState.Running, true, false],
+      // Kill is the only way to remove a run from the queue.
+      [ExecutionState.Queued, ComputingUnitState.Running, true, false],
       [ExecutionState.Completed, ComputingUnitState.Running, false, true],
       [ExecutionState.Completed, ComputingUnitState.Running, true, true],
     ])(
@@ -667,6 +664,32 @@ describe("MenuComponent", () => {
 
       expect(seen).toEqual(cases.map(([, text]) => [text, "loading", true]));
       expect(runSpy).not.toHaveBeenCalled();
+    });
+
+    it("shows a run waiting in the queue with its place in line, and does not start another", () => {
+      connected();
+      const runSpy = vi.spyOn(component, "runWorkflow").mockImplementation(() => {});
+      vi.spyOn(executeWorkflowService, "getExecutionState").mockReturnValue({
+        state: ExecutionState.Queued,
+        position: 2,
+      });
+      component.executionState = ExecutionState.Queued;
+
+      const behavior = component.getRunButtonBehavior();
+      behavior.onClick();
+
+      expect([behavior.text, behavior.icon, behavior.disable]).toEqual(["Queued #2", "clock-circle", true]);
+      expect(runSpy).not.toHaveBeenCalled();
+    });
+
+    it("shows a run waiting in the queue as 'Queued' once its place in line is gone", () => {
+      connected();
+      vi.spyOn(executeWorkflowService, "getExecutionState").mockReturnValue({ state: ExecutionState.Uninitialized });
+      component.executionState = ExecutionState.Queued;
+
+      const behavior = component.getRunButtonBehavior();
+
+      expect([behavior.text, behavior.icon, behavior.disable]).toEqual(["Queued", "clock-circle", true]);
     });
 
     it("falls back to 'Run' for a state the switch does not list", () => {
@@ -1144,7 +1167,6 @@ describe("MenuComponent", () => {
 
     expect(writeText).toHaveBeenCalledWith("print('hello')");
     expect(successSpy).toHaveBeenCalledWith("Python script copied to clipboard");
-    vi.unstubAllGlobals();
   });
 
   it("copyPythonCodeToClipboard says where the helper module is when the script imports one", async () => {
@@ -1160,7 +1182,6 @@ describe("MenuComponent", () => {
     expect(successSpy).toHaveBeenCalledWith(
       "Python script copied to clipboard. It needs the texera_helpers.py in the zip download next to it."
     );
-    vi.unstubAllGlobals();
   });
 
   describe("downloadPythonZip", () => {
@@ -1473,9 +1494,6 @@ describe("MenuComponent", () => {
     });
 
     describe("heat-map overlay persistence", () => {
-      beforeEach(() => localStorage.clear());
-      afterEach(() => localStorage.clear());
-
       it("restores a persisted view on init: checkbox on, selector set, view pushed", () => {
         savePersistedHeatmapView(HeatmapView.IoImbalance);
         const setSpy = vi.spyOn(workflowActionService.getJointGraphWrapper(), "setHeatmapView");
@@ -1831,7 +1849,6 @@ describe("MenuComponent", () => {
 
     afterEach(() => {
       fixture.destroy();
-      vi.restoreAllMocks();
     });
 
     // Until the workflow arrives the id is DEFAULT_WORKFLOW's, and the dialog opened on it asks the
@@ -2120,10 +2137,6 @@ describe("MenuComponent", () => {
   });
 
   describe("ngOnInit subscriptions", () => {
-    afterEach(() => {
-      vi.restoreAllMocks();
-    });
-
     it("re-applies the run button behavior on every execution state event", () => {
       const stateEvents$ = new Subject<{ current: { state: ExecutionState } }>();
       vi.spyOn(executeWorkflowService, "getExecutionStateStream").mockReturnValue(
@@ -2223,11 +2236,6 @@ describe("MenuComponent", () => {
 
     beforeEach(() => {
       reportService = TestBed.inject(ReportGenerationService);
-      vi.spyOn(notificationService, "blank");
-    });
-
-    afterEach(() => {
-      vi.restoreAllMocks();
     });
 
     it("orders the operator results by operator id and blanks the ones the backend omitted", () => {
@@ -2305,10 +2313,6 @@ describe("MenuComponent", () => {
       return { close, createSpy };
     }
 
-    afterEach(() => {
-      vi.restoreAllMocks();
-    });
-
     it("seeds the editor with an empty string when the workflow has no description", () => {
       const { createSpy } = open(undefined, "ignored");
 
@@ -2355,10 +2359,6 @@ describe("MenuComponent", () => {
       isPublished: 0,
     });
 
-    afterEach(() => {
-      vi.restoreAllMocks();
-    });
-
     it("adopts the saved workflow as the current metadata and clears the saving indicator", () => {
       vi.spyOn(workflowPersistService, "persistWorkflow").mockReturnValue(of(saved(9)));
       const metadataSpy = vi.spyOn(workflowActionService, "setWorkflowMetadata").mockImplementation(() => {});
@@ -2400,11 +2400,6 @@ describe("MenuComponent", () => {
       isPublished: 0,
       readonly: false,
       ...overrides,
-    });
-
-    afterEach(() => {
-      vi.useRealTimers();
-      vi.restoreAllMocks();
     });
 
     /** The refresh subscription is debounced by 100ms; the width fix-up is a 0ms macrotask. */

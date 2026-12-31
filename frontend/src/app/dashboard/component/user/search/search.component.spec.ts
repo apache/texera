@@ -32,8 +32,6 @@ import { SortMethod } from "../../../type/sort-method";
 import { commonTestProviders } from "../../../../common/testing/test-utils";
 import { HttpClientTestingModule } from "@angular/common/http/testing";
 import { JWT_OPTIONS, JwtHelperService } from "@auth0/angular-jwt";
-import { NzDropDownModule } from "ng-zorro-antd/dropdown";
-import { NzModalModule } from "ng-zorro-antd/modal";
 import { en_US, provideNzI18n } from "ng-zorro-antd/i18n";
 import { By } from "@angular/platform-browser";
 import { MOCK_USER_ID, StubUserService } from "../../../../common/service/user/stub-user.service";
@@ -59,7 +57,6 @@ class MockFiltersComponent {
   @Input() ownerScope?: string;
   masterFilterListChange = EMPTY;
   masterFilterList: ReadonlyArray<string> = [];
-  getSearchFilterParameters = () => ({});
   clearFacetSelections = vi.fn();
 }
 
@@ -78,7 +75,6 @@ function makeFiltersDouble(keywords: string[] = [], masterFilterList: ReadonlyAr
     masterFilterListChange: EMPTY,
     masterFilterList,
     getSearchKeywords: () => keywords,
-    getSearchFilterParameters: () => ({}),
   } as unknown as FiltersComponent;
 }
 
@@ -333,12 +329,11 @@ describe("SearchComponent rendered template", () => {
   const lastSearchedType = (): unknown => executeSearch.mock.calls[executeSearch.mock.calls.length - 1][4];
 
   beforeEach(async () => {
-    TestBed.resetTestingModule();
     locationStub = { back: vi.fn() };
     executeSearch = vi.fn(() => of({ entries: [], more: false }));
 
     await TestBed.configureTestingModule({
-      imports: [SearchComponent, NzModalModule, NzDropDownModule, HttpClientTestingModule],
+      imports: [SearchComponent, HttpClientTestingModule],
       providers: [
         JwtHelperService,
         { provide: JWT_OPTIONS, useValue: {} },

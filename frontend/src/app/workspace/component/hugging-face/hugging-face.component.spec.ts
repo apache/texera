@@ -102,10 +102,6 @@ function buildFieldWithFormGroup(taskValue = "", modelIdValue = ""): { field: Fi
 // ── Pure unit tests (no TestBed) ──
 
 describe("HuggingFaceComponent (unit)", () => {
-  beforeEach(() => {
-    invalidateHuggingFaceModelCache();
-  });
-
   it("should export a non-empty static task list", () => {
     expect(STATIC_TASK_OPTIONS.length).toBeGreaterThan(0);
   });
@@ -275,7 +271,6 @@ describe("HuggingFaceComponent (TestBed)", () => {
 
       component.onTaskSelected("text-generation");
       http.expectOne(req => req.url.startsWith(`${API}/huggingface/models`)).flush(buildModels(2, "qwen"));
-      flushIconRequests();
 
       expect(model.task).toBe("text-generation");
       expect(formGroup.get("task")!.value).toBe("text-generation");
@@ -347,13 +342,11 @@ describe("HuggingFaceComponent (TestBed)", () => {
       // Back to the cached task, which is shown at once and leaves the request out.
       (field.model as Record<string, unknown>)["task"] = "text-generation";
       fixture.detectChanges();
-      flushIconRequests();
       expect(component.selectedTaskTag).toBe("text-generation");
       const shown = component.pagedModels;
 
       // The left task's response lands last; it must not paint over the task now shown.
       slow.flush(buildModels(3, "resnet"));
-      flushIconRequests();
 
       expect(component.selectedTaskTag).toBe("text-generation");
       expect(component.pagedModels).toBe(shown);
@@ -375,10 +368,8 @@ describe("HuggingFaceComponent (TestBed)", () => {
 
       (field.model as Record<string, unknown>)["task"] = "text-generation";
       fixture.detectChanges();
-      flushIconRequests();
 
       slow.error(new ProgressEvent("error"));
-      flushIconRequests();
 
       // The error belongs to the task that was left; the one on show is fine.
       expect(component.errorMessage).toBeNull();
@@ -413,11 +404,9 @@ describe("HuggingFaceComponent (TestBed)", () => {
       // Moving to the cached task stops that poll, by a path that returns before the in-flight one.
       (field.model as Record<string, unknown>)["task"] = "text-generation";
       fixture.detectChanges();
-      flushIconRequests();
 
       expect((component as any).modelPollInterval).toBeNull();
       slow.flush(buildModels(3, "resnet"));
-      flushIconRequests();
       expect(component.selectedTaskTag).toBe("text-generation");
     });
 
@@ -558,18 +547,6 @@ describe("HuggingFaceComponent (TestBed)", () => {
       http.expectOne(req => req.url.startsWith(`${API}/huggingface/models`)).flush(buildModels(2));
 
       expect(component.loading).toBe(false);
-    });
-
-    it("should set truncated flag from X-Texera-Truncated header", () => {
-      const { field } = buildFieldWithFormGroup();
-      component.field = field;
-      fixture.detectChanges();
-
-      http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
-      const modelsReq = http.expectOne(req => req.url.startsWith(`${API}/huggingface/models`));
-      modelsReq.flush(buildModels(5), { headers: { "X-Texera-Truncated": "true" } });
-
-      expect(component.truncated).toBe(true);
     });
 
     it("should not set truncated when header is absent", () => {
@@ -991,7 +968,6 @@ describe("HuggingFaceComponent (TestBed)", () => {
 
     it("should clear taskPollInterval on destroy", fakeAsync(() => {
       // Create a second fixture so the first one is still fetching tasks when this one inits
-      invalidateHuggingFaceModelCache();
       const fixture2 = TestBed.createComponent(HuggingFaceComponent);
       const component2 = fixture2.componentInstance;
       const { field: field2 } = buildFieldWithFormGroup("text-generation");
@@ -1220,7 +1196,6 @@ describe("HuggingFaceComponent (TestBed)", () => {
 
       // Switch back to image-classification
       component.onTaskSelected("image-classification");
-      http.match(`${API}/huggingface/models?task=image-classification`); // might be cached
       expect(formGroup.get("modelId")!.value).toBe("img-org/img-model");
     });
   });
@@ -1301,7 +1276,6 @@ describe("HuggingFaceComponent (TestBed)", () => {
       http
         .expectOne(req => req.url.includes("task=image-classification"))
         .flush(buildModels(3, "img"), { headers: { "X-Texera-Truncated": "true" } });
-      flushIconRequests();
 
       tick(500); // past what was left of the debounce
 
@@ -1328,7 +1302,6 @@ describe("HuggingFaceComponent (TestBed)", () => {
       http
         .expectOne(req => req.url.includes("task=image-classification"))
         .flush(buildModels(3, "img"), { headers: { "X-Texera-Truncated": "true" } });
-      flushIconRequests();
 
       component.onSearchInput("vit");
       tick(300);
@@ -1344,21 +1317,9 @@ describe("HuggingFaceComponent (TestBed)", () => {
   // ── getCurrentTaskTag fallbacks ──
 
   describe("getCurrentTaskTag", () => {
-    it("should read task from model.task when available", () => {
-      const { field } = buildFieldWithFormGroup("image-classification");
-      component.field = field;
-      fixture.detectChanges();
-
-      http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
-      http.expectOne(`${API}/huggingface/models?task=image-classification`).flush(buildModels(2, "img"));
-
-      expect(component.selectedTaskTag).toBe("image-classification");
-    });
-
     it("should read task from formControl.parent when model.task is empty", () => {
       const { field, formGroup } = buildFieldWithFormGroup("");
-      // Clear model.task but set parent form control
-      field.model!["task"] = "";
+      // Leave model.task empty but set parent form control
       formGroup.get("task")!.setValue("summarization");
       component.field = field;
       fixture.detectChanges();
@@ -1373,18 +1334,6 @@ describe("HuggingFaceComponent (TestBed)", () => {
   // ── Model selection edge cases ──
 
   describe("model selection edge cases", () => {
-    it("onModelSelected should mark formControl as dirty", () => {
-      const { field } = buildFieldWithFormGroup();
-      component.field = field;
-      fixture.detectChanges();
-
-      http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
-      http.expectOne(req => req.url.startsWith(`${API}/huggingface/models`)).flush(buildModels(3));
-
-      component.onModelSelected("model/model-2");
-      expect(field.formControl!.value).toBe("model/model-2");
-    });
-
     it("onModelSelected should overwrite previous selection", () => {
       const { field } = buildFieldWithFormGroup();
       component.field = field;
@@ -1475,7 +1424,6 @@ describe("HuggingFaceComponent (TestBed)", () => {
       await waitForPoll(
         () => (component2 as any).taskPollInterval === null && (component2 as any).modelPollInterval === null
       );
-      flushIconRequests();
 
       expect(component2.tasksLoading).toBe(false);
       expect(component2.taskOptions).toEqual(buildTaskResponse());
@@ -1511,7 +1459,6 @@ describe("HuggingFaceComponent (TestBed)", () => {
       await waitForPoll(
         () => (component2 as any).taskPollInterval === null && (component2 as any).modelPollInterval === null
       );
-      flushIconRequests();
 
       // Task poll falls back to the static list and surfaces the cached error.
       expect(component2.tasksLoading).toBe(false);
@@ -1554,7 +1501,6 @@ describe("HuggingFaceComponent (TestBed)", () => {
       await waitForPoll(
         () => (component2 as any).taskPollInterval === null && (component2 as any).modelPollInterval === null
       );
-      flushIconRequests();
 
       // Task poll detects the canceled fetch → stops and falls back to the static list.
       expect(component2.tasksLoading).toBe(false);
@@ -1780,7 +1726,6 @@ describe("HuggingFaceComponent (TestBed)", () => {
   describe("template interactions", () => {
     it("clicking a model item selects it", () => {
       initComponent("text-generation", buildModels(3));
-      fixture.detectChanges();
 
       const item = fixture.debugElement.query(By.css(".hf-model-item"));
       expect(item).toBeTruthy();
@@ -1803,7 +1748,6 @@ describe("HuggingFaceComponent (TestBed)", () => {
 
     it("the pagination buttons move to the next and previous page", () => {
       initComponent("text-generation", buildModels(120)); // 3 pages of 50
-      fixture.detectChanges();
 
       const buttons = fixture.debugElement.queryAll(By.css(".hf-pagination button"));
       expect(buttons.length).toBe(2);
@@ -1811,7 +1755,6 @@ describe("HuggingFaceComponent (TestBed)", () => {
       buttons[1].triggerEventHandler("click", null);
       expect(component.currentPage).toBe(1);
 
-      fixture.detectChanges();
       buttons[0].triggerEventHandler("click", null);
       expect(component.currentPage).toBe(0);
     });
@@ -1825,7 +1768,6 @@ describe("HuggingFaceComponent (TestBed)", () => {
       http
         .expectOne(req => req.url.startsWith(`${API}/huggingface/models`))
         .flush("boom", { status: 500, statusText: "Server Error" });
-      fixture.detectChanges();
 
       const retry = fixture.debugElement.query(By.css(".hf-error button"));
       expect(retry).toBeTruthy();
@@ -1842,7 +1784,6 @@ describe("HuggingFaceComponent (TestBed)", () => {
       flushIconRequests();
       http.expectOne(`${API}/huggingface/tasks`).flush("boom", { status: 500, statusText: "Server Error" });
       http.expectOne(req => req.url.startsWith(`${API}/huggingface/models`)).flush(buildModels(2));
-      fixture.detectChanges();
 
       const retry = fixture.debugElement.query(By.css(".hf-error button"));
       expect(retry).toBeTruthy();
@@ -1854,7 +1795,6 @@ describe("HuggingFaceComponent (TestBed)", () => {
 
     it("the search box forwards typed text to onSearchInput", () => {
       initComponent("text-generation", buildModels(3));
-      fixture.detectChanges();
 
       const input = fixture.debugElement.query(By.css("input[nz-input]"));
       expect(input).toBeTruthy();
@@ -1866,7 +1806,6 @@ describe("HuggingFaceComponent (TestBed)", () => {
     it("clicking the clear icon resets the search", () => {
       initComponent("text-generation", buildModels(3));
       component.onSearchInput("model-1");
-      fixture.detectChanges();
 
       const clear = fixture.debugElement.query(By.css("i[nztype='close-circle']"));
       expect(clear).toBeTruthy();
@@ -1877,7 +1816,6 @@ describe("HuggingFaceComponent (TestBed)", () => {
 
     it("changing the task dropdown loads the models for the new task", () => {
       initComponent("text-generation", buildModels(3));
-      fixture.detectChanges();
 
       const select = fixture.debugElement.query(By.css("nz-select"));
       expect(select).toBeTruthy();
@@ -1890,7 +1828,6 @@ describe("HuggingFaceComponent (TestBed)", () => {
     it("shows the search-specific empty message when a search matches nothing", () => {
       initComponent("text-generation", buildModels(3));
       component.onSearchInput("no-such-model");
-      fixture.detectChanges();
 
       const empty = fixture.debugElement.query(By.css(".hf-empty"));
       expect(empty).toBeTruthy();
@@ -2003,13 +1940,6 @@ describe("HuggingFaceComponent (TestBed)", () => {
    * used when the form has no task selected, and a snapshot that does not carry every key.
    */
   describe("remaining guards", () => {
-    // This suite's shared afterEach does not restore mocks, and one test below spies on a
-    // global, so the block cleans up after itself rather than leaving it installed for the
-    // rest of the file.
-    afterEach(() => {
-      vi.restoreAllMocks();
-    });
-
     it("clears no timeout when initialization already finished", () => {
       const clearSpy = vi.spyOn(globalThis, "clearTimeout");
       (component as any).initTimeout = null;

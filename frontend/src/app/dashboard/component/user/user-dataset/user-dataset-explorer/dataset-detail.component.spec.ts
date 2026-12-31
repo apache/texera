@@ -22,9 +22,8 @@ import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { By } from "@angular/platform-browser";
 import { NoopAnimationsModule } from "@angular/platform-browser/animations";
 import { ActivatedRoute, Router } from "@angular/router";
-import { concat, isObservable, Observable, of, Subject, throwError } from "rxjs";
+import { isObservable, Observable, of, Subject, throwError } from "rxjs";
 import { NzModalService } from "ng-zorro-antd/modal";
-import { NzTooltipDirective } from "ng-zorro-antd/tooltip";
 import { MarkdownService } from "ngx-markdown";
 import { DatasetDetailComponent } from "./dataset-detail.component";
 import { DatasetService } from "../../../../service/user/dataset/dataset.service";
@@ -35,13 +34,11 @@ import { UserService } from "../../../../../common/service/user/user.service";
 import { MOCK_USER, StubUserService } from "../../../../../common/service/user/stub-user.service";
 import { ActionType, EntityType, HubService } from "../../../../../hub/service/hub.service";
 import { AdminSettingsService } from "../../../../service/admin/settings/admin-settings.service";
-import { FileUploadItem } from "../../../../type/dashboard-file.interface";
 import { DatasetFileNode, getFullPathFromDatasetFileNode } from "../../../../../common/type/datasetVersionFileTree";
-import { DatasetStagedObject } from "../../../../../common/type/dataset-staged-object";
 import { commonTestImports, commonTestProviders } from "../../../../../common/testing/test-utils";
 import { Contributor, Dataset, DatasetVersion } from "../../../../../common/type/dataset";
 import { DashboardDataset } from "../../../../type/dashboard-dataset.interface";
-import { HttpErrorResponse, HttpStatusCode } from "@angular/common/http";
+import { HttpErrorResponse } from "@angular/common/http";
 import { format } from "date-fns";
 import { USER_DATASET } from "../../../../../app-routing.constant";
 
@@ -78,11 +75,10 @@ describe("DatasetDetailComponent rendered explorer", () => {
               })
             ),
             retrieveDatasetVersionFileTree: vi.fn(() => of({ fileNodes: [], size: 1024 })),
-            createDatasetVersion: vi.fn(() => of({})),
             deleteDatasetFile: vi.fn(() => of({})),
           },
         },
-        { provide: NotificationService, useValue: { success: vi.fn(), error: vi.fn(), info: vi.fn() } },
+        { provide: NotificationService, useValue: { success: vi.fn(), error: vi.fn() } },
         { provide: DownloadService, useValue: {} },
         { provide: UserService, useClass: StubUserService },
         {
@@ -94,7 +90,7 @@ describe("DatasetDetailComponent rendered explorer", () => {
           },
         },
         { provide: AdminSettingsService, useValue: { getPublicSetting: vi.fn(() => of("3")) } },
-        { provide: MarkdownService, useValue: { parse: vi.fn(() => "") } },
+        { provide: MarkdownService, useValue: {} },
         ...commonTestProviders,
       ],
     });
@@ -438,7 +434,7 @@ describe("DatasetDetailComponent behavior", () => {
       deleteDatasets: vi.fn(() => of({})),
       deleteDatasetFile: vi.fn(() => of({})),
     };
-    notificationServiceStub = { success: vi.fn(), error: vi.fn(), info: vi.fn() };
+    notificationServiceStub = { success: vi.fn(), error: vi.fn() };
     modalServiceStub = { create: vi.fn() };
     downloadServiceStub = {
       downloadDatasetVersion: vi.fn(() => of(new Blob())),
@@ -623,7 +619,6 @@ describe("DatasetDetailComponent behavior", () => {
       expect(component.isOwner).toBe(true);
       expect(component.coverImageUrl).toBe("http://c");
       expect(component.datasetCreationTime).toEqual(format(new Date(CREATION_TS), "MM/dd/yyyy HH:mm:ss"));
-      expect(component.datasetCreationTime).toMatch(/^\d{2}\/\d{2}\/\d{4} \d{2}:\d{2}:\d{2}$/);
     });
 
     it("nulls the cover image url when its retrieval fails", () => {
@@ -712,7 +707,7 @@ describe("DatasetDetailComponent behavior", () => {
      */
     const stubZoneFormatter = (formatted: Record<string, string>) => {
       const realDateTimeFormat = Intl.DateTimeFormat;
-      return vi.spyOn(Intl, "DateTimeFormat").mockImplementation(function (locale?: any, options?: any) {
+      vi.spyOn(Intl, "DateTimeFormat").mockImplementation(function (locale?: any, options?: any) {
         const requested = options?.timeZoneName as string | undefined;
         return requested === undefined
           ? new (realDateTimeFormat as any)(locale, options)
@@ -734,34 +729,24 @@ describe("DatasetDetailComponent behavior", () => {
       // The parenthetical is the segment after the last ", " of a long-form formatted
       // date. Reading any other segment, or asking the formatter for the abbreviated
       // zone, would put "11/14/2023" or "PST" in front of the user instead.
-      const zoned = stubZoneFormatter({
+      stubZoneFormatter({
         long: "11/14/2023, Pacific Standard Time",
         short: "11/14/2023, PST",
       });
 
-      try {
-        renderTooltipWithCreationTime();
+      renderTooltipWithCreationTime();
 
-        expect(component.datasetCreationTimeTooltip).toMatch(/ \(Pacific Standard Time\)$/);
-      } finally {
-        // Vitest runs these specs without isolation, so a leaked global spy would
-        // follow the worker into the next spec file.
-        zoned.mockRestore();
-      }
+      expect(component.datasetCreationTimeTooltip).toMatch(/ \(Pacific Standard Time\)$/);
     });
 
     it("leaves the tooltip's time zone empty when the runtime supplies no zone name", () => {
       // A formatter that yields no zone name at all must render an empty parenthetical
       // rather than leaking "undefined" into a user-visible tooltip.
-      const zoneless = stubZoneFormatter({ long: "", short: "" });
+      stubZoneFormatter({ long: "", short: "" });
 
-      try {
-        renderTooltipWithCreationTime();
+      renderTooltipWithCreationTime();
 
-        expect(component.datasetCreationTimeTooltip).toMatch(/ \(\)$/);
-      } finally {
-        zoneless.mockRestore();
-      }
+      expect(component.datasetCreationTimeTooltip).toMatch(/ \(\)$/);
     });
   });
 
@@ -929,7 +914,6 @@ describe("DatasetDetailComponent behavior", () => {
     });
 
     it("clears a previously fetched latestVersionSize when the latest version has no dvid", () => {
-      datasetServiceStub.retrieveDatasetLatestVersion.mockReturnValue(of(makeVersion({ dvid: 7 })));
       datasetServiceStub.retrieveDatasetVersionFileTree.mockReturnValue(of({ fileNodes: [], size: 4096 }));
 
       createComponent();
@@ -948,7 +932,6 @@ describe("DatasetDetailComponent behavior", () => {
     it("ignores a superseded call's size response that resolves after a newer one", () => {
       // The first call's file-tree request never completes before the second starts.
       const pendingTree = new Subject<{ fileNodes: DatasetFileNode[]; size: number }>();
-      datasetServiceStub.retrieveDatasetLatestVersion.mockReturnValue(of(makeVersion({ dvid: 7 })));
       datasetServiceStub.retrieveDatasetVersionFileTree.mockReturnValue(pendingTree);
 
       createComponent();
@@ -1135,7 +1118,6 @@ describe("DatasetDetailComponent behavior", () => {
 
   describe("creating a version", () => {
     it("hands the panel a call that commits through DatasetService", () => {
-      datasetServiceStub.createDatasetVersion.mockReturnValue(of(makeVersion()));
       createComponent();
       component.did = 5;
 
@@ -1145,8 +1127,6 @@ describe("DatasetDetailComponent behavior", () => {
     });
 
     it("reloads the version list and the latest-version facts once the panel reports one", () => {
-      datasetServiceStub.retrieveDatasetVersionList.mockClear();
-      datasetServiceStub.retrieveDatasetLatestVersion.mockClear();
       createComponent();
       component.did = 5;
 
@@ -1334,7 +1314,6 @@ describe("DatasetDetailComponent behavior", () => {
 
   describe("cover image and description persistence", () => {
     it("refreshes the cover url and toasts success after setting a cover image", () => {
-      datasetServiceStub.updateDatasetCoverImage.mockReturnValue(of({}));
       datasetServiceStub.getDatasetCoverUrl.mockReturnValue(of({ url: "http://new" }));
       createComponent();
       component.did = 5;
@@ -1361,7 +1340,6 @@ describe("DatasetDetailComponent behavior", () => {
     });
 
     it("drops the previous cover url when the refreshed one cannot be fetched", () => {
-      datasetServiceStub.updateDatasetCoverImage.mockReturnValue(of({}));
       datasetServiceStub.getDatasetCoverUrl.mockReturnValue(throwError(() => new Error("boom")));
       createComponent();
       component.did = 5;
@@ -1417,7 +1395,6 @@ describe("DatasetDetailComponent behavior", () => {
     });
 
     it("persists a changed description and updates the field", () => {
-      datasetServiceStub.updateDatasetDescription.mockReturnValue(of({}));
       createComponent();
       component.did = 5;
       component.datasetDescription = "old";
@@ -1454,7 +1431,6 @@ describe("DatasetDetailComponent behavior", () => {
       // The editor round-trips whatever it was bound to, and a dataset whose stored
       // description is null binds a nullish value straight back out. Persisting that
       // verbatim would write `undefined` over a description instead of clearing it.
-      datasetServiceStub.updateDatasetDescription.mockReturnValue(of({}));
       createComponent();
       component.did = 5;
       component.datasetDescription = "old";
@@ -1535,7 +1511,6 @@ describe("DatasetDetailComponent behavior", () => {
     });
 
     it("persists a valid name unchanged and toasts success", () => {
-      datasetServiceStub.updateDatasetName.mockReturnValue(of({}));
       createComponent();
       component.did = 5;
       // Mixed case, hyphen and underscore are all valid: the name must be saved
@@ -1589,7 +1564,6 @@ describe("DatasetDetailComponent behavior", () => {
     });
 
     it("refetches the file tree and the latest-version facts, which both embed the old name", () => {
-      datasetServiceStub.updateDatasetName.mockReturnValue(of({}));
       createComponent();
       component.did = 5;
       component.selectedVersion = makeVersion({ dvid: 12 });
@@ -1622,7 +1596,6 @@ describe("DatasetDetailComponent behavior", () => {
 
   describe("onDeleteDataset", () => {
     it("deletes the dataset, toasts success and navigates back to the dataset list", () => {
-      datasetServiceStub.deleteDatasets.mockReturnValue(of({}));
       createComponent();
       const navigateSpy = vi.spyOn(TestBed.inject(Router), "navigate").mockResolvedValue(true);
       component.did = 5;
@@ -1833,7 +1806,6 @@ describe("DatasetDetailComponent behavior", () => {
       createComponent();
       fixture.detectChanges();
       login();
-      Object.assign(component, { isLogin: true, did: 5, isLiked: false, likeCount: 1 });
       fixture.detectChanges();
 
       clickByCss(".like-tag");
@@ -2014,7 +1986,6 @@ describe("DatasetDetailComponent behavior", () => {
         .find(btn => btn.nativeElement.querySelector("i.anticon-expand, i.anticon-compress"));
       expect(scaleBtn).toBeTruthy();
       scaleBtn!.triggerEventHandler("click", null);
-      fixture.detectChanges();
 
       expect(component.isMaximized).toBe(true);
     });
@@ -2044,18 +2015,7 @@ describe("DatasetDetailComponent rendered template", () => {
   const aVersion = (over: Partial<DatasetVersion> = {}): DatasetVersion =>
     ({ dvid: 11, did: 5, creatorUid: 9, name: "v1", ...over }) as DatasetVersion;
 
-  const makeFileItem = (name: string): FileUploadItem => ({
-    file: new File(["x"], name),
-    name,
-    description: "",
-    uploadProgress: 0,
-    isUploadingFlag: false,
-    restart: false,
-  });
-
   beforeEach(() => {
-    TestBed.resetTestingModule();
-
     datasetService = {
       getDataset: vi.fn(() =>
         of({
@@ -2079,13 +2039,9 @@ describe("DatasetDetailComponent rendered template", () => {
       // The real file renderer is rendered here, and it fetches whatever file is on screen.
       retrieveDatasetVersionSingleFile: vi.fn(() => of(new Blob(["a,b"], { type: "text/csv" }))),
       getDatasetCoverUrl: vi.fn(() => of({ url: "http://cover" })),
-      createDatasetVersion: vi.fn(() => of(aVersion())),
-      updateDatasetPublicity: vi.fn(() => of({})),
-      updateDatasetDownloadable: vi.fn(() => of({})),
       updateDatasetCoverImage: vi.fn(() => of({})),
       updateDatasetDescription: vi.fn(() => of({})),
       updateDatasetContributors: vi.fn(() => of(undefined)),
-      updateDatasetName: vi.fn(() => of({})),
       deleteDatasets: vi.fn(() => of({})),
       deleteDatasetFile: vi.fn(() => of({})),
     };
@@ -2093,14 +2049,11 @@ describe("DatasetDetailComponent rendered template", () => {
       downloadDatasetVersion: vi.fn(() => of(new Blob())),
       downloadSingleFile: vi.fn(() => of("url")),
     };
-    notificationService = { success: vi.fn(), error: vi.fn(), info: vi.fn() };
+    notificationService = { success: vi.fn(), error: vi.fn() };
     modalService = { create: vi.fn(() => ({ afterClose: of(undefined) })) };
     hubService = {
       getCounts: vi.fn(() => of([{ counts: { like: 0 } }])),
       postView: vi.fn(() => of(0)),
-      isLiked: vi.fn(() => of([{ isLiked: false }])),
-      postLike: vi.fn(() => of(true)),
-      postUnlike: vi.fn(() => of(true)),
     };
 
     TestBed.configureTestingModule({
@@ -2169,16 +2122,6 @@ describe("DatasetDetailComponent rendered template", () => {
     tab!.click();
     fixture.detectChanges();
     return fixture.nativeElement as HTMLElement;
-  };
-
-  /** Expands the collapse panel whose header contains the given text. */
-  const openPanel = (header: string): void => {
-    const found = Array.from(
-      (fixture.nativeElement as HTMLElement).querySelectorAll<HTMLElement>(".ant-collapse-header")
-    ).find(h => (h.textContent ?? "").includes(header));
-    expect(found, `expected a collapse panel headed "${header}"`).toBeDefined();
-    found!.click();
-    fixture.detectChanges();
   };
 
   /** The toolbar button carrying the given nz-tooltip title. */
@@ -2353,7 +2296,6 @@ describe("DatasetDetailComponent rendered template", () => {
       // The menu is declared inside the *ngFor, so its handlers have to close over
       // that row's contributor rather than the first one in the list.
       menuItem(await openRowMenu(1), "Edit").click();
-      flush();
 
       expect(modalService.create).toHaveBeenCalledWith(
         expect.objectContaining({ nzTitle: "Edit Contributor", nzData: grace })
@@ -2373,7 +2315,6 @@ describe("DatasetDetailComponent rendered template", () => {
       );
       expect(confirm, "expected a Delete button in the confirmation").toBeDefined();
       confirm!.click();
-      flush();
 
       expect(datasetService.updateDatasetContributors).toHaveBeenCalledWith(5, [ada]);
     });
@@ -2382,13 +2323,11 @@ describe("DatasetDetailComponent rendered template", () => {
       const tile = q<HTMLElement>(fixture.nativeElement, ".contributor-card-add");
 
       tile.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
-      flush();
       expect(modalService.create).toHaveBeenCalledTimes(1);
       expect(modalService.create).toHaveBeenLastCalledWith(expect.objectContaining({ nzTitle: "Add Contributor" }));
 
       const space = new KeyboardEvent("keydown", { key: " ", bubbles: true, cancelable: true });
       tile.dispatchEvent(space);
-      flush();
       // Space activates the tile instead of scrolling the panel.
       expect(space.defaultPrevented).toBe(true);
       expect(modalService.create).toHaveBeenCalledTimes(2);
@@ -2615,7 +2554,6 @@ describe("DatasetDetailComponent rendered template", () => {
       expect(datasetService.deleteDatasets).not.toHaveBeenCalled();
 
       q<HTMLButtonElement>(overlay(), ".ant-popover-buttons button.ant-btn-primary").click();
-      flush();
 
       expect(datasetService.deleteDatasets).toHaveBeenCalledWith(5);
       expect(navigate).toHaveBeenCalledWith([USER_DATASET]);

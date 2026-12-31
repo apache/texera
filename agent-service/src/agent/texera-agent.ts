@@ -917,19 +917,7 @@ export class TexeraAgent {
       const modifiedMatch = outputStr.match(/Operator ([a-zA-Z0-9_-]+) modified/);
       if (modifiedMatch && (toolName === "modifyOperator" || toolName.toLowerCase().includes("modify"))) {
         modified.push(modifiedMatch[1]);
-        continue;
       }
-
-      try {
-        const output = JSON.parse(outputStr);
-        if (output.operatorId) {
-          if (toolName === "addOperator" || toolName === "addCodeOperator") {
-            added.push(output.operatorId);
-          } else if (toolName === "modifyOperator" || toolName === "modifyCodeOperator") {
-            modified.push(output.operatorId);
-          }
-        }
-      } catch {}
     }
 
     return { added, modified };

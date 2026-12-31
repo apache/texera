@@ -87,14 +87,26 @@ class OutputManagerSpec extends AnyFlatSpec with MockFactory {
   private def channelTo(receiver: ActorVirtualIdentity): ChannelIdentity =
     ChannelIdentity(identifier, receiver, isControl = false)
 
+  /** Adds each output port with a one-to-one link from it to its receiver. */
+  private def addRoutes(
+      manager: OutputManager,
+      batchSize: Int,
+      routes: (PortIdentity, ActorVirtualIdentity)*
+  ): Unit =
+    routes.foreach {
+      case (port, receiver) =>
+        manager.addPort(port, schema, None)
+        manager.addPartitionerWithPartitioning(
+          PhysicalLink(physicalOpId(), port, physicalOpId(), port),
+          OneToOnePartitioning(batchSize, Seq(channelTo(receiver)))
+        )
+    }
+
   "OutputManager" should "aggregate tuples and output" in {
     val outputManager: OutputManager = wire[OutputManager]
     val mockPortId = PortIdentity()
-    outputManager.addPort(mockPortId, schema, None)
 
-    val tuples = Array.fill(21)(
-      TupleLike(1, 2, 3, 4, "5", 9.8).enforceSchema(schema)
-    )
+    val tuples = Array.fill(21)(sampleTuple())
     val fakeID = ActorVirtualIdentity("testReceiver")
     inSequence {
       (mockHandler.apply _).expects(
@@ -107,14 +119,7 @@ class OutputManagerSpec extends AnyFlatSpec with MockFactory {
         mkDataMessage(fakeID, identifier, 2, DataFrame(tuples.slice(20, 21)))
       )
     }
-    val fakeLink = PhysicalLink(physicalOpId(), mockPortId, physicalOpId(), mockPortId)
-    val fakeReceiver =
-      Array[ChannelIdentity](ChannelIdentity(identifier, fakeID, isControl = false))
-
-    outputManager.addPartitionerWithPartitioning(
-      fakeLink,
-      OneToOnePartitioning(10, fakeReceiver.toSeq)
-    )
+    addRoutes(outputManager, 10, mockPortId -> fakeID)
     tuples.foreach { t =>
       outputManager.passTupleToDownstream(TupleLike(t.getFields).enforceSchema(schema), None)
     }
@@ -177,22 +182,10 @@ class OutputManagerSpec extends AnyFlatSpec with MockFactory {
     val outputManager: OutputManager = wire[OutputManager]
     val portA = PortIdentity(1)
     val portB = PortIdentity(2)
-    outputManager.addPort(portA, schema, None)
-    outputManager.addPort(portB, schema, None)
 
     val recA = ActorVirtualIdentity("route-recA")
     val recB = ActorVirtualIdentity("route-recB")
-    val linkA = PhysicalLink(physicalOpId(), portA, physicalOpId(), portA)
-    val linkB = PhysicalLink(physicalOpId(), portB, physicalOpId(), portB)
-
-    outputManager.addPartitionerWithPartitioning(
-      linkA,
-      OneToOnePartitioning(10, Seq(channelTo(recA)))
-    )
-    outputManager.addPartitionerWithPartitioning(
-      linkB,
-      OneToOnePartitioning(10, Seq(channelTo(recB)))
-    )
+    addRoutes(outputManager, 10, portA -> recA, portB -> recB)
 
     val tuple = sampleTuple()
     // Only recA's buffer should receive the tuple; recB gets nothing.
@@ -207,22 +200,10 @@ class OutputManagerSpec extends AnyFlatSpec with MockFactory {
     val outputManager: OutputManager = wire[OutputManager]
     val portA = PortIdentity(3)
     val portB = PortIdentity(4)
-    outputManager.addPort(portA, schema, None)
-    outputManager.addPort(portB, schema, None)
 
     val recA = ActorVirtualIdentity("bcast-recA")
     val recB = ActorVirtualIdentity("bcast-recB")
-    val linkA = PhysicalLink(physicalOpId(), portA, physicalOpId(), portA)
-    val linkB = PhysicalLink(physicalOpId(), portB, physicalOpId(), portB)
-
-    outputManager.addPartitionerWithPartitioning(
-      linkA,
-      OneToOnePartitioning(10, Seq(channelTo(recA)))
-    )
-    outputManager.addPartitionerWithPartitioning(
-      linkB,
-      OneToOnePartitioning(10, Seq(channelTo(recB)))
-    )
+    addRoutes(outputManager, 10, portA -> recA, portB -> recB)
 
     val tuple = sampleTuple()
     inAnyOrder {
@@ -239,23 +220,11 @@ class OutputManagerSpec extends AnyFlatSpec with MockFactory {
     val outputManager: OutputManager = wire[OutputManager]
     val portA = PortIdentity(5)
     val portB = PortIdentity(6)
-    outputManager.addPort(portA, schema, None)
-    outputManager.addPort(portB, schema, None)
 
     val recA = ActorVirtualIdentity("flush-recA")
     val recB = ActorVirtualIdentity("flush-recB")
-    val linkA = PhysicalLink(physicalOpId(), portA, physicalOpId(), portA)
-    val linkB = PhysicalLink(physicalOpId(), portB, physicalOpId(), portB)
-
     // batchSize large enough that tuples stay buffered until flush.
-    outputManager.addPartitionerWithPartitioning(
-      linkA,
-      OneToOnePartitioning(100, Seq(channelTo(recA)))
-    )
-    outputManager.addPartitionerWithPartitioning(
-      linkB,
-      OneToOnePartitioning(100, Seq(channelTo(recB)))
-    )
+    addRoutes(outputManager, 100, portA -> recA, portB -> recB)
 
     val tuple = sampleTuple()
     outputManager.passTupleToDownstream(tuple, None) // buffers both A and B
@@ -275,22 +244,10 @@ class OutputManagerSpec extends AnyFlatSpec with MockFactory {
     val outputManager: OutputManager = wire[OutputManager]
     val portA = PortIdentity(7)
     val portB = PortIdentity(8)
-    outputManager.addPort(portA, schema, None)
-    outputManager.addPort(portB, schema, None)
 
     val recA = ActorVirtualIdentity("state-recA")
     val recB = ActorVirtualIdentity("state-recB")
-    val linkA = PhysicalLink(physicalOpId(), portA, physicalOpId(), portA)
-    val linkB = PhysicalLink(physicalOpId(), portB, physicalOpId(), portB)
-
-    outputManager.addPartitionerWithPartitioning(
-      linkA,
-      OneToOnePartitioning(10, Seq(channelTo(recA)))
-    )
-    outputManager.addPartitionerWithPartitioning(
-      linkB,
-      OneToOnePartitioning(10, Seq(channelTo(recB)))
-    )
+    addRoutes(outputManager, 10, portA -> recA, portB -> recB)
 
     val state = State(Map("k" -> 1))
     // Each buffer's sendState flushes (no-op, empty), sends a StateFrame, then
@@ -314,14 +271,10 @@ class OutputManagerSpec extends AnyFlatSpec with MockFactory {
     // State.toTuple in StateSpec), not reset it to the no-loop defaults.
     val outputManager: OutputManager = wire[OutputManager]
     val portA = PortIdentity(7)
-    outputManager.addPort(portA, schema, None)
     // Fresh receiver: the spec-level gateway tracks sequence numbers per
     // channel, so reusing another test's receiver would start at seq 1.
     val rec = ActorVirtualIdentity("state-recEnvelope")
-    outputManager.addPartitionerWithPartitioning(
-      PhysicalLink(physicalOpId(), portA, physicalOpId(), portA),
-      OneToOnePartitioning(10, Seq(channelTo(rec)))
-    )
+    addRoutes(outputManager, 10, portA -> rec)
 
     val state = State(Map("k" -> 1))
     (mockHandler.apply _).expects(

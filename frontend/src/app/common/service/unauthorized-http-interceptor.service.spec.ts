@@ -19,7 +19,6 @@
 
 import { HTTP_INTERCEPTORS, HttpClient } from "@angular/common/http";
 import { HttpTestingController } from "@angular/common/http/testing";
-import { TestBed } from "@angular/core/testing";
 import { Router } from "@angular/router";
 import { LOGIN } from "../../app-routing.constant";
 import { setupHttpServiceTest } from "../testing/http-service-test-utils";
@@ -171,9 +170,6 @@ describe("UnauthorizedHttpInterceptor", () => {
 
       // Simulate re-login: isLogin() back to true.
       userServiceSpy.isLogin.mockReturnValue(true);
-      userServiceSpy.logout.mockImplementationOnce(() => {
-        userServiceSpy.isLogin.mockReturnValue(false);
-      });
 
       authedGet("/api/b").subscribe({ error: () => {} });
       httpMock.expectOne("/api/b").flush(null, { status: 401, statusText: "Unauthorized" });

@@ -106,12 +106,10 @@ describe("ComputingUnitCreateModalComponent", () => {
     stubTypes();
     stubLimits([], [], []);
     mockComputingUnitService.createKubernetesBasedComputingUnit.mockReturnValue(of(createdUnit));
-    mockComputingUnitService.createLocalComputingUnit.mockReturnValue(of(createdUnit));
 
     mockNotificationService = {
       success: vi.fn(),
       error: vi.fn(),
-      info: vi.fn(),
     } as unknown as Mocked<NotificationService>;
 
     await TestBed.configureTestingModule({
@@ -171,7 +169,6 @@ describe("ComputingUnitCreateModalComponent", () => {
   it("sends the chosen image, and forgets it when the modal reopens", () => {
     mockCuImageService.list.mockReturnValue(of([curatedImage({ iid: 7 })]));
     stubTypes("kubernetes");
-    mockComputingUnitService.createKubernetesBasedComputingUnit.mockReturnValue(of(createdUnit));
     openModal(true);
 
     component.newComputingUnitName = "On a curated image";
@@ -195,7 +192,6 @@ describe("ComputingUnitCreateModalComponent", () => {
   // The regression this guards: read in ngOnInit, which runs at page load because neither
   // host wraps this modal in an *ngIf, an image that became ready since then never showed.
   it("re-reads the images each time the dialog opens", () => {
-    mockCuImageService.list.mockReturnValue(of([]));
     fixture.detectChanges();
     expect(mockCuImageService.list).not.toHaveBeenCalled();
 
@@ -240,7 +236,6 @@ describe("ComputingUnitCreateModalComponent", () => {
   });
 
   it("rejects a kubernetes create with an empty name but still closes the modal on Ok", () => {
-    fixture.detectChanges();
     component.selectedComputingUnitType = "kubernetes";
     component.newComputingUnitName = "   ";
     const visibleSpy = vi.fn();
@@ -254,7 +249,6 @@ describe("ComputingUnitCreateModalComponent", () => {
   });
 
   it("rejects a local create with a blank URI", () => {
-    fixture.detectChanges();
     component.selectedComputingUnitType = "local";
     component.newComputingUnitName = "My Local Unit";
     component.localComputingUnitUri = "   ";
@@ -271,7 +265,6 @@ describe("ComputingUnitCreateModalComponent", () => {
   };
 
   it("rejects a create without a selected type", () => {
-    fixture.detectChanges();
     component.selectedComputingUnitType = undefined;
 
     component.startComputingUnit();
@@ -281,7 +274,6 @@ describe("ComputingUnitCreateModalComponent", () => {
   });
 
   it("emits unitCreated and a success toast on a successful kubernetes create", () => {
-    fixture.detectChanges();
     component.selectedComputingUnitType = "kubernetes";
     component.newComputingUnitName = "GPU Test Unit";
     component.selectedCpu = "2";
@@ -309,7 +301,6 @@ describe("ComputingUnitCreateModalComponent", () => {
   });
 
   it("closes without creating on Cancel", () => {
-    fixture.detectChanges();
     const visibleSpy = vi.fn();
     component.visibleChange.subscribe(visibleSpy);
 
@@ -320,7 +311,6 @@ describe("ComputingUnitCreateModalComponent", () => {
   });
 
   it("reconfigures the JVM memory slider when the memory selection changes", () => {
-    fixture.detectChanges();
     selectMemory("4Gi");
     const expected = getJvmMemorySliderConfig("4Gi");
     expect(component.jvmMemoryMax).toBe(expected.jvmMemoryMax);
@@ -329,7 +319,6 @@ describe("ComputingUnitCreateModalComponent", () => {
   });
 
   it("flags shared memory larger than total memory", () => {
-    fixture.detectChanges();
     component.selectedMemory = "1Gi";
     setShm(2, "Gi");
     expect(component.isShmTooLarge()).toBe(true);
@@ -358,7 +347,6 @@ describe("ComputingUnitCreateModalComponent", () => {
   });
 
   it("resets the advanced values each time the modal opens", () => {
-    fixture.detectChanges();
     selectMemory("8Gi");
     setShm(4, "Gi");
     component.onJvmMemorySliderChange(component.jvmMemoryMax);
@@ -448,7 +436,6 @@ describe("ComputingUnitCreateModalComponent", () => {
   });
 
   it("toasts when the create request fails", () => {
-    fixture.detectChanges();
     component.selectedComputingUnitType = "kubernetes";
     component.newComputingUnitName = "Unit";
     mockComputingUnitService.createKubernetesBasedComputingUnit.mockReturnValue(throwError(() => new Error("boom")));
@@ -462,7 +449,6 @@ describe("ComputingUnitCreateModalComponent", () => {
   });
 
   it("shows GPU selection for a single non-zero option and hides it for a single zero option", () => {
-    fixture.detectChanges();
     component.gpuOptions = ["1"];
     expect(component.showGpuSelection()).toBe(true);
     component.gpuOptions = ["0"];
@@ -470,7 +456,6 @@ describe("ComputingUnitCreateModalComponent", () => {
   });
 
   it("snaps the JVM memory slider to the nearest valid step", () => {
-    fixture.detectChanges();
     selectMemory("8Gi");
 
     component.onJvmMemorySliderChange(component.jvmMemoryMax - 1);
@@ -480,7 +465,6 @@ describe("ComputingUnitCreateModalComponent", () => {
   });
 
   it("flags max JVM memory only when the slider is shown at its maximum", () => {
-    fixture.detectChanges();
     selectMemory("8Gi");
 
     component.onJvmMemorySliderChange(component.jvmMemoryMax);
@@ -491,7 +475,6 @@ describe("ComputingUnitCreateModalComponent", () => {
   });
 
   it("preserves a valid previous JVM selection when switching between large memory options", () => {
-    fixture.detectChanges();
     selectMemory("8Gi");
     component.onJvmMemorySliderChange(1); // Index 1 for 4G in [2, 4, 6]
 
@@ -502,7 +485,6 @@ describe("ComputingUnitCreateModalComponent", () => {
   });
 
   it("resets the JVM selection when switching to an unrecognized memory unit", () => {
-    fixture.detectChanges();
     selectMemory("8Gi");
     component.onJvmMemorySliderChange(1);
 

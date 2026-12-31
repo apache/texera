@@ -35,24 +35,11 @@ import { PanelService } from "../../service/panel/panel.service";
 import { NzResizeEvent } from "ng-zorro-antd/resizable";
 import { CdkDragDrop } from "@angular/cdk/drag-drop";
 
-const PANEL_LOCAL_STORAGE_KEYS = [
-  "left-panel-width",
-  "left-panel-height",
-  "left-panel-order",
-  "left-panel-index",
-  "left-panel-style",
-];
-
 describe("LeftPanelComponent", () => {
   let component: LeftPanelComponent;
 
   let workflowActionService: WorkflowActionService;
   let fixture: ComponentFixture<LeftPanelComponent>;
-
-  const clearPanelStorage = () => PANEL_LOCAL_STORAGE_KEYS.forEach(key => localStorage.removeItem(key));
-
-  // Ensure the constructor reads a clean slate so order/index/width defaults are deterministic.
-  beforeEach(() => clearPanelStorage());
 
   beforeEach(async () => {
     await TestBed.configureTestingModule({
@@ -76,7 +63,6 @@ describe("LeftPanelComponent", () => {
 
   afterEach(() => {
     fixture.destroy();
-    clearPanelStorage();
   });
 
   // An overlay opened inside follows this panel's scrolling only once the scroller is registered
@@ -185,20 +171,15 @@ describe("LeftPanelComponent", () => {
   });
 
   it("onResize applies the new dimensions through requestAnimationFrame", () => {
-    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb: FrameRequestCallback): number => {
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb: FrameRequestCallback): number => {
       cb(0);
       return 1;
     });
-    const cafSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
-    try {
-      component.onResize({ width: 321, height: 654 } as NzResizeEvent);
+    vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+    component.onResize({ width: 321, height: 654 } as NzResizeEvent);
 
-      expect(component.width).toBe(321);
-      expect(component.height).toBe(654);
-    } finally {
-      rafSpy.mockRestore();
-      cafSpy.mockRestore();
-    }
+    expect(component.width).toBe(321);
+    expect(component.height).toBe(654);
   });
 
   it("resetPanelPosition docks the panel back onto its return position", () => {
@@ -291,7 +272,6 @@ describe("LeftPanelComponent", () => {
   });
 
   it("ngOnDestroy skips style persistence when the left-container element is absent", () => {
-    localStorage.removeItem("left-panel-style");
     const getByIdSpy = vi.spyOn(document, "getElementById").mockReturnValue(null);
 
     component.ngOnDestroy();
@@ -428,11 +408,11 @@ describe("LeftPanelComponent", () => {
       expect(component.currentIndex).toBe(0);
     });
 
-    it("wires the drop-list reorder from every rendered menu list", () => {
+    it("wires the drop-list reorder from both tab lists", () => {
       component.width = 300;
       fixture.detectChanges();
 
-      for (const id of ["docked-buttons", "dock", "return-button"]) {
+      for (const id of ["docked-buttons", "dock"]) {
         component.order = [1, 2, 3, 4, 5];
         fixture.debugElement
           .query(By.css(`#${id}`))
@@ -449,27 +429,20 @@ describe("LeftPanelComponent", () => {
       container.triggerEventHandler("cdkDragStarted", null);
       expect(component.isDocked).toBe(false);
 
-      const rafSpy = vi
-        .spyOn(window, "requestAnimationFrame")
-        .mockImplementation((cb: FrameRequestCallback): number => {
-          cb(0);
-          return 1;
-        });
-      const cafSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
-      try {
-        container.triggerEventHandler("nzResize", { width: 345, height: 678 });
-        expect(component.width).toBe(345);
-        expect(component.height).toBe(678);
-      } finally {
-        rafSpy.mockRestore();
-        cafSpy.mockRestore();
-      }
+      vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb: FrameRequestCallback): number => {
+        cb(0);
+        return 1;
+      });
+      vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+      container.triggerEventHandler("nzResize", { width: 345, height: 678 });
+      expect(component.width).toBe(345);
+      expect(component.height).toBe(678);
     });
   });
 
   it("restores the saved left-container style on its first ngOnInit", () => {
     // Destroy the default fixture so a single #left-container lives in the document, set the
-    // saved style, then create a fresh component and attach it before its FIRST ngOnInit runs
+    // saved style, then create a fresh component before its FIRST ngOnInit runs
     // (mirroring real usage where the value exists before init). Assert the immediate restore:
     // a subsequent change-detection pass re-applies the template's [style.width]/[style.height]
     // bindings, which would overwrite this cssText, so the restore is observed at ngOnInit time.
@@ -477,12 +450,10 @@ describe("LeftPanelComponent", () => {
     localStorage.setItem("left-panel-style", "width: 123px;");
 
     const freshFixture = TestBed.createComponent(LeftPanelComponent);
-    document.body.appendChild(freshFixture.nativeElement);
     try {
       freshFixture.componentInstance.ngOnInit();
       expect(document.getElementById("left-container")!.style.cssText).toContain("width: 123px");
     } finally {
-      document.body.removeChild(freshFixture.nativeElement);
       freshFixture.destroy();
     }
   });

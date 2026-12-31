@@ -33,6 +33,7 @@ import org.apache.texera.amber.engine.e2e.TestUtils.{
   runWorkflowAndReadTerminalResults,
   setUpWorkflowExecutionData
 }
+import org.apache.texera.amber.engine.e2e.TestWorkflows.{linearLinks, link}
 import org.apache.texera.amber.operator.{LogicalOp, TestOperators}
 import org.apache.texera.amber.operator.distinct.DistinctOpDesc
 import org.apache.texera.amber.operator.filter.{
@@ -105,17 +106,6 @@ class WorkflowParitySpec
 
   override def afterAll(): Unit = TestKit.shutdownActorSystem(system)
 
-  private def link(from: LogicalOp, to: LogicalOp): LogicalLink =
-    LogicalLink(from.operatorIdentifier, PortIdentity(), to.operatorIdentifier, PortIdentity())
-
-  private def link(from: LogicalOp, fromPort: Int, to: LogicalOp): LogicalLink =
-    LogicalLink(
-      from.operatorIdentifier,
-      PortIdentity(fromPort),
-      to.operatorIdentifier,
-      PortIdentity()
-    )
-
   /** The shared table, written as the CSV the CSV source reads, so a plan starts
     * from the rows every operator is verified on. Each call hands back a new
     * source over the same file, for a plan that reads it twice.
@@ -175,6 +165,10 @@ class WorkflowParitySpec
     }
   }
 
+  /** `assertParity` for the plan of `ops` in a row. */
+  private def assertLinearParity(dir: Path, ops: LogicalOp*): Unit =
+    assertParity(dir, ops.toList, linearLinks(ops))
+
   /** File Scan reads the paths its upstream hands it, so it cannot run in the
     * per-operator specs, which give a source no input. Here Text Input names the
     * shared table's own file, the same one every operator reads its rows from.
@@ -185,7 +179,7 @@ class WorkflowParitySpec
     val paths = new TextInputSourceOpDesc
     paths.textInput = shared.toString
     val scan = new FileScanOpDesc
-    assertParity(dir, List(paths, scan), List(link(paths, scan)))
+    assertLinearParity(dir, paths, scan)
   }
 
   // Each plan reads the shared table twice, whole and with a hole in every
@@ -220,8 +214,7 @@ class WorkflowParitySpec
         projection.attributes ++= List("id", "score", "edge_double", "edge_ts", "digits")
           .map(name => new AttributeUnit(name, name))
 
-        val chain = List(src(), filter, projection, sort, limit)
-        assertParity(dir, chain, chain.sliding(2).map { case List(a, b) => link(a, b) }.toList)
+        assertLinearParity(dir, src(), filter, projection, sort, limit)
       }
 
       // Java writes a double past 1e7 or under 1e-3 in E notation, and the regex
@@ -238,8 +231,7 @@ class WorkflowParitySpec
         val regex = new RegexOpDesc
         regex.attribute = "edge_double"
         regex.regex = "E"
-        val source = src()
-        assertParity(dir, List(source, cast, regex), List(link(source, cast), link(cast, regex)))
+        assertLinearParity(dir, src(), cast, regex)
       }
 
       // A variadic port is the one placeholder a fragment cannot name, so the list
@@ -289,7 +281,11 @@ class WorkflowParitySpec
         assertParity(
           dir,
           List(source, split, distinct, limit),
-          List(link(source, split), link(split, 0, distinct), link(split, 1, limit))
+          List(
+            link(source, split),
+            link(split, distinct, fromPort = 0),
+            link(split, limit, fromPort = 1)
+          )
         )
       }
 
@@ -302,8 +298,7 @@ class WorkflowParitySpec
         val regex = new RegexOpDesc
         regex.attribute = "id"
         regex.regex = "^3$"
-        val source = src()
-        assertParity(dir, List(source, regex), List(link(source, regex)))
+        assertLinearParity(dir, src(), regex)
       }
 
       // A cast makes the column a datetime, and Python's str() then writes no
@@ -320,8 +315,7 @@ class WorkflowParitySpec
         val regex = new RegexOpDesc
         regex.attribute = "trade_date"
         regex.regex = "\\.0$"
-        val source = src()
-        assertParity(dir, List(source, cast, regex), List(link(source, cast), link(cast, regex)))
+        assertLinearParity(dir, src(), cast, regex)
       }
 
       // The substitution rewrites the variable a fragment reads with, not the
@@ -331,8 +325,7 @@ class WorkflowParitySpec
         val (dir, src) = sharedTable(rows)
         val projection = new ProjectionOpDesc
         projection.attributes ++= List(new AttributeUnit("in1df", "kept"))
-        val source = src()
-        assertParity(dir, List(source, projection), List(link(source, projection)))
+        assertLinearParity(dir, src(), projection)
       }
   }
 }

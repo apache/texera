@@ -42,6 +42,7 @@ import org.apache.texera.amber.core.workflow.{
   WorkflowContext,
   WorkflowSettings
 }
+import org.apache.texera.amber.engine.architecture.coordinator.Workflow
 import org.apache.texera.amber.engine.architecture.scheduling.config.{
   InputPortConfig,
   OutputPortConfig
@@ -52,13 +53,13 @@ import org.apache.texera.amber.engine.architecture.sendsemantics.partitionings.{
 }
 import org.apache.texera.amber.engine.common.virtualidentity.util.COORDINATOR
 import org.apache.texera.amber.engine.e2e.TestUtils.buildWorkflow
+import org.apache.texera.amber.engine.e2e.TestWorkflows._
 import org.apache.texera.amber.operator.{LogicalOp, TestOperators}
 import org.apache.texera.amber.operator.distinct.DistinctOpDesc
 import org.apache.texera.amber.operator.limit.LimitOpDesc
 import org.apache.texera.amber.operator.loop.{LoopEndOpDesc, LoopStartOpDesc}
 import org.apache.texera.amber.operator.source.scan.text.TextInputSourceOpDesc
 import org.apache.texera.amber.operator.union.UnionOpDesc
-import org.apache.texera.common.compiler.model.LogicalLink
 import org.scalatest.flatspec.AnyFlatSpec
 
 import java.net.URI
@@ -70,12 +71,13 @@ import scala.util.Try
 
 class CostBasedScheduleGeneratorSpec extends AnyFlatSpec {
 
-  "CostBasedRegionPlanGenerator" should "finish bottom-up search using different pruning techniques with correct number of states explored in csv->->filter->join->filter2 workflow" in {
+  /** csv -> join (build, port 0), csv -> filter -> join (probe, port 1), join -> filter2. */
+  private def csvFilterJoinWorkflow(context: WorkflowContext): Workflow = {
     val headerlessCsvOpDesc1 = TestOperators.headerlessSmallCsvScanOpDesc()
     val keywordOpDesc = TestOperators.keywordSearchOpDesc("column-1", "Asia")
     val joinOpDesc = TestOperators.joinOpDesc("column-1", "column-1")
     val keywordOpDesc2 = TestOperators.keywordSearchOpDesc("column-1", "Asia")
-    val workflow = buildWorkflow(
+    buildWorkflow(
       List(
         headerlessCsvOpDesc1,
         keywordOpDesc,
@@ -83,33 +85,17 @@ class CostBasedScheduleGeneratorSpec extends AnyFlatSpec {
         keywordOpDesc2
       ),
       List(
-        LogicalLink(
-          headerlessCsvOpDesc1.operatorIdentifier,
-          PortIdentity(),
-          joinOpDesc.operatorIdentifier,
-          PortIdentity()
-        ),
-        LogicalLink(
-          headerlessCsvOpDesc1.operatorIdentifier,
-          PortIdentity(),
-          keywordOpDesc.operatorIdentifier,
-          PortIdentity()
-        ),
-        LogicalLink(
-          keywordOpDesc.operatorIdentifier,
-          PortIdentity(),
-          joinOpDesc.operatorIdentifier,
-          PortIdentity(1)
-        ),
-        LogicalLink(
-          joinOpDesc.operatorIdentifier,
-          PortIdentity(),
-          keywordOpDesc2.operatorIdentifier,
-          PortIdentity()
-        )
+        link(headerlessCsvOpDesc1, joinOpDesc),
+        link(headerlessCsvOpDesc1, keywordOpDesc),
+        link(keywordOpDesc, joinOpDesc, toPort = 1),
+        link(joinOpDesc, keywordOpDesc2)
       ),
-      new WorkflowContext()
+      context
     )
+  }
+
+  "CostBasedRegionPlanGenerator" should "finish bottom-up search using different pruning techniques with correct number of states explored in csv->->filter->join->filter2 workflow" in {
+    val workflow = csvFilterJoinWorkflow(new WorkflowContext())
 
     val globalSearchNoPruningResult = new CostBasedScheduleGenerator(
       workflow.context,
@@ -166,45 +152,7 @@ class CostBasedScheduleGeneratorSpec extends AnyFlatSpec {
   }
 
   "CostBasedRegionPlanGenerator" should "finish top-down search using different pruning techniques with correct number of states explored in csv->->filter->join->filter2 workflow" in {
-    val headerlessCsvOpDesc1 = TestOperators.headerlessSmallCsvScanOpDesc()
-    val keywordOpDesc = TestOperators.keywordSearchOpDesc("column-1", "Asia")
-    val joinOpDesc = TestOperators.joinOpDesc("column-1", "column-1")
-    val keywordOpDesc2 = TestOperators.keywordSearchOpDesc("column-1", "Asia")
-    val workflow = buildWorkflow(
-      List(
-        headerlessCsvOpDesc1,
-        keywordOpDesc,
-        joinOpDesc,
-        keywordOpDesc2
-      ),
-      List(
-        LogicalLink(
-          headerlessCsvOpDesc1.operatorIdentifier,
-          PortIdentity(),
-          joinOpDesc.operatorIdentifier,
-          PortIdentity()
-        ),
-        LogicalLink(
-          headerlessCsvOpDesc1.operatorIdentifier,
-          PortIdentity(),
-          keywordOpDesc.operatorIdentifier,
-          PortIdentity()
-        ),
-        LogicalLink(
-          keywordOpDesc.operatorIdentifier,
-          PortIdentity(),
-          joinOpDesc.operatorIdentifier,
-          PortIdentity(1)
-        ),
-        LogicalLink(
-          joinOpDesc.operatorIdentifier,
-          PortIdentity(),
-          keywordOpDesc2.operatorIdentifier,
-          PortIdentity()
-        )
-      ),
-      new WorkflowContext()
-    )
+    val workflow = csvFilterJoinWorkflow(new WorkflowContext())
 
     val globalSearchNoPruningResult = new CostBasedScheduleGenerator(
       workflow.context,
@@ -248,20 +196,17 @@ class CostBasedScheduleGeneratorSpec extends AnyFlatSpec {
   }
 
   // MATERIALIZED ExecutionMode tests - each operator should be a separate region
-  "CostBasedRegionPlanGenerator" should "create separate region for each operator in MATERIALIZED mode for simple csv workflow" in {
-    val csvOpDesc = TestOperators.smallCsvScanOpDesc()
-    val materializedContext = new WorkflowContext(
+
+  private def materializedContext(): WorkflowContext =
+    new WorkflowContext(
       workflowSettings = WorkflowSettings(
         dataTransferBatchSize = 400,
         executionMode = ExecutionMode.MATERIALIZED
       )
     )
-    val workflow = buildWorkflow(
-      List(csvOpDesc),
-      List(),
-      materializedContext
-    )
 
+  /** Checks that each operator has its own region and each link is a region link. */
+  private def assertFullyMaterialized(workflow: Workflow): Unit = {
     val scheduleGenerator = new CostBasedScheduleGenerator(
       workflow.context,
       workflow.physicalPlan,
@@ -284,269 +229,38 @@ class CostBasedScheduleGeneratorSpec extends AnyFlatSpec {
         s"Expected region to have 1 operator, got ${region.getOperators.size}"
       )
     }
+
+    // All links should be materialized (represented as region links)
+    val numRegionLinks = result.regionDAG.edgeSet().asScala.size
+    val numPhysicalLinks = workflow.physicalPlan.links.size
+    assert(
+      numRegionLinks == numPhysicalLinks,
+      s"Expected $numPhysicalLinks region links, got $numRegionLinks"
+    )
+  }
+
+  "CostBasedRegionPlanGenerator" should "create separate region for each operator in MATERIALIZED mode for simple csv workflow" in {
+    assertFullyMaterialized(
+      buildLinearWorkflow(materializedContext(), TestOperators.smallCsvScanOpDesc())
+    )
   }
 
   "CostBasedRegionPlanGenerator" should "create separate region for each operator in MATERIALIZED mode for csv->keyword workflow" in {
-    val csvOpDesc = TestOperators.smallCsvScanOpDesc()
-    val keywordOpDesc = TestOperators.keywordSearchOpDesc("Region", "Asia")
-    val materializedContext = new WorkflowContext(
-      workflowSettings = WorkflowSettings(
-        dataTransferBatchSize = 400,
-        executionMode = ExecutionMode.MATERIALIZED
-      )
-    )
-    val workflow = buildWorkflow(
-      List(csvOpDesc, keywordOpDesc),
-      List(
-        LogicalLink(
-          csvOpDesc.operatorIdentifier,
-          PortIdentity(),
-          keywordOpDesc.operatorIdentifier,
-          PortIdentity()
-        )
-      ),
-      materializedContext
-    )
-
-    val scheduleGenerator = new CostBasedScheduleGenerator(
-      workflow.context,
-      workflow.physicalPlan,
-      COORDINATOR
-    )
-    val result = scheduleGenerator.getFullyMaterializedSearchState
-
-    // Should only explore 1 state (fully materialized)
-    assert(result.numStatesExplored == 1)
-
-    // Each physical operator should be in its own region
-    val regions = result.regionDAG.vertexSet().asScala
-    val numPhysicalOps = workflow.physicalPlan.operators.size
-    assert(regions.size == numPhysicalOps, s"Expected $numPhysicalOps regions, got ${regions.size}")
-
-    // Each region should contain exactly 1 operator
-    regions.foreach { region =>
-      assert(
-        region.getOperators.size == 1,
-        s"Expected region to have 1 operator, got ${region.getOperators.size}"
-      )
-    }
-
-    // All links should be materialized (represented as region links)
-    val numRegionLinks = result.regionDAG.edgeSet().asScala.size
-    val numPhysicalLinks = workflow.physicalPlan.links.size
-    assert(
-      numRegionLinks == numPhysicalLinks,
-      s"Expected $numPhysicalLinks region links, got $numRegionLinks"
-    )
+    assertFullyMaterialized(buildHeaderlessCsvKeywordWorkflow(materializedContext()))
   }
 
   "CostBasedRegionPlanGenerator" should "create separate region for each operator in MATERIALIZED mode for csv->keyword->count workflow" in {
-    val csvOpDesc = TestOperators.smallCsvScanOpDesc()
-    val keywordOpDesc = TestOperators.keywordSearchOpDesc("Region", "Asia")
-    val countOpDesc = TestOperators.aggregateAndGroupByDesc(
-      "Region",
-      org.apache.texera.amber.operator.aggregate.AggregationFunction.COUNT,
-      List[String]()
-    )
-    val materializedContext = new WorkflowContext(
-      workflowSettings = WorkflowSettings(
-        dataTransferBatchSize = 400,
-        executionMode = ExecutionMode.MATERIALIZED
-      )
-    )
-    val workflow = buildWorkflow(
-      List(csvOpDesc, keywordOpDesc, countOpDesc),
-      List(
-        LogicalLink(
-          csvOpDesc.operatorIdentifier,
-          PortIdentity(),
-          keywordOpDesc.operatorIdentifier,
-          PortIdentity()
-        ),
-        LogicalLink(
-          keywordOpDesc.operatorIdentifier,
-          PortIdentity(),
-          countOpDesc.operatorIdentifier,
-          PortIdentity()
-        )
-      ),
-      materializedContext
-    )
-
-    val scheduleGenerator = new CostBasedScheduleGenerator(
-      workflow.context,
-      workflow.physicalPlan,
-      COORDINATOR
-    )
-    val result = scheduleGenerator.getFullyMaterializedSearchState
-
-    // Should only explore 1 state (fully materialized)
-    assert(result.numStatesExplored == 1)
-
-    // Each physical operator should be in its own region
-    val regions = result.regionDAG.vertexSet().asScala
-    val numPhysicalOps = workflow.physicalPlan.operators.size
-    assert(regions.size == numPhysicalOps, s"Expected $numPhysicalOps regions, got ${regions.size}")
-
-    // Each region should contain exactly 1 operator
-    regions.foreach { region =>
-      assert(
-        region.getOperators.size == 1,
-        s"Expected region to have 1 operator, got ${region.getOperators.size}"
-      )
-    }
-
-    // All links should be materialized (represented as region links)
-    val numRegionLinks = result.regionDAG.edgeSet().asScala.size
-    val numPhysicalLinks = workflow.physicalPlan.links.size
-    assert(
-      numRegionLinks == numPhysicalLinks,
-      s"Expected $numPhysicalLinks region links, got $numRegionLinks"
-    )
+    assertFullyMaterialized(buildCsvKeywordCountWorkflow(materializedContext()))
   }
 
   "CostBasedRegionPlanGenerator" should "create separate region for each operator in MATERIALIZED mode for join workflow" in {
-    val headerlessCsvOpDesc1 = TestOperators.headerlessSmallCsvScanOpDesc()
-    val headerlessCsvOpDesc2 = TestOperators.headerlessSmallCsvScanOpDesc()
-    val joinOpDesc = TestOperators.joinOpDesc("column-1", "column-1")
-    val materializedContext = new WorkflowContext(
-      workflowSettings = WorkflowSettings(
-        dataTransferBatchSize = 400,
-        executionMode = ExecutionMode.MATERIALIZED
-      )
-    )
-    val workflow = buildWorkflow(
-      List(
-        headerlessCsvOpDesc1,
-        headerlessCsvOpDesc2,
-        joinOpDesc
-      ),
-      List(
-        LogicalLink(
-          headerlessCsvOpDesc1.operatorIdentifier,
-          PortIdentity(),
-          joinOpDesc.operatorIdentifier,
-          PortIdentity()
-        ),
-        LogicalLink(
-          headerlessCsvOpDesc2.operatorIdentifier,
-          PortIdentity(),
-          joinOpDesc.operatorIdentifier,
-          PortIdentity(1)
-        )
-      ),
-      materializedContext
-    )
-
-    val scheduleGenerator = new CostBasedScheduleGenerator(
-      workflow.context,
-      workflow.physicalPlan,
-      COORDINATOR
-    )
-    val result = scheduleGenerator.getFullyMaterializedSearchState
-
-    // Should only explore 1 state (fully materialized)
-    assert(result.numStatesExplored == 1)
-
-    // Each physical operator should be in its own region
-    val regions = result.regionDAG.vertexSet().asScala
-    val numPhysicalOps = workflow.physicalPlan.operators.size
-    assert(regions.size == numPhysicalOps, s"Expected $numPhysicalOps regions, got ${regions.size}")
-
-    // Each region should contain exactly 1 operator
-    regions.foreach { region =>
-      assert(
-        region.getOperators.size == 1,
-        s"Expected region to have 1 operator, got ${region.getOperators.size}"
-      )
-    }
-
-    // All links should be materialized (represented as region links)
-    val numRegionLinks = result.regionDAG.edgeSet().asScala.size
-    val numPhysicalLinks = workflow.physicalPlan.links.size
-    assert(
-      numRegionLinks == numPhysicalLinks,
-      s"Expected $numPhysicalLinks region links, got $numRegionLinks"
-    )
+    assertFullyMaterialized(buildJoinWorkflow(materializedContext()))
   }
 
   "CostBasedRegionPlanGenerator" should "create separate region for each operator in MATERIALIZED mode for complex csv->->filter->join->filter2 workflow" in {
-    val headerlessCsvOpDesc1 = TestOperators.headerlessSmallCsvScanOpDesc()
-    val keywordOpDesc = TestOperators.keywordSearchOpDesc("column-1", "Asia")
-    val joinOpDesc = TestOperators.joinOpDesc("column-1", "column-1")
-    val keywordOpDesc2 = TestOperators.keywordSearchOpDesc("column-1", "Asia")
-    val materializedContext = new WorkflowContext(
-      workflowSettings = WorkflowSettings(
-        dataTransferBatchSize = 400,
-        executionMode = ExecutionMode.MATERIALIZED
-      )
-    )
-    val workflow = buildWorkflow(
-      List(
-        headerlessCsvOpDesc1,
-        keywordOpDesc,
-        joinOpDesc,
-        keywordOpDesc2
-      ),
-      List(
-        LogicalLink(
-          headerlessCsvOpDesc1.operatorIdentifier,
-          PortIdentity(),
-          joinOpDesc.operatorIdentifier,
-          PortIdentity()
-        ),
-        LogicalLink(
-          headerlessCsvOpDesc1.operatorIdentifier,
-          PortIdentity(),
-          keywordOpDesc.operatorIdentifier,
-          PortIdentity()
-        ),
-        LogicalLink(
-          keywordOpDesc.operatorIdentifier,
-          PortIdentity(),
-          joinOpDesc.operatorIdentifier,
-          PortIdentity(1)
-        ),
-        LogicalLink(
-          joinOpDesc.operatorIdentifier,
-          PortIdentity(),
-          keywordOpDesc2.operatorIdentifier,
-          PortIdentity()
-        )
-      ),
-      materializedContext
-    )
+    val workflow = csvFilterJoinWorkflow(materializedContext())
 
-    val scheduleGenerator = new CostBasedScheduleGenerator(
-      workflow.context,
-      workflow.physicalPlan,
-      COORDINATOR
-    )
-    val result = scheduleGenerator.getFullyMaterializedSearchState
-
-    // Should only explore 1 state (fully materialized)
-    assert(result.numStatesExplored == 1)
-
-    // Each physical operator should be in its own region
-    val regions = result.regionDAG.vertexSet().asScala
-    val numPhysicalOps = workflow.physicalPlan.operators.size
-    assert(regions.size == numPhysicalOps, s"Expected $numPhysicalOps regions, got ${regions.size}")
-
-    // Each region should contain exactly 1 operator
-    regions.foreach { region =>
-      assert(
-        region.getOperators.size == 1,
-        s"Expected region to have 1 operator, got ${region.getOperators.size}"
-      )
-    }
-
-    // All links should be materialized (represented as region links)
-    val numRegionLinks = result.regionDAG.edgeSet().asScala.size
-    val numPhysicalLinks = workflow.physicalPlan.links.size
-    assert(
-      numRegionLinks == numPhysicalLinks,
-      s"Expected $numPhysicalLinks region links, got $numRegionLinks"
-    )
+    assertFullyMaterialized(workflow)
   }
 
   private def textInputOp(text: String) = {
@@ -572,9 +286,6 @@ class CostBasedScheduleGeneratorSpec extends AnyFlatSpec {
     (start, end)
   }
 
-  private def linkOf(from: LogicalOp, to: LogicalOp) =
-    LogicalLink(from.operatorIdentifier, PortIdentity(), to.operatorIdentifier, PortIdentity())
-
   private def contextOf(mode: ExecutionMode) =
     new WorkflowContext(
       workflowSettings = WorkflowSettings(dataTransferBatchSize = 400, executionMode = mode)
@@ -584,11 +295,7 @@ class CostBasedScheduleGeneratorSpec extends AnyFlatSpec {
   private def loopWorkflow(mode: ExecutionMode) = {
     val (start, end) = loopOps()
     val operators = List(textInputOp("1\n2"), start, limitOp(), end, limitOp())
-    buildWorkflow(
-      operators,
-      operators.sliding(2).map(pair => linkOf(pair.head, pair.last)).toList,
-      contextOf(mode)
-    )
+    buildWorkflow(operators, linearLinks(operators), contextOf(mode))
   }
 
   "CostBasedScheduleGenerator" should
@@ -662,12 +369,11 @@ class CostBasedScheduleGeneratorSpec extends AnyFlatSpec {
     val (report, sink1) = (new UnionOpDesc(), limitOp())
     val (logger, sink2) = (new UnionOpDesc(), limitOp())
     val sideBranch = if (blockingSideBranch) List(new DistinctOpDesc()) else Nil
-    val chain = (source :: start :: body :: end :: report :: sink1 :: Nil).sliding(2) ++
-      ((body :: sideBranch) ++ (logger :: sink2 :: Nil)).sliding(2)
     buildWorkflow(
       List(source, params, start, body, end, report, sink1, logger, sink2) ++ sideBranch,
-      chain.map(pair => linkOf(pair.head, pair.last)).toList ++
-        List(linkOf(params, report), linkOf(params, logger)),
+      linearLinks(List(source, start, body, end, report, sink1)) ++
+        linearLinks((body :: sideBranch) ++ List(logger, sink2)) ++
+        List(link(params, report), link(params, logger)),
       contextOf(ExecutionMode.PIPELINED)
     )
   }
@@ -711,11 +417,11 @@ class CostBasedScheduleGeneratorSpec extends AnyFlatSpec {
     )
     buildWorkflow(
       chains.flatten ++ List(side1, side2),
-      chains.flatMap(_.sliding(2).map(pair => linkOf(pair.head, pair.last))) ++ List(
-        linkOf(body1, side1),
-        linkOf(result2, side1),
-        linkOf(body2, side2),
-        linkOf(result1, side2)
+      chains.flatMap(linearLinks) ++ List(
+        link(body1, side1),
+        link(result2, side1),
+        link(body2, side2),
+        link(result1, side2)
       ),
       contextOf(mode)
     )
@@ -735,45 +441,7 @@ class CostBasedScheduleGeneratorSpec extends AnyFlatSpec {
   }
 
   "CostBasedRegionPlanGenerator" should "finish bottom-up greedy search (globalSearch=false) in csv->->filter->join->filter2 workflow" in {
-    val headerlessCsvOpDesc1 = TestOperators.headerlessSmallCsvScanOpDesc()
-    val keywordOpDesc = TestOperators.keywordSearchOpDesc("column-1", "Asia")
-    val joinOpDesc = TestOperators.joinOpDesc("column-1", "column-1")
-    val keywordOpDesc2 = TestOperators.keywordSearchOpDesc("column-1", "Asia")
-    val workflow = buildWorkflow(
-      List(
-        headerlessCsvOpDesc1,
-        keywordOpDesc,
-        joinOpDesc,
-        keywordOpDesc2
-      ),
-      List(
-        LogicalLink(
-          headerlessCsvOpDesc1.operatorIdentifier,
-          PortIdentity(),
-          joinOpDesc.operatorIdentifier,
-          PortIdentity()
-        ),
-        LogicalLink(
-          headerlessCsvOpDesc1.operatorIdentifier,
-          PortIdentity(),
-          keywordOpDesc.operatorIdentifier,
-          PortIdentity()
-        ),
-        LogicalLink(
-          keywordOpDesc.operatorIdentifier,
-          PortIdentity(),
-          joinOpDesc.operatorIdentifier,
-          PortIdentity(1)
-        ),
-        LogicalLink(
-          joinOpDesc.operatorIdentifier,
-          PortIdentity(),
-          keywordOpDesc2.operatorIdentifier,
-          PortIdentity()
-        )
-      ),
-      new WorkflowContext()
-    )
+    val workflow = csvFilterJoinWorkflow(new WorkflowContext())
 
     val scheduleGenerator = new CostBasedScheduleGenerator(
       workflow.context,
@@ -811,45 +479,7 @@ class CostBasedScheduleGeneratorSpec extends AnyFlatSpec {
   }
 
   "CostBasedRegionPlanGenerator" should "finish top-down greedy search (globalSearch=false) in csv->->filter->join->filter2 workflow" in {
-    val headerlessCsvOpDesc1 = TestOperators.headerlessSmallCsvScanOpDesc()
-    val keywordOpDesc = TestOperators.keywordSearchOpDesc("column-1", "Asia")
-    val joinOpDesc = TestOperators.joinOpDesc("column-1", "column-1")
-    val keywordOpDesc2 = TestOperators.keywordSearchOpDesc("column-1", "Asia")
-    val workflow = buildWorkflow(
-      List(
-        headerlessCsvOpDesc1,
-        keywordOpDesc,
-        joinOpDesc,
-        keywordOpDesc2
-      ),
-      List(
-        LogicalLink(
-          headerlessCsvOpDesc1.operatorIdentifier,
-          PortIdentity(),
-          joinOpDesc.operatorIdentifier,
-          PortIdentity()
-        ),
-        LogicalLink(
-          headerlessCsvOpDesc1.operatorIdentifier,
-          PortIdentity(),
-          keywordOpDesc.operatorIdentifier,
-          PortIdentity()
-        ),
-        LogicalLink(
-          keywordOpDesc.operatorIdentifier,
-          PortIdentity(),
-          joinOpDesc.operatorIdentifier,
-          PortIdentity(1)
-        ),
-        LogicalLink(
-          joinOpDesc.operatorIdentifier,
-          PortIdentity(),
-          keywordOpDesc2.operatorIdentifier,
-          PortIdentity()
-        )
-      ),
-      new WorkflowContext()
-    )
+    val workflow = csvFilterJoinWorkflow(new WorkflowContext())
 
     val scheduleGenerator = new CostBasedScheduleGenerator(
       workflow.context,
@@ -885,23 +515,6 @@ class CostBasedScheduleGeneratorSpec extends AnyFlatSpec {
   // Saved-result reads and extended RegionPlan in CostBasedScheduleGenerator
   // ---------------------------------------------------------------------------
 
-  private def csvKeywordWorkflow(context: WorkflowContext) = {
-    val csv = TestOperators.headerlessSmallCsvScanOpDesc()
-    val keyword = TestOperators.keywordSearchOpDesc("column-1", "Asia")
-    buildWorkflow(
-      List(csv, keyword),
-      List(
-        LogicalLink(
-          csv.operatorIdentifier,
-          PortIdentity(0),
-          keyword.operatorIdentifier,
-          PortIdentity(0)
-        )
-      ),
-      context
-    )
-  }
-
   private def scheduleSubPlan(
       generator: CostBasedScheduleGenerator,
       retainedPlan: PhysicalPlan,
@@ -921,7 +534,7 @@ class CostBasedScheduleGeneratorSpec extends AnyFlatSpec {
 
   "CostBasedScheduleGenerator" should "add the reader URIs of cache read inputs to the input port configs" in {
     val context = new WorkflowContext(WorkflowIdentity(3L), ExecutionIdentity(2L))
-    val workflow = csvKeywordWorkflow(context)
+    val workflow = buildHeaderlessCsvKeywordWorkflow(context)
     val fullPlan = workflow.physicalPlan
     val link = fullPlan.links.head
     val keywordOp = fullPlan.getOperator(link.toOpId)
@@ -970,14 +583,7 @@ class CostBasedScheduleGeneratorSpec extends AnyFlatSpec {
     val union = new UnionOpDesc()
     val workflow = buildWorkflow(
       List(csv1, csv2, union),
-      List(csv1, csv2).map(csv =>
-        LogicalLink(
-          csv.operatorIdentifier,
-          PortIdentity(0),
-          union.operatorIdentifier,
-          PortIdentity(0)
-        )
-      ),
+      List(link(csv1, union), link(csv2, union)),
       context
     )
     val fullPlan = workflow.physicalPlan
@@ -1043,7 +649,7 @@ class CostBasedScheduleGeneratorSpec extends AnyFlatSpec {
   it should "put the context's warehouse on every new output URI" in {
     val context =
       new WorkflowContext(WorkflowIdentity(3L), ExecutionIdentity(2L), warehouse = Some("wh1"))
-    val workflow = csvKeywordWorkflow(context)
+    val workflow = buildHeaderlessCsvKeywordWorkflow(context)
     val (schedule, _) =
       new CostBasedScheduleGenerator(context, workflow.physicalPlan, COORDINATOR).generate()
     val outputUris = schedule.getRegions.flatMap(_.resourceConfig.get.portConfigs.values).collect {
@@ -1117,7 +723,7 @@ class CostBasedScheduleGeneratorSpec extends AnyFlatSpec {
 
   it should "return an empty region DAG with zero cost when the sub-plan has no operators" in {
     val context = new WorkflowContext(WorkflowIdentity(3L), ExecutionIdentity(2L))
-    val workflow = csvKeywordWorkflow(context)
+    val workflow = buildHeaderlessCsvKeywordWorkflow(context)
     val generator =
       new CostBasedScheduleGenerator(context, workflow.physicalPlan, COORDINATOR)
     val emptyPlan = PhysicalPlan(Set.empty, Set.empty)
@@ -1131,7 +737,7 @@ class CostBasedScheduleGeneratorSpec extends AnyFlatSpec {
 
   it should "refuse cache reader URIs keyed by an output port in createRegions" in {
     val context = new WorkflowContext(WorkflowIdentity(3L), ExecutionIdentity(2L))
-    val workflow = csvKeywordWorkflow(context)
+    val workflow = buildHeaderlessCsvKeywordWorkflow(context)
     val generator =
       new CostBasedScheduleGenerator(context, workflow.physicalPlan, COORDINATOR)
     val outputPort =
@@ -1151,7 +757,7 @@ class CostBasedScheduleGeneratorSpec extends AnyFlatSpec {
 
   it should "evaluate a single zero-cost empty region DAG state when every operator is skipped" in {
     val context = new WorkflowContext(WorkflowIdentity(7L), ExecutionIdentity(2L))
-    val workflow = csvKeywordWorkflow(context)
+    val workflow = buildHeaderlessCsvKeywordWorkflow(context)
     val terminalId = workflow.logicalPlan.getTerminalOperatorIds.head
     val terminalOp = workflow.physicalPlan.operators.find(_.id.logicalOpId == terminalId).get
     val terminalOut = GlobalPortIdentity(terminalOp.id, PortIdentity(0))
@@ -1196,36 +802,11 @@ class CostBasedScheduleGeneratorSpec extends AnyFlatSpec {
     val workflow = buildWorkflow(
       List(upstreamScan, upstreamFilter, probeFilter, join, tailFilter),
       List(
-        LogicalLink(
-          upstreamScan.operatorIdentifier,
-          PortIdentity(0),
-          upstreamFilter.operatorIdentifier,
-          PortIdentity(0)
-        ),
-        LogicalLink(
-          upstreamFilter.operatorIdentifier,
-          PortIdentity(0),
-          join.operatorIdentifier,
-          PortIdentity(0)
-        ),
-        LogicalLink(
-          upstreamFilter.operatorIdentifier,
-          PortIdentity(0),
-          probeFilter.operatorIdentifier,
-          PortIdentity(0)
-        ),
-        LogicalLink(
-          probeFilter.operatorIdentifier,
-          PortIdentity(0),
-          join.operatorIdentifier,
-          PortIdentity(1)
-        ),
-        LogicalLink(
-          join.operatorIdentifier,
-          PortIdentity(0),
-          tailFilter.operatorIdentifier,
-          PortIdentity(0)
-        )
+        link(upstreamScan, upstreamFilter),
+        link(upstreamFilter, join),
+        link(upstreamFilter, probeFilter),
+        link(probeFilter, join, toPort = 1),
+        link(join, tailFilter)
       ),
       context
     )
@@ -1290,24 +871,7 @@ class CostBasedScheduleGeneratorSpec extends AnyFlatSpec {
       executionId = ExecutionIdentity(2L),
       workflowSettings = WorkflowSettings(executionMode = ExecutionMode.MATERIALIZED)
     )
-    val workflow = buildWorkflow(
-      List(csv, filter1, filter2),
-      List(
-        LogicalLink(
-          csv.operatorIdentifier,
-          PortIdentity(0),
-          filter1.operatorIdentifier,
-          PortIdentity(0)
-        ),
-        LogicalLink(
-          filter1.operatorIdentifier,
-          PortIdentity(0),
-          filter2.operatorIdentifier,
-          PortIdentity(0)
-        )
-      ),
-      context
-    )
+    val workflow = buildLinearWorkflow(context, csv, filter1, filter2)
     val plan = workflow.physicalPlan
     val csvOp = plan.getPhysicalOpsOfLogicalOp(csv.operatorIdentifier).head
     val filter1Op = plan.getPhysicalOpsOfLogicalOp(filter1.operatorIdentifier).head
@@ -1358,7 +922,7 @@ class CostBasedScheduleGeneratorSpec extends AnyFlatSpec {
 
     // 1. Direct cache and allocator isolation for both empty and non-empty readerUrisByInputPort.
     val isoContext = new WorkflowContext(WorkflowIdentity(9L), ExecutionIdentity(2L))
-    val isoWorkflow = csvKeywordWorkflow(isoContext)
+    val isoWorkflow = buildHeaderlessCsvKeywordWorkflow(isoContext)
     val isoPlan = isoWorkflow.physicalPlan
     val isoLink = isoPlan.links.head
     val isoRetained = isoPlan.getSubPlan(Set(isoLink.toOpId))
@@ -1387,40 +951,8 @@ class CostBasedScheduleGeneratorSpec extends AnyFlatSpec {
     assert(emptyEval1.estimator.resourceAllocator ne reuseEval1.estimator.resourceAllocator)
 
     // 2a. Concurrent searches on a no-reuse diamond join workflow sharing one generator.
-    val csv = TestOperators.headerlessSmallCsvScanOpDesc()
-    val probeFilter = TestOperators.keywordSearchOpDesc("column-1", "Asia")
-    val join = TestOperators.joinOpDesc("column-1", "column-1")
-    val tailFilter = TestOperators.keywordSearchOpDesc("column-1", "Asia")
-    val noReuseWorkflow = buildWorkflow(
-      List(csv, probeFilter, join, tailFilter),
-      List(
-        LogicalLink(
-          csv.operatorIdentifier,
-          PortIdentity(0),
-          join.operatorIdentifier,
-          PortIdentity(0)
-        ),
-        LogicalLink(
-          csv.operatorIdentifier,
-          PortIdentity(0),
-          probeFilter.operatorIdentifier,
-          PortIdentity(0)
-        ),
-        LogicalLink(
-          probeFilter.operatorIdentifier,
-          PortIdentity(0),
-          join.operatorIdentifier,
-          PortIdentity(1)
-        ),
-        LogicalLink(
-          join.operatorIdentifier,
-          PortIdentity(0),
-          tailFilter.operatorIdentifier,
-          PortIdentity(0)
-        )
-      ),
-      new WorkflowContext(WorkflowIdentity(10L), ExecutionIdentity(2L))
-    )
+    val noReuseWorkflow =
+      csvFilterJoinWorkflow(new WorkflowContext(WorkflowIdentity(10L), ExecutionIdentity(2L)))
     val noReuseGen =
       new CostBasedScheduleGenerator(
         noReuseWorkflow.context,
@@ -1451,14 +983,7 @@ class CostBasedScheduleGeneratorSpec extends AnyFlatSpec {
     val union = new UnionOpDesc()
     val unionWorkflow = buildWorkflow(
       List(csv1, csv2, union),
-      List(csv1, csv2).map(scan =>
-        LogicalLink(
-          scan.operatorIdentifier,
-          PortIdentity(0),
-          union.operatorIdentifier,
-          PortIdentity(0)
-        )
-      ),
+      List(link(csv1, union), link(csv2, union)),
       unionContext
     )
     val csv1Op = unionWorkflow.physicalPlan.getPhysicalOpsOfLogicalOp(csv1.operatorIdentifier).head
@@ -1490,7 +1015,7 @@ class CostBasedScheduleGeneratorSpec extends AnyFlatSpec {
 
     // 3. Boundary case: every operator skipped under concurrent bottomUpSearch and topDownSearch.
     val allSkipContext = new WorkflowContext(WorkflowIdentity(12L), ExecutionIdentity(2L))
-    val allSkipWorkflow = csvKeywordWorkflow(allSkipContext)
+    val allSkipWorkflow = buildHeaderlessCsvKeywordWorkflow(allSkipContext)
     val terminalId = allSkipWorkflow.logicalPlan.getTerminalOperatorIds.head
     val terminalOp = allSkipWorkflow.physicalPlan.operators.find(_.id.logicalOpId == terminalId).get
     val terminalOut = GlobalPortIdentity(terminalOp.id, PortIdentity(0))

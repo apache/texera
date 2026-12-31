@@ -28,7 +28,7 @@ import org.apache.texera.amber.core.virtualidentity.{
   ChannelIdentity,
   EmbeddedControlMessageIdentity
 }
-import org.apache.texera.amber.core.workflow.{PhysicalPlan, PortIdentity, WorkflowContext}
+import org.apache.texera.amber.core.workflow.{PhysicalPlan, WorkflowContext}
 import org.apache.texera.amber.engine.architecture.common.WorkflowActor.{
   NetworkMessage,
   RegisterActorRef
@@ -39,9 +39,7 @@ import org.apache.texera.amber.engine.common.ambermessage.WorkflowFIFOMessage
 import org.apache.texera.amber.engine.common.storage.SequentialRecordStorage
 import org.apache.texera.amber.engine.common.virtualidentity.util.{CLIENT, COORDINATOR}
 import org.apache.texera.amber.engine.common.{CheckpointState, SerializedState}
-import org.apache.texera.amber.engine.e2e.TestUtils.buildWorkflow
-import org.apache.texera.amber.operator.TestOperators
-import org.apache.texera.common.compiler.model.LogicalLink
+import org.apache.texera.amber.engine.e2e.TestWorkflows.buildHeaderlessCsvKeywordWorkflow
 import org.scalatest.BeforeAndAfterAll
 import org.scalatest.flatspec.AnyFlatSpecLike
 
@@ -92,20 +90,7 @@ class CoordinatorSpec
 
   /** A two-operator CSV plan -- the same fixture `WorkflowSchedulerSpec` uses. */
   private def newPhysicalPlan(): (WorkflowContext, PhysicalPlan) = {
-    val csvOp = TestOperators.headerlessSmallCsvScanOpDesc()
-    val keywordOp = TestOperators.keywordSearchOpDesc("column-1", "Asia")
-    val workflow = buildWorkflow(
-      List(csvOp, keywordOp),
-      List(
-        LogicalLink(
-          csvOp.operatorIdentifier,
-          PortIdentity(0),
-          keywordOp.operatorIdentifier,
-          PortIdentity(0)
-        )
-      ),
-      new WorkflowContext()
-    )
+    val workflow = buildHeaderlessCsvKeywordWorkflow()
     (workflow.context, workflow.physicalPlan)
   }
 

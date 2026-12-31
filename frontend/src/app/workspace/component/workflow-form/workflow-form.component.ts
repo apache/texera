@@ -64,7 +64,7 @@ import { WorkflowResultService } from "../../service/workflow-result/workflow-re
 import { ResultRestoreService } from "../../service/workflow-result/result-restore.service";
 import { PanelResizeService } from "../../service/workflow-result/panel-resize/panel-resize.service";
 import { WorkflowWebsocketService } from "../../service/workflow-websocket/workflow-websocket.service";
-import { ExecutionState, ExecutionStateInfo } from "../../types/execute-workflow.interface";
+import { ExecutionState, ExecutionStateInfo, queuedLabel } from "../../types/execute-workflow.interface";
 import { OperatorPredicate, Point } from "../../types/workflow-common.interface";
 import { ComputingUnitSelectionComponent } from "../power-button/computing-unit-selection.component";
 import { PropertyEditorComponent } from "../property-editor/property-editor.component";
@@ -1999,6 +1999,23 @@ export class WorkflowFormComponent implements OnInit, OnDestroy {
       this.executionState !== ExecutionState.Killed &&
       this.executionState !== ExecutionState.Terminated
     );
+  }
+
+  /** The run is waiting for a free slot. Stop still applies, but nothing is computing yet. */
+  public get isQueued(): boolean {
+    return this.executionState === ExecutionState.Queued;
+  }
+
+  /** The note under the run button while the run is queued, with its queue position. */
+  public get queuedNote(): string | undefined {
+    const queued = queuedLabel(this.executeWorkflowService.getExecutionState());
+    if (queued === undefined) {
+      return undefined;
+    }
+    // A unit that is shutting down frees no slot, so don't promise a start.
+    return unavailableComputingUnitReason(this.computingUnitStatus) === undefined
+      ? `${queued} -- this starts on its own when a slot frees up.`
+      : queued;
   }
 
   /**

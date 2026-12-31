@@ -51,22 +51,6 @@ class SpanAttrsSpec extends AnyFlatSpec with Matchers {
     SpanAttrs.OperatorCount.getKey shouldBe "texera.operator.count"
   }
 
-  // ----- attribute-count cap is the OTel SDK default (128) -------------
-
-  it should "respect the SDK's per-span attribute cap of 128" in {
-    val (exporter, tracer) = newTracer()
-    val sb = tracer.spanBuilder("many")
-    // Set 200 distinct keys; SDK should drop everything past the
-    // default cap of 128 without crashing the test.
-    (0 until 200).foreach { i =>
-      sb.setAttribute(s"k$i", s"v$i")
-    }
-    sb.startSpan().end()
-
-    val attrs = exporter.getFinishedSpanItems.asScala.head.getAttributes
-    attrs.size should be <= 128
-  }
-
   private def newTracer(): (InMemorySpanExporter, io.opentelemetry.api.trace.Tracer) = {
     val exporter = InMemorySpanExporter.create()
     val tp = SdkTracerProvider

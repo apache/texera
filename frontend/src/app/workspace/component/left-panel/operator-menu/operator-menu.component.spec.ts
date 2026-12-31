@@ -75,7 +75,6 @@ describe("OperatorPanelComponent", () => {
   });
 
   it("should search an operator by its user friendly name", () => {
-    component.searchInputValue = "Source: Scan";
     component.onInput({ target: { value: "Source: Scan" } } as unknown as Event);
 
     expect(component.autocompleteOptions.length).toBe(1);
@@ -83,7 +82,6 @@ describe("OperatorPanelComponent", () => {
   });
 
   it("should support fuzzy search on operator user friendly name", () => {
-    component.searchInputValue = "scan";
     component.onInput({ target: { value: "scan" } } as unknown as Event);
 
     expect(component.autocompleteOptions.length).toBe(1);
@@ -184,10 +182,6 @@ describe("OperatorPanelComponent", () => {
     }));
 
     it("clears the search box asynchronously after the selection", fakeAsync(() => {
-      const workflowActionService = TestBed.inject(WorkflowActionService);
-      vi.spyOn(workflowActionService.getJointGraphWrapper(), "getMainJointPaper").mockReturnValue(
-        undefined as unknown as joint.dia.Paper
-      );
       component.searchInputValue = "scan";
       component.onInput({ target: { value: "scan" } } as unknown as Event);
 

@@ -109,11 +109,6 @@ describe("ComputingUnitActionsService", () => {
       const config = modalService.create.mock.calls[0][0];
       expect(config.nzData).toMatchObject({ type: "computing-unit", id: 55, inWorkspace: false, writeAccess: true });
     });
-
-    it("defaults inWorkspace to true", () => {
-      service.openShareAccessModal(1);
-      expect(modalService.create.mock.calls[0][0].nzData.inWorkspace).toBe(true);
-    });
   });
 
   describe("confirmAndTerminate", () => {

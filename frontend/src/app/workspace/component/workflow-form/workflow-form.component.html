@@ -397,7 +397,7 @@
       [class.err]="runError"
       [attr.role]="runError ? 'alert' : 'status'"
       *ngIf="runError || isRunning">
-      {{ runError || "Running -- this keeps going if you look away." }}
+      {{ runError || queuedNote || "Running -- this keeps going if you look away." }}
     </p>
 
     <!-- The workflow, out of the way unless the reader goes looking. Results are added on top of
@@ -552,9 +552,10 @@
          the answer has a visible destination. -->
     <section class="results">
       <div class="pc-section-head"><span class="label">Results</span></div>
+      <!-- Hidden while queued: the run note above already says the run has not started. -->
       <p
         class="results-empty"
-        *ngIf="resultIdsToShow.length === 0">
+        *ngIf="resultIdsToShow.length === 0 && !isQueued">
         {{ isRunning ? "Working…" : hasRunFinished ? "This run produced no results to show." : "Press Run and the
         results appear here." }}
       </p>

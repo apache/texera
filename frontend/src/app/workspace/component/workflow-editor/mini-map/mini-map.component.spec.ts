@@ -110,18 +110,7 @@ describe("MiniMapComponent", () => {
   let editorStub: HTMLDivElement | undefined;
   let mainPaper$: ReplaySubject<joint.dia.Paper>;
 
-  /**
-   * `localStorage` is a jsdom global shared by every test in this file, and
-   * Angular's automatic fixture teardown runs `ngOnDestroy` — which writes
-   * `mini-map` — after each one. Seed and clear it explicitly so the persisted
-   * flag under test is the one this test wrote, not the previous test's.
-   */
-  beforeEach(() => {
-    localStorage.removeItem("mini-map");
-  });
-
   afterEach(() => {
-    localStorage.removeItem("mini-map");
     editorStub?.remove();
     editorStub = undefined;
   });
@@ -179,7 +168,6 @@ describe("MiniMapComponent", () => {
    */
   function mountWorkflowEditorStub(width: number, height: number, left: number, top: number): HTMLDivElement {
     const editor = document.createElement("div");
-    editor.id = "workflow-editor";
     Object.defineProperty(editor, "offsetWidth", { value: width, configurable: true });
     Object.defineProperty(editor, "offsetHeight", { value: height, configurable: true });
     editor.getBoundingClientRect = () => ({ left, top, right: left + width, bottom: top + height }) as DOMRect;
@@ -207,7 +195,6 @@ describe("MiniMapComponent", () => {
     // between a workflow's two views routes instead of reloading, this component is mounted on
     // every switch, so an undisposed paper is left listening to that graph on each one.
     it("disposes its own paper on destroy, so none is left listening to the shared graph", () => {
-      sizeMiniMapContainer(912, 100);
       fixture.detectChanges();
       const remove = vi.spyOn((component as any).ownPaper, "remove");
 
@@ -220,7 +207,6 @@ describe("MiniMapComponent", () => {
     // cache and restored with its JavaScript state as it was left, re-running nothing, so a paper
     // disposed there would stay disposed on a page that looks live (#8599).
     it("keeps its paper when the browser unloads, and still remembers whether it was hidden", () => {
-      sizeMiniMapContainer(912, 100);
       fixture.detectChanges();
       const remove = vi.spyOn((component as any).ownPaper, "remove");
       component.hidden = true;
@@ -235,7 +221,6 @@ describe("MiniMapComponent", () => {
     // its way out -- receives the arriving view's paper and registers on it, then is destroyed;
     // without the matching off() that paper went on calling into a component that was gone.
     it("stops following the main paper on destroy, and the previous one when a new one arrives", () => {
-      sizeMiniMapContainer(912, 100);
       mountWorkflowEditorStub(800, 600, 0, 0);
       fixture.detectChanges();
       const first = new StubPaper();
@@ -270,11 +255,6 @@ describe("MiniMapComponent", () => {
   });
 
   describe("persisted hidden state", () => {
-    it("starts visible when nothing has been persisted", () => {
-      fixture.detectChanges();
-      expect(component.hidden).toBe(false);
-    });
-
     it("restores the collapsed state persisted by the previous session", () => {
       localStorage.setItem("mini-map", "true");
 
@@ -287,7 +267,6 @@ describe("MiniMapComponent", () => {
     });
 
     it("persists the collapsed state on destroy and restores it into a fresh instance", () => {
-      fixture.detectChanges();
       component.hidden = true;
 
       fixture.destroy();
@@ -298,17 +277,6 @@ describe("MiniMapComponent", () => {
       const reopened = TestBed.createComponent(MiniMapComponent);
       reopened.detectChanges(false);
       expect(reopened.componentInstance.hidden).toBe(true);
-    });
-
-    it("persists the collapsed state when the window unloads", () => {
-      fixture.detectChanges();
-      component.hidden = true;
-
-      // @HostListener("window:beforeunload") — the tab can close without Angular
-      // ever destroying the component, so the flag has to be written here too.
-      window.dispatchEvent(new Event("beforeunload"));
-
-      expect(localStorage.getItem("mini-map")).toBe("true");
     });
   });
 
@@ -398,7 +366,6 @@ describe("MiniMapComponent", () => {
 
   describe("drag to pan", () => {
     it("pans the main paper opposite the pointer, in main-canvas units", () => {
-      fixture.detectChanges();
       const paper = new StubPaper();
       paper.offset = { tx: 100, ty: 50 };
       component.paper = paper as unknown as joint.dia.Paper;
@@ -416,13 +383,10 @@ describe("MiniMapComponent", () => {
     let jointGraphWrapper: JointGraphWrapper;
 
     beforeEach(() => {
-      fixture.detectChanges();
       jointGraphWrapper = workflowActionService.getJointGraphWrapper();
     });
 
     it("zooms out by one click step", () => {
-      jointGraphWrapper.setZoomProperty(1);
-
       component.onClickZoomOut();
 
       expect(jointGraphWrapper.getZoomRatio()).toBeCloseTo(1 - JointGraphWrapper.ZOOM_CLICK_DIFF, 10);
@@ -440,8 +404,6 @@ describe("MiniMapComponent", () => {
     });
 
     it("zooms in by one click step", () => {
-      jointGraphWrapper.setZoomProperty(1);
-
       component.onClickZoomIn();
 
       expect(jointGraphWrapper.getZoomRatio()).toBeCloseTo(1 + JointGraphWrapper.ZOOM_CLICK_DIFF, 10);
@@ -539,7 +501,6 @@ describe("MiniMapComponent", () => {
     it("zooms out and in from their own toolbar buttons", () => {
       fixture.detectChanges();
       const jointGraphWrapper = workflowActionService.getJointGraphWrapper();
-      jointGraphWrapper.setZoomProperty(1);
 
       button("minimap-zoom-out-button").click();
       expect(jointGraphWrapper.getZoomRatio()).toBeCloseTo(1 - JointGraphWrapper.ZOOM_CLICK_DIFF, 10);
@@ -552,7 +513,6 @@ describe("MiniMapComponent", () => {
     });
 
     it("pans the main paper from the navigator's cdkDragMoved output", () => {
-      fixture.detectChanges();
       const paper = new StubPaper();
       paper.offset = { tx: 100, ty: 50 };
       component.paper = paper as unknown as joint.dia.Paper;

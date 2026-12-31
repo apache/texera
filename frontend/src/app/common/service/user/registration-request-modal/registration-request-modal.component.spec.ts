@@ -24,13 +24,13 @@ describe("RegistrationRequestModalComponent", () => {
   const createFixture = modalFixtureFor(RegistrationRequestModalComponent);
 
   it("should create and render the template", async () => {
-    const fixture = await createFixture({ uid: 1, email: "a@b.com", name: "Alice" });
+    const fixture = await createFixture({ email: "a@b.com", name: "Alice" });
     fixture.detectChanges();
     expect(fixture.componentInstance).toBeTruthy();
   });
 
   it("populates name and email from the modal data", async () => {
-    const component = (await createFixture({ uid: 1, email: "a@b.com", name: "Alice" })).componentInstance;
+    const component = (await createFixture({ email: "a@b.com", name: "Alice" })).componentInstance;
     expect(component.name).toBe("Alice");
     expect(component.email).toBe("a@b.com");
   });
@@ -42,19 +42,19 @@ describe("RegistrationRequestModalComponent", () => {
   });
 
   it("getValues trims the affiliation and reason", async () => {
-    const component = (await createFixture({ uid: 1, email: "", name: "" })).componentInstance;
+    const component = (await createFixture({ email: "", name: "" })).componentInstance;
     component.affiliation = "  UC Irvine  ";
     component.reason = "  needs access  ";
     expect(component.getValues()).toEqual({ affiliation: "UC Irvine", reason: "needs access" });
   });
 
   it("getValues returns empty strings when affiliation and reason are unset", async () => {
-    const component = (await createFixture({ uid: 1, email: "", name: "" })).componentInstance;
+    const component = (await createFixture({ email: "", name: "" })).componentInstance;
     expect(component.getValues()).toEqual({ affiliation: "", reason: "" });
   });
 
   it("renders the modal-title template with the label and the logo", async () => {
-    const fixture = await createFixture({ uid: 1, email: "a@b.com", name: "Alice" });
+    const fixture = await createFixture({ email: "a@b.com", name: "Alice" });
     expectRequestModalTitle(fixture, "registration-modal", "Request access");
   });
 
@@ -67,7 +67,7 @@ describe("RegistrationRequestModalComponent", () => {
   describe("rendered form", () => {
     /** The four inputs in template order: name, email, affiliation, reason. */
     async function renderForm() {
-      const fixture = await createFixture({ uid: 1, email: "a@b.com", name: "Alice" });
+      const fixture = await createFixture({ email: "a@b.com", name: "Alice" });
       fixture.detectChanges();
       const [name, email, affiliation] = Array.from(
         fixture.nativeElement.querySelectorAll("input[nz-input]")

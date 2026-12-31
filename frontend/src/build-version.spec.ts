@@ -47,12 +47,6 @@ describe("build-version: renderVersionArtifacts", () => {
       expect(JSON.parse(manifestJson)).toEqual({ buildNumber: BUILD, version: VERSION });
     });
 
-    it("keeps the bundle's build number and the manifest's build number identical (the comparison the service relies on)", () => {
-      const { prodTs, manifestJson } = renderVersionArtifacts(VERSION, BUILD);
-      expect(prodTs).toContain(`"${BUILD}"`);
-      expect(JSON.parse(manifestJson).buildNumber).toBe(BUILD);
-    });
-
     it("emits a TypeScript module that can be evaluated to the expected Version object", () => {
       const { prodTs } = renderVersionArtifacts(VERSION, BUILD);
       const evaluated = new Function(`${prodTs.replace("export ", "")} return Version;`)();

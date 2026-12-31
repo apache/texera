@@ -167,7 +167,6 @@ describe("AgentChatComponent", () => {
     // Restore the globals overwritten by direct assignment in beforeEach.
     URL.createObjectURL = origCreateObjectURL;
     URL.revokeObjectURL = origRevokeObjectURL;
-    vi.restoreAllMocks();
   });
 
   function createComponent(agentInfo: AgentInfo = makeAgentInfo(), isActive = false): AgentChatComponent {
@@ -641,7 +640,6 @@ describe("AgentChatComponent", () => {
         usage: { totalTokens: 10 },
       });
       agentService.stepsSubject.next([userStep, agentStep]);
-      fixture.detectChanges();
       // <markdown> writes its parsed HTML into the element only after awaiting an
       // async parse(), so flush a macrotask before asserting on the rendered text.
       // (fixture.whenStable() never settles here — the markdown pipeline keeps the
@@ -848,7 +846,6 @@ describe("AgentChatComponent", () => {
         toolCalls: [{ toolName: "addOperator" }, { toolName: "runWorkflow" }],
       });
       agentService.stepsSubject.next([step]);
-      fixture.detectChanges();
 
       const message = fixture.nativeElement.querySelector(".messages-container .message") as HTMLElement;
       expect(message.textContent).toContain("Execute 2 tools");
@@ -899,7 +896,6 @@ describe("AgentChatComponent", () => {
     it("shows the thinking spinner and stop button while generating", async () => {
       createComponent();
       agentService.stateSubject.next(AgentState.GENERATING);
-      fixture.detectChanges();
       // The textarea's [disabled] binding rides on ngModel, whose disabled state is
       // pushed to the control value accessor on a microtask; flush it before asserting.
       await new Promise(resolve => setTimeout(resolve, 0));
@@ -929,7 +925,6 @@ describe("AgentChatComponent", () => {
     it("shows the stopping indicator while the agent stops", () => {
       createComponent();
       agentService.stateSubject.next(AgentState.STOPPING);
-      fixture.detectChanges();
       expect(fixture.nativeElement.querySelector(".loading-message").textContent).toContain("Stopping...");
     });
 
@@ -937,7 +932,6 @@ describe("AgentChatComponent", () => {
       createComponent();
       agentService.connectionSubject.next(AgentConnectionState.CONNECTING);
       agentService.stateSubject.next(AgentState.UNAVAILABLE);
-      fixture.detectChanges();
 
       const warning = fixture.nativeElement.querySelector(".connection-warning");
       expect(warning).toBeTruthy();
@@ -947,7 +941,6 @@ describe("AgentChatComponent", () => {
       expect(fixture.nativeElement.querySelectorAll(".chat-toolbar button").length).toBe(2);
 
       agentService.stateSubject.next(AgentState.AVAILABLE);
-      fixture.detectChanges();
       expect(fixture.nativeElement.querySelector(".connection-warning")).toBeNull();
       expect(fixture.nativeElement.querySelectorAll(".chat-toolbar button").length).toBe(3);
     });
@@ -956,7 +949,6 @@ describe("AgentChatComponent", () => {
       createComponent();
       agentService.stateSubject.next(AgentState.UNAVAILABLE);
       agentService.connectionSubject.next(AgentConnectionState.LOST);
-      fixture.detectChanges();
 
       const warning = fixture.nativeElement.querySelector(".connection-warning");
       expect(warning.textContent).toContain("Could not reconnect to the agent service.");
@@ -978,7 +970,6 @@ describe("AgentChatComponent", () => {
 
       component.currentMessage = "again";
       agentService.stateSubject.next(AgentState.GENERATING);
-      fixture.detectChanges();
       expect(sendButton.disabled).toBe(true);
     });
 

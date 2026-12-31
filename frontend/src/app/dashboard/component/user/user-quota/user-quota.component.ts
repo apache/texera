@@ -136,7 +136,7 @@ export class UserQuotaComponent implements OnInit {
     return Array.from(monthMap, ([date, value]) => [date, value]);
   }
 
-  aggregateData(data: Array<[string, number]>, numGroup: number) {
+  aggregateData(data: Array<[string, number]>) {
     data = this.filterOutdatedData(data);
 
     if (data.length < 8) {
@@ -151,7 +151,7 @@ export class UserQuotaComponent implements OnInit {
     const startDate = new Date(data[0][0]);
     const endDate = new Date(data[data.length - 1][0]);
     const newOfDays = (endDate.getTime() - startDate.getTime()) / (1000 * 3600 * 24);
-    const daysPerGroup = Math.ceil(newOfDays / numGroup);
+    const daysPerGroup = Math.ceil(newOfDays / 5); // split the range into five day-groups
     let aggData: Array<[string, number]> = [];
 
     let currentGroupStartDate = startDate;
@@ -243,7 +243,7 @@ export class UserQuotaComponent implements OnInit {
       const date = new Date(creationTime).toLocaleDateString();
       countsByDate.set(date, (countsByDate.get(date) ?? 0) + 1);
     });
-    const aggregatedData = this.aggregateData(Array.from(countsByDate.entries()), 5);
+    const aggregatedData = this.aggregateData(Array.from(countsByDate.entries()));
     this.generateLineChart(aggregatedData, "Date", "Count", title, chart);
   }
 

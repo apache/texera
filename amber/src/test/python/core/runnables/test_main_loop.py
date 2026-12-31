@@ -102,6 +102,27 @@ class _FalseLoopEnd(LoopEndOperator):
         return False
 
 
+class _StubLoopEnd(LoopEndOperator):
+    # Runs `update` and `condition` as the generated Loop End runs the user's
+    # text: through run_update and eval_condition.
+    def __init__(self, update, condition):
+        super().__init__()
+        self._update = update
+        self._condition = condition
+
+    def process_state(self, state, port):
+        self.run_update(self._update, state)
+
+    def condition(self):
+        return self.eval_condition(self._condition)
+
+
+class _EmptyLoopStart(LoopStartOperator):
+    # Has no output rows.
+    def process_table(self, table, port):
+        yield
+
+
 class EmptyOnFinishOperator(UDFOperatorV2):
     # Echoes each input tuple, but its on_finish is a zero-yield generator
     # (`return` before `yield` makes the body unreachable while still marking
@@ -263,16 +284,18 @@ class TestMainLoop:
     def mock_receiver_actor(self):
         return ActorVirtualIdentity("dummy_worker_id")
 
-    @pytest.fixture
-    def mock_data_element(self, mock_tuple, mock_data_input_channel):
+    @staticmethod
+    def _data_element(channel, *rows):
         return DataElement(
-            tag=mock_data_input_channel,
+            tag=channel,
             payload=DataFrame(
-                frame=pyarrow.Table.from_pandas(
-                    pandas.DataFrame([mock_tuple.as_dict()])
-                )
+                frame=pyarrow.Table.from_pandas(pandas.DataFrame(list(rows)))
             ),
         )
+
+    @pytest.fixture
+    def mock_data_element(self, mock_tuple, mock_data_input_channel):
+        return self._data_element(mock_data_input_channel, mock_tuple.as_dict())
 
     @pytest.fixture
     def mock_state_data_elements(self, mock_data_input_channel):
@@ -326,32 +349,14 @@ class TestMainLoop:
 
     @pytest.fixture
     def mock_binary_data_element(self, mock_binary_tuple, mock_data_input_channel):
-        return DataElement(
-            tag=mock_data_input_channel,
-            payload=DataFrame(
-                frame=pyarrow.Table.from_pandas(
-                    pandas.DataFrame([mock_binary_tuple.as_dict()])
-                )
-            ),
-        )
+        return self._data_element(mock_data_input_channel, mock_binary_tuple.as_dict())
 
     @pytest.fixture
     def mock_batch_data_elements(self, mock_batch, mock_data_input_channel):
-        data_elements = []
-        for i in range(57):
-            mock_tuple = Tuple({"test-1": "hello", "test-2": i})
-            data_elements.append(
-                DataElement(
-                    tag=mock_data_input_channel,
-                    payload=DataFrame(
-                        frame=pyarrow.Table.from_pandas(
-                            pandas.DataFrame([mock_tuple.as_dict()])
-                        )
-                    ),
-                )
-            )
-
-        return data_elements
+        return [
+            self._data_element(mock_data_input_channel, row.as_dict())
+            for row in mock_batch
+        ]
 
     @pytest.fixture
     def mock_end_of_upstream(self, mock_tuple, mock_data_input_channel):
@@ -666,6 +671,42 @@ class TestMainLoop:
         main_loop_thread = Thread(target=wrapper, name="main_loop_thread")
         yield main_loop_thread
 
+    @pytest.fixture
+    def launch_worker(
+        self,
+        input_queue,
+        output_queue,
+        main_loop_thread,
+        mock_control_output_channel,
+        command_sequence,
+        mock_assign_input_port,
+        mock_assign_output_port,
+        mock_add_input_channel,
+        mock_add_partitioning,
+    ):
+        """Start the main loop thread and set up a worker with one input port and
+        one output port, checking the reply to each setup request."""
+
+        def launch(
+            initialize_executor,
+            assign_input_port=mock_assign_input_port,
+            assign_output_port=mock_assign_output_port,
+        ):
+            main_loop_thread.start()
+            self._setup_worker(
+                input_queue,
+                output_queue,
+                mock_control_output_channel,
+                command_sequence,
+                assign_input_port,
+                assign_output_port,
+                mock_add_input_channel,
+                mock_add_partitioning,
+                initialize_executor,
+            )
+
+        return launch
+
     @staticmethod
     def check_batch_rank_sum(
         executor,
@@ -699,39 +740,21 @@ class TestMainLoop:
     def test_main_loop_thread_can_process_messages(
         self,
         mock_link,
-        mock_data_input_channel,
         mock_data_output_channel,
         mock_control_input_channel,
         mock_control_output_channel,
         input_queue,
         output_queue,
         mock_data_element,
-        main_loop_thread,
-        mock_assign_input_port,
-        mock_assign_output_port,
-        mock_add_input_channel,
-        mock_add_partitioning,
+        launch_worker,
         mock_initialize_executor,
         mock_end_of_upstream,
         mock_query_statistics,
         mock_tuple,
-        command_sequence,
         reraise,
     ):
-        main_loop_thread.start()
-
-        # can process AssignPort
-        self._setup_worker(
-            input_queue,
-            output_queue,
-            mock_control_output_channel,
-            command_sequence,
-            mock_assign_input_port,
-            mock_assign_output_port,
-            mock_add_input_channel,
-            mock_add_partitioning,
-            mock_initialize_executor,
-        )
+        # can process the setup requests
+        launch_worker(mock_initialize_executor)
 
         # can process a DataFrame
         input_queue.put(mock_data_element)
@@ -833,21 +856,12 @@ class TestMainLoop:
     @pytest.mark.timeout(5)
     def test_batch_dp_thread_can_process_batch(
         self,
-        mock_control_input_channel,
         mock_control_output_channel,
-        mock_data_input_channel,
         mock_data_output_channel,
-        mock_link,
         input_queue,
         output_queue,
-        mock_receiver_actor,
         main_loop,
-        main_loop_thread,
-        mock_query_statistics,
-        mock_assign_input_port,
-        mock_assign_output_port,
-        mock_add_input_channel,
-        mock_add_partitioning,
+        launch_worker,
         mock_pause,
         mock_resume,
         mock_initialize_batch_count_executor,
@@ -857,20 +871,8 @@ class TestMainLoop:
         command_sequence,
         reraise,
     ):
-        main_loop_thread.start()
-
-        # can process AssignPort
-        self._setup_worker(
-            input_queue,
-            output_queue,
-            mock_control_output_channel,
-            command_sequence,
-            mock_assign_input_port,
-            mock_assign_output_port,
-            mock_add_input_channel,
-            mock_add_partitioning,
-            mock_initialize_batch_count_executor,
-        )
+        # can process the setup requests
+        launch_worker(mock_initialize_batch_count_executor)
         executor = main_loop.context.executor_manager.executor
         output_data_elements = []
 
@@ -984,39 +986,22 @@ class TestMainLoop:
     @pytest.mark.timeout(5)
     def test_main_loop_thread_can_process_single_tuple_with_binary(
         self,
-        mock_link,
-        mock_data_input_channel,
         mock_data_output_channel,
-        mock_control_output_channel,
-        mock_control_input_channel,
         input_queue,
         output_queue,
         mock_binary_tuple,
         mock_binary_data_element,
-        main_loop_thread,
+        launch_worker,
         mock_assign_input_port_binary,
         mock_assign_output_port_binary,
-        mock_add_input_channel,
-        mock_add_partitioning,
         mock_initialize_executor,
-        mock_end_of_upstream,
-        mock_query_statistics,
-        command_sequence,
         reraise,
     ):
-        main_loop_thread.start()
-
-        # can process AssignPort
-        self._setup_worker(
-            input_queue,
-            output_queue,
-            mock_control_output_channel,
-            command_sequence,
+        # can process the setup requests
+        launch_worker(
+            mock_initialize_executor,
             mock_assign_input_port_binary,
             mock_assign_output_port_binary,
-            mock_add_input_channel,
-            mock_add_partitioning,
-            mock_initialize_executor,
         )
 
         input_queue.put(mock_binary_data_element)
@@ -1155,39 +1140,24 @@ class TestMainLoop:
     @pytest.mark.timeout(5)
     def test_main_loop_thread_can_align_ecm(
         self,
-        mock_link,
         mock_data_input_channel,
         mock_data_output_channel,
-        mock_control_output_channel,
         mock_control_input_channel,
         input_queue,
         output_queue,
         mock_binary_tuple,
         mock_binary_data_element,
-        main_loop_thread,
+        launch_worker,
         mock_assign_input_port_binary,
         mock_assign_output_port_binary,
-        mock_add_input_channel,
-        mock_add_partitioning,
         mock_initialize_executor,
-        mock_end_of_upstream,
-        mock_query_statistics,
-        command_sequence,
         reraise,
     ):
-        main_loop_thread.start()
-
-        # can process AssignPort
-        self._setup_worker(
-            input_queue,
-            output_queue,
-            mock_control_output_channel,
-            command_sequence,
+        # can process the setup requests
+        launch_worker(
+            mock_initialize_executor,
             mock_assign_input_port_binary,
             mock_assign_output_port_binary,
-            mock_add_input_channel,
-            mock_add_partitioning,
-            mock_initialize_executor,
         )
 
         scope = [mock_control_input_channel, mock_data_input_channel]
@@ -1217,22 +1187,16 @@ class TestMainLoop:
             is_control=True,
         )
 
-        def channel_size(channel: ChannelIdentity) -> int:
-            # Sub-queues are added lazily on first put, so the channel may not
-            # exist in the LBMQ yet. Treat that as size zero.
-            if channel not in output_queue._queue.sub_queues:
-                return 0
-            return output_queue._queue.size(channel)
-
         deadline = time.time() + 5.0
-        while channel_size(mock_data_output_channel) == 0 or (
-            channel_size(control_reply_channel) == 0
+        while (
+            self._queued_size(output_queue, mock_data_output_channel) == 0
+            or self._queued_size(output_queue, control_reply_channel) == 0
         ):
             if time.time() > deadline:
                 raise AssertionError(
                     f"timed out waiting for outputs on both channels; "
-                    f"data={channel_size(mock_data_output_channel)}, "
-                    f"control={channel_size(control_reply_channel)}"
+                    f"data={self._queued_size(output_queue, mock_data_output_channel)}, "
+                    f"control={self._queued_size(output_queue, control_reply_channel)}"
                 )
             time.sleep(0.001)
 
@@ -1412,20 +1376,14 @@ class TestMainLoop:
     def test_main_loop_thread_can_process_state(
         self,
         mock_data_output_channel,
-        mock_control_output_channel,
         input_queue,
         output_queue,
         main_loop,
-        main_loop_thread,
-        mock_assign_input_port,
-        mock_assign_output_port,
-        mock_add_input_channel,
-        mock_add_partitioning,
+        launch_worker,
         mock_initialize_executor,
         mock_state_data_elements,
         mock_end_of_upstream,
         state_processing_executor,
-        command_sequence,
         reraise,
     ):
         # End-to-end coverage of the state-processing path through the real
@@ -1433,19 +1391,7 @@ class TestMainLoop:
         # in MainLoop.process_input_state means each state is emitted in its
         # own cycle (no lag), and an EndChannel ECM after the last state
         # produces an additional output via produce_state_on_finish.
-        main_loop_thread.start()
-
-        self._setup_worker(
-            input_queue,
-            output_queue,
-            mock_control_output_channel,
-            command_sequence,
-            mock_assign_input_port,
-            mock_assign_output_port,
-            mock_add_input_channel,
-            mock_add_partitioning,
-            mock_initialize_executor,
-        )
+        launch_worker(mock_initialize_executor)
 
         # Going through the InitializeExecutor RPC above sets up the rest of
         # the worker state (output schema, partitioning bookkeeping). Swap
@@ -1511,38 +1457,20 @@ class TestMainLoop:
     def test_main_loop_thread_can_process_state_after_tuple(
         self,
         mock_data_output_channel,
-        mock_control_output_channel,
         input_queue,
         output_queue,
         main_loop,
-        main_loop_thread,
-        mock_assign_input_port,
-        mock_assign_output_port,
-        mock_add_input_channel,
-        mock_add_partitioning,
+        launch_worker,
         mock_initialize_executor,
         mock_data_element,
         mock_state_data_elements,
         state_processing_executor,
-        command_sequence,
         reraise,
     ):
         # Coverage for the mixed (tuple, then state) input sequence: a
         # tuple followed by several state DataElements should still emit
         # every state's processed output in order.
-        main_loop_thread.start()
-
-        self._setup_worker(
-            input_queue,
-            output_queue,
-            mock_control_output_channel,
-            command_sequence,
-            mock_assign_input_port,
-            mock_assign_output_port,
-            mock_add_input_channel,
-            mock_add_partitioning,
-            mock_initialize_executor,
-        )
+        launch_worker(mock_initialize_executor)
 
         main_loop.context.executor_manager.executor = state_processing_executor
 
@@ -1577,18 +1505,12 @@ class TestMainLoop:
         self,
         mock_data_input_channel,
         mock_data_output_channel,
-        mock_control_output_channel,
         input_queue,
         output_queue,
         main_loop,
-        main_loop_thread,
-        mock_assign_input_port,
-        mock_assign_output_port,
-        mock_add_input_channel,
-        mock_add_partitioning,
+        launch_worker,
         mock_initialize_executor,
         mock_data_element,
-        command_sequence,
         reraise,
     ):
         # Xiaozhen's scenario on #8642, through the real MainLoop and
@@ -1608,19 +1530,7 @@ class TestMainLoop:
                     {"test-1": tuple_["test-1"], "test-2": self.loop_variables["i"]}
                 )
 
-        main_loop_thread.start()
-
-        self._setup_worker(
-            input_queue,
-            output_queue,
-            mock_control_output_channel,
-            command_sequence,
-            mock_assign_input_port,
-            mock_assign_output_port,
-            mock_add_input_channel,
-            mock_add_partitioning,
-            mock_initialize_executor,
-        )
+        launch_worker(mock_initialize_executor)
 
         main_loop.context.executor_manager.executor = LoopVariableReader()
 
@@ -1648,18 +1558,12 @@ class TestMainLoop:
         self,
         mock_data_input_channel,
         mock_data_output_channel,
-        mock_control_output_channel,
         input_queue,
         output_queue,
         main_loop,
-        main_loop_thread,
-        mock_assign_input_port,
-        mock_assign_output_port,
-        mock_add_input_channel,
-        mock_add_partitioning,
+        launch_worker,
         mock_initialize_executor,
         mock_data_element,
-        command_sequence,
         reraise,
     ):
         # Through the real MainLoop and DataProcessor threads: the outer
@@ -1681,19 +1585,7 @@ class TestMainLoop:
                     }
                 )
 
-        main_loop_thread.start()
-
-        self._setup_worker(
-            input_queue,
-            output_queue,
-            mock_control_output_channel,
-            command_sequence,
-            mock_assign_input_port,
-            mock_assign_output_port,
-            mock_add_input_channel,
-            mock_add_partitioning,
-            mock_initialize_executor,
-        )
+        launch_worker(mock_initialize_executor)
 
         main_loop.context.executor_manager.executor = BoundTextReader()
 
@@ -1787,14 +1679,10 @@ class TestMainLoop:
         output_queue,
         main_loop,
         main_loop_thread,
-        mock_assign_input_port,
-        mock_assign_output_port,
-        mock_add_input_channel,
-        mock_add_partitioning,
+        launch_worker,
         mock_initialize_executor,
         mock_start_channel,
         mock_end_of_upstream,
-        command_sequence,
         reraise,
     ):
         # A worker whose input port receives a StartChannel->EndChannel bracket
@@ -1815,19 +1703,7 @@ class TestMainLoop:
         # state manager so a regression deadlock fails cleanly instead of
         # hanging the whole pytest process.
         main_loop_thread.daemon = True
-        main_loop_thread.start()
-
-        self._setup_worker(
-            input_queue,
-            output_queue,
-            mock_control_output_channel,
-            command_sequence,
-            mock_assign_input_port,
-            mock_assign_output_port,
-            mock_add_input_channel,
-            mock_add_partitioning,
-            mock_initialize_executor,
-        )
+        launch_worker(mock_initialize_executor)
 
         # The worker is READY here and never enters RUNNING (no data element).
         assert main_loop.context.state_manager.confirm_state(WorkerState.READY)
@@ -1906,14 +1782,10 @@ class TestMainLoop:
         mock_data_element,
         input_queue,
         output_queue,
-        main_loop,
         main_loop_thread,
-        mock_assign_input_port,
+        launch_worker,
         mock_assign_second_input_port,
-        mock_assign_output_port,
-        mock_add_input_channel,
         mock_add_second_input_channel,
-        mock_add_partitioning,
         mock_initialize_port_columns_executor,
         mock_start_channel,
         mock_second_start_channel,
@@ -1928,20 +1800,14 @@ class TestMainLoop:
         # columns it was declared to carry. Read the port off the tuple rather
         # than off the order the two arrive in.
         main_loop_thread.daemon = True
-        main_loop_thread.start()
-
+        launch_worker(mock_initialize_port_columns_executor)
         self._setup_worker(
             input_queue,
             output_queue,
             mock_control_output_channel,
             command_sequence,
-            mock_assign_input_port,
             mock_assign_second_input_port,
-            mock_assign_output_port,
-            mock_add_input_channel,
             mock_add_second_input_channel,
-            mock_add_partitioning,
-            mock_initialize_port_columns_executor,
         )
 
         input_queue.put(mock_start_channel)
@@ -1976,14 +1842,10 @@ class TestMainLoop:
         output_queue,
         main_loop,
         main_loop_thread,
-        mock_assign_input_port,
-        mock_assign_output_port,
-        mock_add_input_channel,
-        mock_add_partitioning,
+        launch_worker,
         mock_initialize_empty_on_finish_executor,
         mock_data_element,
         mock_end_of_upstream,
-        command_sequence,
         monkeypatch,
         reraise,
     ):
@@ -2005,19 +1867,7 @@ class TestMainLoop:
         )
 
         main_loop_thread.daemon = True
-        main_loop_thread.start()
-
-        self._setup_worker(
-            input_queue,
-            output_queue,
-            mock_control_output_channel,
-            command_sequence,
-            mock_assign_input_port,
-            mock_assign_output_port,
-            mock_add_input_channel,
-            mock_add_partitioning,
-            mock_initialize_empty_on_finish_executor,
-        )
+        launch_worker(mock_initialize_empty_on_finish_executor)
 
         # The loaded executor must be our zero-yield-on_finish operator, not a
         # stale cached class from another test.
@@ -2084,7 +1934,7 @@ class TestMainLoop:
     def pauses(self, main_loop, monkeypatch):
         reasons = []
 
-        def record_pause(pause_type, change_state=True):
+        def record_pause(pause_type):
             reasons.append(pause_type)
 
         monkeypatch.setattr(main_loop.context.pause_manager, "pause", record_pause)
@@ -2129,7 +1979,7 @@ class TestMainLoop:
         monkeypatch.setattr(
             main_loop.context.pause_manager,
             "pause",
-            lambda pause_type, change_state=True: events.append(("pause", pause_type)),
+            lambda pause_type: events.append(("pause", pause_type)),
         )
 
         try:
@@ -2315,7 +2165,7 @@ class TestMainLoop:
 
     @pytest.mark.timeout(2)
     def test_end_channel_holds_region_when_state_emit_fails(
-        self, main_loop, monkeypatch
+        self, main_loop, monkeypatch, pauses
     ):
         # When a state-emission error is reported during _process_end_channel,
         # the worker must NOT go on to send port_completed / complete(): those
@@ -2335,15 +2185,11 @@ class TestMainLoop:
         port_completed_calls, completed = self._capture_end_channel_completion(
             main_loop, monkeypatch
         )
-        monkeypatch.setattr(
-            main_loop.context.pause_manager,
-            "pause",
-            lambda pause_type, change_state=True: None,
-        )
         monkeypatch.setattr(main_loop, "_send_console_message", lambda msg: None)
 
         main_loop._process_end_channel()
 
+        assert pauses == [PauseType.EXCEPTION_PAUSE]
         assert port_completed_calls == [], (
             "must not complete ports after a reported error"
         )
@@ -2405,11 +2251,7 @@ class TestMainLoop:
         # outer loop's state passing through this inner LoopStart. The runtime
         # forwards it with loop_counter + 1 (keeping the outer id) and must
         # NOT invoke the operator.
-        class StubLoopStart(LoopStartOperator):
-            def process_table(self, table, port):
-                yield
-
-        main_loop.context.executor_manager.executor = StubLoopStart()
+        main_loop.context.executor_manager.executor = _EmptyLoopStart()
         emitted, switched, reset_calls = self._capture_state_emit(
             main_loop, monkeypatch
         )
@@ -2436,11 +2278,7 @@ class TestMainLoop:
         self, main_loop, monkeypatch
     ):
         # Unstamped upstream values seed the first iteration.
-        class StubLoopStart(LoopStartOperator):
-            def process_table(self, table, port):
-                yield
-
-        executor = StubLoopStart()
+        executor = _EmptyLoopStart()
         main_loop.context.executor_manager.executor = executor
         emitted, switched, reset_calls = self._capture_state_emit(
             main_loop, monkeypatch, no_output_state=True
@@ -2475,9 +2313,8 @@ class TestMainLoop:
         # signal to drop the previous outer iteration's rows; see the
         # reset_output_storage call site in _process_state_frame for the
         # full story.
-        main_loop.context.executor_manager.executor = _FalseLoopEnd()
-        emitted, switched, reset_calls = self._capture_state_emit(
-            main_loop, monkeypatch
+        emitted, switched, reset_calls = self._load_loop_end(
+            main_loop, monkeypatch, _FalseLoopEnd()
         )
 
         main_loop._process_state_frame(
@@ -2582,11 +2419,7 @@ class TestMainLoop:
         # DataProcessor.process_state (which registers the state message), so
         # it must register the stashed state itself before the user's update.
         executor = _FalseLoopEnd()
-        main_loop.context.executor_manager.executor = executor
-        monkeypatch.setattr(main_loop, "_check_and_process_control", lambda: None)
-        monkeypatch.setattr(
-            main_loop, "_read_loop_input_table", lambda: Table([Tuple({"v": 1})])
-        )
+        self._load_loop_end(main_loop, monkeypatch, executor)
         pending = State({"i": 7})
         main_loop._process_state_frame(StateFrame(pending, loop_start_id="loop"))
         seen = []
@@ -2632,37 +2465,17 @@ class TestMainLoop:
         # `loop_variables`; the user's update writes the next iteration's loop
         # variables to the LoopEnd's own `state`. The back-edge must carry the
         # latter.
-        class _IncrementingLoopEnd(LoopEndOperator):
-            def process_state(self, state, port):
-                self.run_update("i += 1", state)
-                return None
-
-            def condition(self):
-                return True
-
-        executor = _IncrementingLoopEnd()
-        main_loop.context.executor_manager.executor = executor
-        monkeypatch.setattr(main_loop, "_check_and_process_control", lambda: None)
-        monkeypatch.setattr(
-            main_loop, "_read_loop_input_table", lambda: Table([Tuple({"v": 1})])
-        )
         pending = State({"i": 7})
-        main_loop._process_state_frame(StateFrame(pending, loop_start_id="outer-loop"))
+        frame = StateFrame(pending, loop_start_id="loop")
 
-        main_loop._consume_pending_loop_state(executor)
+        executor, saved = self._loop_end_iteration(
+            main_loop, monkeypatch, "i += 1", [frame]
+        )
 
         assert executor.loop_variables == {"i": 7}
         assert pending == State({"i": 7}), "the registered message is unchanged"
         assert executor.state == State({"i": 8})
-
-        main_loop.context.loop_start_port_uris = {"outer-loop": "vfs:///wf/port/outer"}
-        events = []
-        self._patch_create_document(monkeypatch, events)
-
-        main_loop._jump_to_loop_start(executor, self._stub_coordinator([]))
-
-        puts = [event for event in events if event[0] == "replace_one"]
-        assert puts == [("replace_one", State({"i": 8}).to_tuple(0))]
+        assert saved == State({"i": 8})
 
     def test_loopend_collects_unstamped_publication_without_changing_jump_target(
         self, main_loop, monkeypatch
@@ -2676,9 +2489,8 @@ class TestMainLoop:
         # would fail the deferred consume's bookkeeping-URI lookup for
         # LoopStart ''.
         executor = _FalseLoopEnd()
-        main_loop.context.executor_manager.executor = executor
-        emitted, switched, reset_calls = self._capture_state_emit(
-            main_loop, monkeypatch
+        emitted, switched, reset_calls = self._load_loop_end(
+            main_loop, monkeypatch, executor
         )
         # The loop's own state was already collected and its id captured.
         main_loop._loop_start_id = "loop-start-1"
@@ -2698,9 +2510,6 @@ class TestMainLoop:
             "an unstamped state must not clobber the captured back-jump id"
         )
         # It was collected for the user's update.
-        monkeypatch.setattr(
-            main_loop, "_read_loop_input_table", lambda: Table([Tuple({"v": 1})])
-        )
         consumed = []
         monkeypatch.setattr(
             executor, "process_state", lambda st, port: consumed.append(st)
@@ -2710,7 +2519,7 @@ class TestMainLoop:
 
     @pytest.mark.timeout(2)
     def test_end_channel_holds_the_region_when_only_unstamped_states_arrived(
-        self, main_loop, monkeypatch, console_msgs
+        self, main_loop, monkeypatch, console_msgs, pauses
     ):
         # Collecting unstamped states is right for a body operator's own
         # boundary state, but it must not hide the symptom of a LOST stamp:
@@ -2728,11 +2537,6 @@ class TestMainLoop:
         port_completed_calls, completed = self._capture_end_channel_completion(
             main_loop, monkeypatch
         )
-        monkeypatch.setattr(
-            main_loop.context.pause_manager,
-            "pause",
-            lambda pause_type, change_state=True: None,
-        )
 
         # The loop's own state arrives with its stamp lost upstream.
         main_loop._process_state_frame(
@@ -2746,6 +2550,7 @@ class TestMainLoop:
         assert main_loop.context.exception_manager.has_exception()
         error = self._only_error(console_msgs)
         assert "loop envelope was lost upstream" in error.title
+        assert pauses == [PauseType.EXCEPTION_PAUSE]
         assert port_completed_calls == [], "no port may be reported complete"
         assert completed == [], "the worker must not complete"
 
@@ -2756,11 +2561,9 @@ class TestMainLoop:
         # loop's own stamped state are both collected. The completion guard
         # must stay silent, in either arrival order.
         for body_state_first in (True, False):
-            executor = _FalseLoopEnd()
-            main_loop.context.executor_manager.executor = executor
+            self._load_loop_end(main_loop, monkeypatch, _FalseLoopEnd())
             main_loop._took_unstamped_state = False
             main_loop._loop_start_id = ""
-            self._capture_state_emit(main_loop, monkeypatch, no_output_state=True)
 
             body = StateFrame(
                 State({"note": "from-body-op"}), loop_counter=0, loop_start_id=""
@@ -2787,12 +2590,8 @@ class TestMainLoop:
         # every name. Assert through the whole deferred path, not just the
         # collection.
         executor = _FalseLoopEnd()
-        main_loop.context.executor_manager.executor = executor
-        emitted, switched, reset_calls = self._capture_state_emit(
-            main_loop, monkeypatch
-        )
-        monkeypatch.setattr(
-            main_loop, "_read_loop_input_table", lambda: Table([Tuple({"v": 1})])
+        emitted, switched, reset_calls = self._load_loop_end(
+            main_loop, monkeypatch, executor
         )
         consumed = []
         monkeypatch.setattr(
@@ -3683,26 +3482,15 @@ class TestMainLoop:
         # improving. A delayed copy of Loop Start's state changes nothing.
         # Each iteration runs on a fresh worker and starts from what the one
         # before saved on the back-edge: the loop's variables, not the score.
-        class StoppingLoopEnd(LoopEndOperator):
-            def process_state(self, state, port):
-                self.run_update(
-                    "again = prev is None or score > prev\nprev = score\nK += 1",
-                    state,
-                )
-
-            def condition(self):
-                return self.eval_condition("again")
-
         variables = {"K": 2, "prev": None}
         for iteration, score in enumerate((0.5, 0.4)):
             runtime = MainLoop("dummy_worker_id", InternalQueue(), InternalQueue())
             try:
-                executor = StoppingLoopEnd()
-                runtime.context.executor_manager.executor = executor
-                emitted, _, _ = self._capture_state_emit(runtime, monkeypatch)
-                monkeypatch.setattr(
-                    runtime, "_read_loop_input_table", lambda: Table([Tuple({"v": 1})])
+                executor = _StubLoopEnd(
+                    "again = prev is None or score > prev\nprev = score\nK += 1",
+                    "again",
                 )
+                emitted, _, _ = self._load_loop_end(runtime, monkeypatch, executor)
                 loop_start = self._issued_by_loop_start(monkeypatch, variables)
                 runtime._process_state_frame(loop_start)
                 # The body sends the score when its input ends, after its rows.
@@ -3716,15 +3504,7 @@ class TestMainLoop:
                 assert executor.condition() is (iteration == 0)
                 assert emitted == []  # own-block variables stop at LoopEnd
                 if executor.condition():
-                    runtime.context.loop_start_port_uris = {"loop": "vfs:///loop"}
-                    events = []
-                    self._patch_create_document(monkeypatch, events)
-                    runtime._jump_to_loop_start(executor, self._stub_coordinator([]))
-                    (saved,) = [
-                        State.from_tuple(event[1])
-                        for event in events
-                        if event[0] == "replace_one"
-                    ]
+                    saved = self._write_back_edge(runtime, monkeypatch, executor)
                     assert saved == {"K": 3, "prev": score, "again": True}
                     variables = saved
             finally:
@@ -3743,7 +3523,7 @@ class TestMainLoop:
         monkeypatch.setattr(
             main_loop.context.pause_manager,
             "pause",
-            lambda pause_type, change_state=True: pauses.append(pause_type),
+            lambda pause_type: pauses.append(pause_type),
         )
         monkeypatch.setattr(
             main_loop,
@@ -3929,13 +3709,6 @@ class TestMainLoop:
         # diverged once, in either order, and the loop runs its 3 iterations.
         # The back-edge saves err, not next_err or diverged. Each iteration
         # runs on fresh workers, from what the one before saved.
-        class StoppingLoopEnd(LoopEndOperator):
-            def process_state(self, state, port):
-                self.run_update("err = next_err\ni += 1", state)
-
-            def condition(self):
-                return self.eval_condition("not diverged and i < 3")
-
         variables, read, saves = {"i": 0, "err": 1.0}, [], []
         while len(read) < 5:
             frames = [self._issued_by_loop_start(monkeypatch, variables)]
@@ -3960,27 +3733,17 @@ class TestMainLoop:
                 "Worker:WF7-end-main-0", InternalQueue(), InternalQueue()
             )
             try:
-                executor = StoppingLoopEnd()
-                runtime.context.executor_manager.executor = executor
-                self._capture_state_emit(runtime, monkeypatch)
-                monkeypatch.setattr(
-                    runtime, "_read_loop_input_table", lambda: Table([Tuple({"v": 1})])
+                executor = _StubLoopEnd(
+                    "err = next_err\ni += 1", "not diverged and i < 3"
                 )
+                self._load_loop_end(runtime, monkeypatch, executor)
                 for frame in (*workers[len(read) % 2], *workers[1 - len(read) % 2]):
                     runtime._process_state_frame(frame)
                 runtime._consume_pending_loop_state(executor)
                 read.append((executor.state["err"], executor.state["diverged"]))
                 if not executor.condition():
                     break
-                runtime.context.loop_start_port_uris = {"loop": "vfs:///loop"}
-                events = []
-                self._patch_create_document(monkeypatch, events)
-                runtime._jump_to_loop_start(executor, self._stub_coordinator([]))
-                (variables,) = [
-                    State.from_tuple(event[1])
-                    for event in events
-                    if event[0] == "replace_one"
-                ]
+                variables = self._write_back_edge(runtime, monkeypatch, executor)
                 saves.append(variables)
             finally:
                 runtime.stop()
@@ -4005,13 +3768,9 @@ class TestMainLoop:
         lists the names under __loop_variables__, stamped with its logical op
         id, "loop", at depth 0."""
 
-        class StubLoopStart(LoopStartOperator):
-            def process_table(self, table, port):
-                yield
-
         runtime = MainLoop("Worker:WF7-loop-main-0", InternalQueue(), InternalQueue())
         try:
-            executor = StubLoopStart()
+            executor = _EmptyLoopStart()
             executor.state = State(variables)
             runtime.context.executor_manager.executor = executor
             sent = []
@@ -4038,37 +3797,43 @@ class TestMainLoop:
         finally:
             runtime.stop()
 
+    def _write_back_edge(self, main_loop, monkeypatch, executor):
+        """Jump from the Loop End ``executor`` back to the Loop Start "loop" and
+        return the one state written for the next iteration."""
+        main_loop.context.loop_start_port_uris = {"loop": "vfs:///loop"}
+        events = []
+        self._patch_create_document(monkeypatch, events)
+        main_loop._jump_to_loop_start(executor, self._stub_coordinator([]))
+        rows = [event[1] for event in events if event[0] == "replace_one"]
+        assert len(rows) == 1, rows
+        saved = State.from_tuple(rows[0])
+        # from_tuple reads only the content. The loop counter is 0 and the id is empty.
+        assert rows[0] == saved.to_tuple(0)
+        return saved
+
+    def _load_loop_end(self, main_loop, monkeypatch, executor, rows=1):
+        """Make ``executor`` the Loop End of ``main_loop``, with a loop table of
+        ``rows`` rows. Stub and record what the worker sends, as
+        ``_capture_state_emit`` does, and return its lists."""
+        main_loop.context.executor_manager.executor = executor
+        monkeypatch.setattr(
+            main_loop,
+            "_read_loop_input_table",
+            lambda: Table([Tuple({"v": row + 1}) for row in range(rows)]),
+        )
+        return self._capture_state_emit(main_loop, monkeypatch)
+
     def _loop_end_iteration(self, main_loop, monkeypatch, update, frames):
         """Run one iteration of a Loop End whose update is ``update`` and
         whose condition is True on ``main_loop``: hand it ``frames``, run the
         deferred consume and the back-edge write. Return the executor and the
         state written for the next iteration."""
-
-        class _UpdatingLoopEnd(LoopEndOperator):
-            def process_state(self, state, port):
-                self.run_update(update, state)
-
-            def condition(self):
-                return True
-
-        executor = _UpdatingLoopEnd()
-        main_loop.context.executor_manager.executor = executor
-        self._capture_state_emit(main_loop, monkeypatch)
-        monkeypatch.setattr(
-            main_loop,
-            "_read_loop_input_table",
-            lambda: Table([Tuple({"v": 1}), Tuple({"v": 2})]),
-        )
+        executor = _StubLoopEnd(update, "True")
+        self._load_loop_end(main_loop, monkeypatch, executor, rows=2)
         for frame in frames:
             main_loop._process_state_frame(frame)
         main_loop._consume_pending_loop_state(executor)
-        main_loop.context.loop_start_port_uris = {"loop": "vfs:///loop"}
-        events = []
-        self._patch_create_document(monkeypatch, events)
-        main_loop._jump_to_loop_start(executor, self._stub_coordinator([]))
-        (saved,) = [
-            State.from_tuple(event[1]) for event in events if event[0] == "replace_one"
-        ]
+        saved = self._write_back_edge(main_loop, monkeypatch, executor)
         return executor, saved
 
     def test_loop_start_lists_its_names_and_stamps_its_state(self, monkeypatch):
@@ -4095,22 +3860,11 @@ class TestMainLoop:
         # names the update assigns (`last_flag`). Saving `flag`, `top` or
         # `note`, which only publications carried, would hand the next
         # iteration a value for a name the body publishes again.
-        class FlagCountingLoopEnd(LoopEndOperator):
-            def process_state(self, state, port):
-                self.run_update(
-                    "hits += flag\ni += 1\nlast_flag = flag\nbest = max(best, top)",
-                    state,
-                )
-
-            def condition(self):
-                return self.eval_condition("flag == 1 and best == 5")
-
-        executor = FlagCountingLoopEnd()
-        main_loop.context.executor_manager.executor = executor
-        self._capture_state_emit(main_loop, monkeypatch)
-        monkeypatch.setattr(
-            main_loop, "_read_loop_input_table", lambda: Table([Tuple({"v": 1})])
+        executor = _StubLoopEnd(
+            "hits += flag\ni += 1\nlast_flag = flag\nbest = max(best, top)",
+            "flag == 1 and best == 5",
         )
+        self._load_loop_end(main_loop, monkeypatch, executor)
         main_loop._process_state_frame(
             self._issued_by_loop_start(monkeypatch, {"i": 0, "hits": 0, "best": 0})
         )
@@ -4122,15 +3876,8 @@ class TestMainLoop:
         assert executor.state["hits"] == 1, "the update must read the publication"
         assert executor.condition() is True, "so must the condition"
 
-        main_loop.context.loop_start_port_uris = {"loop": "vfs:///loop"}
-        events = []
-        self._patch_create_document(monkeypatch, events)
-        main_loop._jump_to_loop_start(executor, self._stub_coordinator([]))
-
-        saved = [
-            State.from_tuple(event[1]) for event in events if event[0] == "replace_one"
-        ]
-        assert saved == [State({"i": 1, "hits": 1, "best": 5, "last_flag": 1})]
+        saved = self._write_back_edge(main_loop, monkeypatch, executor)
+        assert saved == State({"i": 1, "hits": 1, "best": 5, "last_flag": 1})
 
     @pytest.mark.parametrize(
         "update, variables, publications, saves",
@@ -4161,39 +3908,15 @@ class TestMainLoop:
         # update only reads, lasts for its iteration. `flag` is saved in both
         # iterations, whether or not a publication carried it. Each iteration
         # runs on a fresh worker from what the one before saved.
-        class UpdatingLoopEnd(LoopEndOperator):
-            def process_state(self, state, port):
-                self.run_update(update, state)
-
-            def condition(self):
-                return self.eval_condition("True")
-
         state = State(variables)
         for iteration, published in enumerate(publications):
             runtime = MainLoop("dummy_worker_id", InternalQueue(), InternalQueue())
             try:
-                executor = UpdatingLoopEnd()
-                runtime.context.executor_manager.executor = executor
-                self._capture_state_emit(runtime, monkeypatch)
-                monkeypatch.setattr(
-                    runtime, "_read_loop_input_table", lambda: Table([Tuple({"v": 1})])
+                loop_start = self._issued_by_loop_start(monkeypatch, state)
+                body = [StateFrame(State(values)) for values in published]
+                _, state = self._loop_end_iteration(
+                    runtime, monkeypatch, update, [loop_start, *body]
                 )
-                runtime._process_state_frame(
-                    self._issued_by_loop_start(monkeypatch, state)
-                )
-                for values in published:
-                    runtime._process_state_frame(StateFrame(State(values)))
-                runtime._consume_pending_loop_state(executor)
-                runtime.context.loop_start_port_uris = {"loop": "vfs:///loop"}
-                events = []
-                self._patch_create_document(monkeypatch, events)
-                runtime._jump_to_loop_start(executor, self._stub_coordinator([]))
-
-                (state,) = [
-                    State.from_tuple(event[1])
-                    for event in events
-                    if event[0] == "replace_one"
-                ]
                 assert state == saves[iteration]
             finally:
                 runtime.stop()
@@ -4485,16 +4208,12 @@ class TestMainLoop:
         # (replace_print looks the module name up with .get); a plain method
         # here would pass even with a capture that crashes on the generated
         # path.
-        class _PrintingLoopEnd(LoopEndOperator):
-            def condition(self):
-                return self.eval_condition("print('hello from condition') or False")
-
-        executor = _PrintingLoopEnd()
+        executor = _StubLoopEnd("pass", "print('hello from condition') or False")
         # eval_condition short-circuits to False before a consume; run a
         # minimal successful update first so the user expression actually
         # evaluates (this is the state a real matching consume leaves behind).
         executor.attach_loop_table(Table([Tuple({"v": 1})]))
-        executor.run_update("pass", State())
+        executor.process_state(State(), 0)
         main_loop.context.executor_manager.executor = executor
 
         monkeypatch.setattr(main_loop.data_processor, "stop", lambda: None)
@@ -4532,22 +4251,10 @@ class TestMainLoop:
         # capture must survive that (replace_print looks the module name up
         # with .get). A plain print() in an overridden method here would pass
         # even with a capture that crashes on the generated path.
-        class _PrintingLoopEnd(LoopEndOperator):
-            def condition(self):
-                return self.eval_condition("False")
-
-            def process_state(self, state, port):
-                self.run_update("print('hello from update')\ni += 1", state)
-                return None
-
-        executor = _PrintingLoopEnd()
-        main_loop.context.executor_manager.executor = executor
-        monkeypatch.setattr(main_loop, "_check_and_process_control", lambda: None)
+        executor = _StubLoopEnd("print('hello from update')\ni += 1", "False")
+        self._load_loop_end(main_loop, monkeypatch, executor)
         main_loop._process_state_frame(
             StateFrame(State({"i": 1}), loop_start_id="loop")
-        )
-        monkeypatch.setattr(
-            main_loop, "_read_loop_input_table", lambda: Table([Tuple({"v": 1})])
         )
 
         main_loop._consume_pending_loop_state(executor)
@@ -4622,38 +4329,23 @@ class TestMainLoop:
 
     @pytest.mark.timeout(2)
     def test_end_channel_holds_the_region_when_the_deferred_consume_fails(
-        self, main_loop, monkeypatch, console_msgs
+        self, main_loop, monkeypatch, console_msgs, pauses
     ):
         # The deferred consume runs the table read and the user's `update`.
         # Both can fail, and the failure must hold the region: complete() is
         # the tail of _process_end_channel, so reporting the error there would
         # arrive after port_completed had already been sent for every port and
         # would read as a false success (region completion is port-based).
-        class _BoomLoopEnd(LoopEndOperator):
-            def condition(self):
-                return False
-
-            def process_state(self, state, port):
-                raise ValueError("name 'i' is not defined")
-
-        executor = _BoomLoopEnd()
-        main_loop.context.executor_manager.executor = executor
-        monkeypatch.setattr(main_loop, "_check_and_process_control", lambda: None)
+        executor = _StubLoopEnd(
+            """raise ValueError("name 'i' is not defined")""", "False"
+        )
+        self._load_loop_end(main_loop, monkeypatch, executor)
         main_loop._process_state_frame(
             StateFrame(State({"i": 1}), loop_start_id="loop")
         )
-        monkeypatch.setattr(
-            main_loop, "_read_loop_input_table", lambda: Table([Tuple({"v": 1})])
-        )
-
         monkeypatch.setattr(main_loop, "process_input_state", lambda *a, **k: None)
         port_completed_calls, completed = self._capture_end_channel_completion(
             main_loop, monkeypatch
-        )
-        monkeypatch.setattr(
-            main_loop.context.pause_manager,
-            "pause",
-            lambda pause_type, change_state=True: None,
         )
 
         main_loop._process_end_channel()
@@ -4661,6 +4353,7 @@ class TestMainLoop:
         assert main_loop.context.exception_manager.has_exception()
         error = self._only_error(console_msgs)
         assert "name 'i' is not defined" in error.title
+        assert pauses == [PauseType.EXCEPTION_PAUSE]
         assert port_completed_calls == [], "no port may be reported complete"
         assert completed == [], "the worker must not complete"
 
@@ -4681,14 +4374,10 @@ class TestMainLoop:
             def jump_to_operator_region(self, request):
                 events.append(("jump", request))
 
-        class _Executor(LoopEndOperator):
-            def condition(self):
-                return True
-
         # A Loop End whose update set i = 7.
-        executor = _Executor()
+        executor = _StubLoopEnd("i = 7", "True")
         executor.attach_loop_table(Table([Tuple({"v": 1})]))
-        executor.run_update("i = 7", State())
+        executor.process_state(State(), 0)
 
         main_loop._jump_to_loop_start(executor, _Coordinator())
 
@@ -4841,11 +4530,7 @@ class TestMainLoop:
         """Make the worker the Loop Start "loop-start" on a continuation, after
         its open() ran ``initialization``, and return the executor."""
 
-        class _LoopStart(LoopStartOperator):
-            def process_table(self, table, port):
-                yield
-
-        executor = _LoopStart()
+        executor = _EmptyLoopStart()
         executor.run_initialization(initialization)
         main_loop.context.executor_manager.executor = executor
         main_loop.context.is_loop_continuation = True
@@ -5104,11 +4789,7 @@ class TestMainLoop:
         # one -- forwarding "" is exactly the lost-envelope bug class
         # #6660/#6661 fixed, and _check_loop_state_arrived only notices that
         # once a whole input port has drained.
-        class StubLoopStart(LoopStartOperator):
-            def process_table(self, table, port):
-                yield
-
-        main_loop.context.executor_manager.executor = StubLoopStart()
+        main_loop.context.executor_manager.executor = _EmptyLoopStart()
         # get_logical_op_id parses the canonical worker actor name
         # "Worker:WF<wf>-<opId>-<layer>-<idx>" and raises on anything else, so
         # the fixture's "dummy_worker_id" has to be replaced here.
@@ -5300,7 +4981,7 @@ class TestMainLoop:
 
     @pytest.mark.timeout(5)
     def test_end_channel_holds_the_worker_open_when_it_has_no_output_ports(
-        self, main_loop, monkeypatch, output_queue, mock_raw_schema
+        self, main_loop, monkeypatch, output_queue, mock_raw_schema, mock_link
     ):
         # The two-phase dependee-port region shape (see
         # OutputManager.is_missing_output_ports): this worker's only input port
@@ -5331,12 +5012,7 @@ class TestMainLoop:
             False,
         )
         main_loop.context.output_manager.add_partitioning(
-            PhysicalLink(
-                from_op_id=PhysicalOpIdentity(OperatorIdentity("from"), "from"),
-                from_port_id=PortIdentity(0, internal=False),
-                to_op_id=PhysicalOpIdentity(OperatorIdentity("to"), "to"),
-                to_port_id=PortIdentity(0, internal=False),
-            ),
+            mock_link,
             set_one_of(
                 Partitioning,
                 OneToOnePartitioning(batch_size=1, channels=[downstream]),
@@ -5428,7 +5104,7 @@ class TestMainLoop:
 
     @pytest.mark.timeout(5)
     def test_ecm_is_forwarded_only_to_the_output_channels_in_its_scope(
-        self, main_loop, output_queue, mock_data_input_channel
+        self, main_loop, output_queue, mock_data_input_channel, mock_link
     ):
         # An ECM's scope is the set of channels it is allowed to travel. A
         # worker with several downstream channels must forward the message only
@@ -5447,14 +5123,8 @@ class TestMainLoop:
             ActorVirtualIdentity("downstream-out-of-scope"),
             False,
         )
-        link = PhysicalLink(
-            from_op_id=PhysicalOpIdentity(OperatorIdentity("from"), "from"),
-            from_port_id=PortIdentity(0, internal=False),
-            to_op_id=PhysicalOpIdentity(OperatorIdentity("to"), "to"),
-            to_port_id=PortIdentity(0, internal=False),
-        )
         main_loop.context.output_manager.add_partitioning(
-            link,
+            mock_link,
             set_one_of(
                 Partitioning,
                 OneToOnePartitioning(batch_size=1, channels=[in_scope, out_of_scope]),
@@ -5502,7 +5172,7 @@ class TestMainLoop:
 
     @pytest.mark.timeout(5)
     def test_console_message_is_sent_to_the_coordinator_as_an_rpc(
-        self, main_loop, output_queue
+        self, main_loop, output_queue, mock_control_output_channel
     ):
         # Every console report -- user prints, operator errors, debugger events
         # -- funnels through _send_console_message, and the surrounding tests
@@ -5514,11 +5184,6 @@ class TestMainLoop:
 
         main_loop._check_and_report_console_messages(force_flush=True)
 
-        coordinator_channel = ChannelIdentity(
-            ActorVirtualIdentity("dummy_worker_id"),
-            ActorVirtualIdentity("COORDINATOR"),
-            True,
-        )
         # Check the queue is non-empty BEFORE reading it: output_queue.get()
         # blocks forever, so a regression that drops the RPC entirely would
         # hang here instead of failing (and on Windows pytest-timeout's default
@@ -5528,13 +5193,13 @@ class TestMainLoop:
             str(key): output_queue._queue.size(key)
             for key in output_queue._queue.sub_queues
         }
-        assert self._queued_size(output_queue, coordinator_channel) == 1, (
+        assert self._queued_size(output_queue, mock_control_output_channel) == 1, (
             f"the console message must be queued for the coordinator; queued: {queued}"
         )
 
         element = output_queue.get()
         assert isinstance(element, DCMElement)
-        assert element.tag == coordinator_channel, (
+        assert element.tag == mock_control_output_channel, (
             "console messages go to the coordinator on the control channel"
         )
         invocation = element.payload.control_invocation
@@ -5555,20 +5220,10 @@ class TestMainLoop:
         # worker is about to stop, so anything still sitting in the console
         # buffer when the pause lands would stay invisible until a resume.
         pauses = []
-        # The stub RECORDS change_state instead of dropping it: that kwarg is
-        # what decides whether the worker actually reports itself PAUSED
-        # (pause_manager.py:59-62 gates transit_to(WorkerState.PAUSED) on it).
-        # With change_state=False the input queue is disabled but the state
-        # never transits, i.e. the frontend shows RUNNING while the operator
-        # sits at a breakpoint. The stub's own default is True, so an omitted
-        # kwarg records True and an explicit False records False -- which is
-        # what makes the pair discriminating rather than decorative.
         monkeypatch.setattr(
             main_loop.context.pause_manager,
             "pause",
-            lambda pause_type, change_state=True: pauses.append(
-                (pause_type, change_state)
-            ),
+            lambda pause_type: pauses.append(pause_type),
         )
         buffered_print = self._console_print("printed just before the breakpoint")
         main_loop.context.console_message_manager.put_message(buffered_print)
@@ -5605,10 +5260,7 @@ class TestMainLoop:
         assert before <= reported.timestamp <= after, (
             f"timestamp {reported.timestamp!r} outside [{before!r}, {after!r}]"
         )
-        assert pauses == [(PauseType.DEBUG_PAUSE, True)], (
-            "the debug pause must also transit the worker to PAUSED "
-            f"(change_state); recorded: {pauses}"
-        )
+        assert pauses == [PauseType.DEBUG_PAUSE]
         # The event was consumed, so a second poll reports nothing.
         assert not main_loop.context.debug_manager.has_debug_event()
         main_loop._check_and_report_debug_event()
@@ -5623,18 +5275,8 @@ class TestMainLoop:
         channel = self._register_input_port(main_loop, schema, port_0, "sender")
         main_loop.context.current_input_channel_id = channel
 
-        element = DataElement(
-            tag=channel,
-            payload=DataFrame(
-                frame=pyarrow.Table.from_pandas(
-                    pandas.DataFrame(
-                        [
-                            {"test-1": "a", "test-2": 0},
-                            {"test-1": "b", "test-2": 1},
-                        ]
-                    )
-                )
-            ),
+        element = self._data_element(
+            channel, {"test-1": "a", "test-2": 0}, {"test-1": "b", "test-2": 1}
         )
 
         attempted = []

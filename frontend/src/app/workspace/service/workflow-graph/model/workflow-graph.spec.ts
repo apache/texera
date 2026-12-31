@@ -130,7 +130,6 @@ describe("WorkflowGraph", () => {
   it("should throw an error when try to add a link with exising source and target but different ID", () => {
     workflowGraph.addOperator(mockScanPredicate);
     workflowGraph.addOperator(mockResultPredicate);
-    workflowGraph.addOperator(mockSentimentPredicate);
     workflowGraph.addLink(mockScanResultLink);
 
     // create a mock link with modified ID
@@ -304,14 +303,13 @@ describe("WorkflowGraph", () => {
 
       const oldSharedModel = workflowGraph.sharedModel;
       let loaded = false;
-      const sub = workflowGraph.newYDocLoadedSubject.subscribe(() => (loaded = true));
+      workflowGraph.newYDocLoadedSubject.subscribe(() => (loaded = true));
 
       workflowGraph.loadNewYModel();
 
       expect(loaded).toBe(true);
       expect(workflowGraph.sharedModel).not.toBe(oldSharedModel);
       expect(workflowGraph.getAllOperators().length).toEqual(0);
-      sub.unsubscribe();
     });
 
     it("should run a bundled action as an atomic transaction that mutates the graph", () => {
@@ -355,24 +353,22 @@ describe("WorkflowGraph", () => {
     it("should change the operator version and emit the change", () => {
       workflowGraph.addOperator(mockScanPredicate);
       let emitted: { operatorID: string; newOperatorVersion: string } | undefined;
-      const sub = workflowGraph.getOperatorVersionChangedStream().subscribe(v => (emitted = v));
+      workflowGraph.getOperatorVersionChangedStream().subscribe(v => (emitted = v));
 
       workflowGraph.changeOperatorVersion(mockScanPredicate.operatorID, "scan-v2");
 
       expect(workflowGraph.getOperator(mockScanPredicate.operatorID).operatorVersion).toEqual("scan-v2");
       expect(emitted).toEqual({ operatorID: mockScanPredicate.operatorID, newOperatorVersion: "scan-v2" });
-      sub.unsubscribe();
     });
 
     it("should not emit or change when the operator version is unchanged", () => {
       workflowGraph.addOperator(mockScanPredicate);
       let emitted = false;
-      const sub = workflowGraph.getOperatorVersionChangedStream().subscribe(() => (emitted = true));
+      workflowGraph.getOperatorVersionChangedStream().subscribe(() => (emitted = true));
 
       workflowGraph.changeOperatorVersion(mockScanPredicate.operatorID, mockScanPredicate.operatorVersion);
 
       expect(emitted).toBe(false);
-      sub.unsubscribe();
     });
 
     it("should mark and un-mark an operator for reuse-cache result", () => {
@@ -845,10 +841,9 @@ describe("WorkflowGraph", () => {
 
     it("should emit on the center-event stream when triggerCenterEvent is called", () => {
       let fired = false;
-      const sub = workflowGraph.getCenterEventStream().subscribe(() => (fired = true));
+      workflowGraph.getCenterEventStream().subscribe(() => (fired = true));
       workflowGraph.triggerCenterEvent();
       expect(fired).toBe(true);
-      sub.unsubscribe();
     });
   });
 
@@ -877,16 +872,10 @@ describe("WorkflowGraph", () => {
     });
 
     it("should match a sink type even when the runtime locale folds uppercase I to dotless ı", () => {
-      const turkishFolding = vi.spyOn(String.prototype, "toLocaleLowerCase").mockImplementation(function (
-        this: string
-      ) {
+      vi.spyOn(String.prototype, "toLocaleLowerCase").mockImplementation(function (this: string) {
         return this.replace(/I/g, "ı").toLowerCase();
       });
-      try {
-        expect(isSink(buildPredicate("SINK"))).toBe(true);
-      } finally {
-        turkishFolding.mockRestore();
-      }
+      expect(isSink(buildPredicate("SINK"))).toBe(true);
     });
   });
 });

@@ -21,7 +21,6 @@ import { HttpTestingController } from "@angular/common/http/testing";
 import { firstValueFrom } from "rxjs";
 
 import { FeedbackService } from "./feedback.service";
-import { AppSettings } from "../../../../common/app-setting";
 import { flushHttpRequest, setupHttpServiceTest } from "../../../../common/testing/http-service-test-utils";
 import { commonTestProviders } from "../../../../common/testing/test-utils";
 import { Feedback, FeedbackCount } from "../../../type/feedback.interface";
@@ -34,7 +33,6 @@ describe("FeedbackService", () => {
 
   beforeEach(() => {
     ({ service, httpMock: http } = setupHttpServiceTest(FeedbackService, commonTestProviders));
-    vi.spyOn(AppSettings, "getApiEndpoint").mockReturnValue(API);
   });
 
   afterEach(() => {

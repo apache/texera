@@ -131,36 +131,17 @@ class RangeSliderOpDesc extends PythonVisualizationOpDesc with PlotlyStandaloneC
     finalcode.encode
   }
 
-  override def generateStandaloneCode(): String = {
-    val functionType = duplicateType.getFunctionType
-    val xAxisLit = pyStringLiteral(xAxis)
-    val yAxisLit = pyStringLiteral(yAxis)
+  override def generateStandaloneCode(): String =
     s"""${standaloneError("RangeChart is not available.")}
        |
        |if in1df.empty:
        |${standaloneErrorPage("input table is empty.")}
-       |elif $yAxisLit.strip() == "" or $xAxisLit.strip() == "":
+       |elif ${pyStringLiteral(yAxis)}.strip() == "" or ${pyStringLiteral(xAxis)}.strip() == "":
        |${standaloneErrorPage("Y-axis or X-axis is empty")}
        |else:
        |    table = in1df
-       |    table = table.dropna(subset=[$xAxisLit, $yAxisLit])
-       |    functionType = ${pyStringLiteral(functionType)}
-       |    if functionType.lower() == "mean":
-       |        table = table.groupby($xAxisLit)[$yAxisLit].mean().reset_index()
-       |    elif functionType.lower() == "sum":
-       |        table = table.groupby($xAxisLit)[$yAxisLit].sum().reset_index()
-       |    fig = go.Figure()
-       |    fig.add_trace(go.Scatter(x=table[$xAxisLit], y=table[$yAxisLit], mode="markers+lines"))
-       |    fig.update_layout(
-       |        xaxis_title=$xAxisLit,
-       |        yaxis_title=$yAxisLit,
-       |        xaxis=dict(
-       |            rangeslider=dict(
-       |                visible=True
-       |            )
-       |        )
-       |    )
+       |${standaloneBody(manipulateTable(), indent = 4)}
+       |${standaloneBody(createPlotlyFigure(), indent = 4)}
        |${standaloneFigure("Range slider", indent = 4)}""".stripMargin
-  }
 
 }

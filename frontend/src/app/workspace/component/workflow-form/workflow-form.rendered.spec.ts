@@ -77,6 +77,7 @@ import { ComputingUnitActionsService } from "../../../common/service/computing-u
 import { WorkflowPveService } from "../../service/virtual-environment/virtual-environment.service";
 import { NzModalService } from "ng-zorro-antd/modal";
 import { ExecutionState } from "../../types/execute-workflow.interface";
+import { ComputingUnitState } from "../../../common/type/computing-unit-connection.interface";
 import { GuiConfigService } from "../../../common/service/gui-config.service";
 
 /**
@@ -88,7 +89,6 @@ import { GuiConfigService } from "../../../common/service/gui-config.service";
 describe("WorkflowFormComponent (rendered template)", () => {
   let fixture: ComponentFixture<WorkflowFormComponent>;
   let workflow$: Subject<any>;
-  const navigate = vi.fn();
 
   const configure = async () => {
     workflow$ = new Subject<any>();
@@ -144,7 +144,7 @@ describe("WorkflowFormComponent (rendered template)", () => {
         { provide: ActivatedRoute, useValue: { snapshot: { params: { id: "7" } } } },
         {
           provide: Router,
-          useValue: { navigate, navigateByUrl: vi.fn(), getCurrentNavigation: () => null, serializeUrl: String },
+          useValue: { getCurrentNavigation: () => null },
         },
         {
           provide: WorkflowActionService,
@@ -159,16 +159,12 @@ describe("WorkflowFormComponent (rendered template)", () => {
             getWorkflowModificationEnabledStream: () => EMPTY,
             clearWorkflow: vi.fn(),
             getWorkflowMetadata: () => ({ name: "scGPT", lastModifiedTime: undefined }),
-            getWorkflow: () => ({ wid: 7, content: { operators: [], operatorPositions: {} } }),
             setWorkflowName: vi.fn(),
             workflowChanged: () => EMPTY,
             workflowMetaDataChanged: () => EMPTY,
             formBindingChanged$: EMPTY,
             setHighlightingEnabled: vi.fn(),
-            unhighlightOperators: vi.fn(),
             getTexeraGraph: () => ({
-              triggerCenterEvent: vi.fn(),
-              hasOperator: () => false,
               getOperator: () => undefined,
               getAllOperators: () => [],
               getAllEnabledLinks: () => [],
@@ -180,7 +176,6 @@ describe("WorkflowFormComponent (rendered template)", () => {
               getLinkDeleteStream: () => EMPTY,
               getDisabledOperatorsChangedStream: () => EMPTY,
               getOperatorDisplayNameChangedStream: () => EMPTY,
-              updateSharedModelAwareness: vi.fn(),
             }),
             getJointGraphWrapper: () => ({
               // Reset by the page on leaving the workspace; the rendered tests leave, so it must exist.
@@ -188,7 +183,6 @@ describe("WorkflowFormComponent (rendered template)", () => {
               getJointOperatorHighlightStream: () => EMPTY,
               getJointOperatorUnhighlightStream: () => EMPTY,
               getCurrentHighlightedOperatorIDs: () => [],
-              unhighlightOperators: vi.fn(),
             }),
           },
         },
@@ -196,8 +190,6 @@ describe("WorkflowFormComponent (rendered template)", () => {
           provide: WorkflowPersistService,
           useValue: {
             retrieveWorkflow: () => workflow$,
-            isWorkflowPersistEnabled: () => false,
-            persistWorkflow: () => of({}),
           },
         },
         { provide: OperatorMetadataService, useValue: { getOperatorMetadata: () => of({}) } },
@@ -210,17 +202,13 @@ describe("WorkflowFormComponent (rendered template)", () => {
               fields: [],
             }),
             resolveFields: () => [],
-            readValue: () => undefined,
-            // What a card's write-back calls; a rendered test that edits a card lands here.
-            writeProperties: vi.fn(),
             // Author-mode writes the rendered controls reach.
             updateConfig: vi.fn(),
-            toggleShownResult: vi.fn(),
             removeBinding: vi.fn(),
           },
         },
-        { provide: FormlyJsonschema, useValue: { toFieldConfig: () => ({ fieldGroup: [] }) } },
-        { provide: DynamicSchemaService, useValue: { getDynamicSchema: () => ({ jsonSchema: {} }) } },
+        { provide: FormlyJsonschema, useValue: {} },
+        { provide: DynamicSchemaService, useValue: {} },
         {
           provide: WorkflowCompilingService,
           useValue: { getCompilationStateInfoChangedStream: () => EMPTY },
@@ -234,8 +222,6 @@ describe("WorkflowFormComponent (rendered template)", () => {
             // of from here. Nothing is in flight in these tests.
             getExecutionState: () => ({ state: ExecutionState.Uninitialized }),
             getExecutionDurationStream: () => EMPTY,
-            executeWorkflow: vi.fn(),
-            killWorkflow: vi.fn(),
             resetExecutionAndWorkers: vi.fn(),
           },
         },
@@ -244,7 +230,6 @@ describe("WorkflowFormComponent (rendered template)", () => {
           useValue: {
             clearResults: vi.fn(),
             getResultUpdateStream: () => EMPTY,
-            hasNonEmptyResult: () => false,
             hasPaginatedResult: () => false,
             getResultService: () => undefined,
           },
@@ -314,7 +299,6 @@ describe("WorkflowFormComponent (rendered template)", () => {
   };
 
   beforeEach(configure);
-  afterEach(() => vi.restoreAllMocks());
 
   // An overlay opened inside follows the page's scrolling only once the scroller is registered
   // with the CDK's ScrollDispatcher -- the registration, not the directive's presence, is what a
@@ -348,7 +332,6 @@ describe("WorkflowFormComponent (rendered template)", () => {
     const spy = vi.spyOn(fixture.componentInstance, "onRenameWorkflow");
     const input = el("input.wf-name") as HTMLInputElement;
 
-    input.value = "Renamed";
     input.dispatchEvent(new Event("change"));
 
     expect(spy).toHaveBeenCalled();
@@ -455,7 +438,6 @@ describe("WorkflowFormComponent (rendered template)", () => {
     finishLoad();
     const c = fixture.componentInstance;
     c.canEdit = false;
-    (c as any).parameters = [{ binding: { id: "b1" } }];
     c.rendered = [
       {
         resolved: { binding: { id: "b1", helpText: "Pick a small model." } },
@@ -478,7 +460,6 @@ describe("WorkflowFormComponent (rendered template)", () => {
     finishLoad();
     const c = fixture.componentInstance;
     c.canEdit = false;
-    (c as any).parameters = [{ binding: { id: "b1" } }];
     c.rendered = [
       { resolved: { binding: { id: "b1" } }, fields: [{ key: "b1" }], form: new FormGroup({}), model: {} },
     ] as any;
@@ -691,7 +672,6 @@ describe("WorkflowFormComponent (rendered template)", () => {
     const c = fixture.componentInstance;
     c.canEdit = true;
     c.authoring = true;
-    (c as any).parameters = [{ binding: { id: "b1" } }, { binding: { id: "b2" } }];
     c.rendered = [
       {
         resolved: { binding: { id: "b1", displayName: "File", propertyKey: "fileName" }, operatorLabel: "Scan" },
@@ -876,6 +856,29 @@ describe("WorkflowFormComponent (rendered template)", () => {
     expect(el(".run-note")?.getAttribute("role")).toBe("status");
   });
 
+  it("says once that a run waits in the queue, with its place in line, rather than that it runs", () => {
+    fixture.detectChanges();
+    finishLoad();
+    const c = fixture.componentInstance;
+
+    vi.spyOn(TestBed.inject(ExecuteWorkflowService), "getExecutionState").mockReturnValue({
+      state: ExecutionState.Queued,
+      position: 2,
+    });
+    c.executionState = ExecutionState.Queued;
+    fixture.detectChanges();
+
+    expect(el(".run-note")?.getAttribute("role")).toBe("status");
+    expect(el(".run-note")?.textContent?.trim()).toBe("Queued #2 -- this starts on its own when a slot frees up.");
+    // The note says the run has not started, so the results section adds nothing.
+    expect(el(".results-empty")).toBeNull();
+
+    // A unit that is shutting down frees no slot.
+    c.computingUnitStatus = ComputingUnitState.Terminating;
+    fixture.detectChanges();
+    expect(el(".run-note")?.textContent?.trim()).toBe("Queued #2");
+  });
+
   it("renders the results section: empty state, then a result card for a produced step", () => {
     fixture.detectChanges();
     finishLoad();
@@ -927,7 +930,6 @@ describe("WorkflowFormComponent (rendered template)", () => {
       expect(toggle).toHaveBeenCalledWith(card);
 
       // Once that card is full screen, the same button offers the way back.
-      vi.spyOn(c as any, "fitVisualisations").mockImplementation(() => {});
       Object.defineProperty(document, "fullscreenElement", { configurable: true, value: card });
       c.onFullScreenChange();
       fixture.detectChanges();
@@ -1011,7 +1013,6 @@ describe("WorkflowFormComponent (rendered template)", () => {
     actions.getTexeraGraph = () => graph;
     fixture.detectChanges();
     finishLoad();
-    vi.spyOn(fixture.componentInstance as any, "fitVisualisations").mockImplementation(() => {});
 
     const frame = () => fixture.debugElement.query(By.directive(VisualizationFrameContentComponent));
     const first = frame();

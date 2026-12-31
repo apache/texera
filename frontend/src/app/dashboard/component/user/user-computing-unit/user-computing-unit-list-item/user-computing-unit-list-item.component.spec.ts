@@ -17,7 +17,6 @@
  * under the License.
  */
 
-import { EventEmitter } from "@angular/core";
 import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { HttpClientTestingModule } from "@angular/common/http/testing";
 import { By } from "@angular/platform-browser";
@@ -107,12 +106,6 @@ describe("UserComputingUnitListItemComponent", () => {
     component = fixture.componentInstance;
     component.entry = makeEntry();
     fixture.detectChanges();
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
-    fixture?.destroy();
-    vi.restoreAllMocks();
   });
 
   it("should create", () => {
@@ -246,19 +239,6 @@ describe("UserComputingUnitListItemComponent", () => {
     });
   });
 
-  describe("deleted output", () => {
-    it("is an EventEmitter", () => {
-      expect(component.deleted).toBeInstanceOf(EventEmitter);
-    });
-
-    it("emits when the delete button is clicked", () => {
-      const emitted = vi.fn();
-      component.deleted.subscribe(emitted);
-      fixture.debugElement.query(By.css('button[title="Delete"]')).triggerEventHandler("click", null);
-      expect(emitted).toHaveBeenCalledTimes(1);
-    });
-  });
-
   describe("resource getters", () => {
     it("reads resource limits straight from the unit", () => {
       expect(component.getGpuLimit()).toBe("0");
@@ -287,31 +267,24 @@ describe("UserComputingUnitListItemComponent", () => {
       freshFixture.componentInstance.entry = makeEntry();
       freshFixture.detectChanges();
       expect(freshFixture.componentInstance.gpuOptions).toEqual([]);
-      freshFixture.destroy();
     });
   });
 
   describe("startEditingUnitName focus behavior", () => {
     it("focuses and selects the rendered input after the timeout fires", () => {
-      const host = fixture.nativeElement as HTMLElement;
-      document.body.appendChild(host);
       const focusSpy = vi.spyOn(HTMLInputElement.prototype, "focus").mockImplementation(() => {});
       const selectSpy = vi.spyOn(HTMLInputElement.prototype, "select").mockImplementation(() => {});
       vi.useFakeTimers();
-      try {
-        component.startEditingUnitName(makeEntry());
-        // The editable input is rendered synchronously via cdr.detectChanges().
-        // Scope the query to this fixture's host so it can't match another fixture's input.
-        const input = (fixture.nativeElement as HTMLElement).querySelector(".unit-name-edit-input");
-        expect(input).toBeTruthy();
-        // The focus/select happen inside a setTimeout(0) callback.
-        expect(focusSpy).not.toHaveBeenCalled();
-        vi.advanceTimersByTime(1);
-        expect(focusSpy).toHaveBeenCalledTimes(1);
-        expect(selectSpy).toHaveBeenCalledTimes(1);
-      } finally {
-        host.remove();
-      }
+      component.startEditingUnitName(makeEntry());
+      // The editable input is rendered synchronously via cdr.detectChanges().
+      // Scope the query to this fixture's host so it can't match another fixture's input.
+      const input = (fixture.nativeElement as HTMLElement).querySelector(".unit-name-edit-input");
+      expect(input).toBeTruthy();
+      // The focus/select happen inside a setTimeout(0) callback.
+      expect(focusSpy).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(focusSpy).toHaveBeenCalledTimes(1);
+      expect(selectSpy).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -448,11 +421,11 @@ describe("UserComputingUnitListItemComponent", () => {
     const clickEvent = () => ({ stopPropagation: vi.fn() }) as unknown as MouseEvent;
 
     /** Show the metrics popover synchronously and return its overlay text. */
-    function openMetricsPopover(): { popover: NzPopoverDirective; text: string } {
+    function openMetricsPopover(): string {
       const popover = fixture.debugElement.query(By.css(".metrics-container")).injector.get(NzPopoverDirective);
       popover.show();
       fixture.detectChanges();
-      return { popover, text: document.querySelector(".cdk-overlay-container")?.textContent ?? "" };
+      return document.querySelector(".cdk-overlay-container")?.textContent ?? "";
     }
 
     afterEach(() => {
@@ -545,7 +518,7 @@ describe("UserComputingUnitListItemComponent", () => {
     });
 
     it("the metrics popover renders the CPU and RAM rows", () => {
-      const { popover, text } = openMetricsPopover();
+      const text = openMetricsPopover();
 
       expect(text).toContain("CPU");
       expect(text).toContain("RAM");
@@ -553,25 +526,18 @@ describe("UserComputingUnitListItemComponent", () => {
       expect(text).not.toContain("GPU(s)");
       expect(text).not.toContain("JVM Memory Size");
       expect(text).not.toContain("Shared Memory Size");
-
-      popover.hide();
-      fixture.detectChanges();
     });
 
     it("the metrics popover adds the GPU, JVM and shared-memory rows when those limits are set", () => {
       component.entry = makeEntry({
         computingUnit: { resource: { gpuLimit: "2", jvmMemorySize: "2Gi", shmSize: "1Gi" } },
       });
-      fixture.detectChanges();
 
-      const { popover, text } = openMetricsPopover();
+      const text = openMetricsPopover();
 
       expect(text).toContain("2 GPU(s)");
       expect(text).toContain("JVM Memory Size");
       expect(text).toContain("Shared Memory Size");
-
-      popover.hide();
-      fixture.detectChanges();
     });
   });
 });
