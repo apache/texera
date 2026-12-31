@@ -23,7 +23,7 @@ import com.fasterxml.jackson.annotation.{JsonProperty, JsonPropertyDescription}
 import com.kjetland.jackson.jsonSchema.annotations.JsonSchemaTitle
 import org.apache.texera.amber.core.executor.OpExecWithClassName
 import org.apache.texera.amber.core.state.NoLoopVariable
-import org.apache.texera.amber.core.tuple.{AttributeType, Schema}
+import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema}
 import org.apache.texera.amber.core.virtualidentity.{
   ExecutionIdentity,
   PhysicalOpIdentity,
@@ -72,7 +72,7 @@ class AggregateOpDesc extends LogicalOp with StandaloneCodeGenerator {
         workflowId,
         executionId,
         OpExecWithClassName(
-          "org.apache.texera.amber.operator.aggregate.AggregateOpExec",
+          "org.apache.texera.amber.operator.aggregate.LocalAggregateOpExec",
           partialDesc
         )
       )
@@ -94,7 +94,9 @@ class AggregateOpDesc extends LogicalOp with StandaloneCodeGenerator {
                     (agg.attribute == null || agg.attribute.trim.isEmpty)
                   ) null
                   else inputSchema.getAttribute(agg.attribute).getType
-                agg.getAggregationAttribute(attrType)
+                if (agg.aggFunction == AggregationFunction.AVERAGE)
+                  new Attribute(agg.resultAttribute, AttributeType.BINARY)
+                else agg.getAggregationAttribute(attrType)
               }
           )
           Map(PortIdentity(internal = true) -> outputSchema)
@@ -107,7 +109,8 @@ class AggregateOpDesc extends LogicalOp with StandaloneCodeGenerator {
     // them. The operator keeps what the user set: the export reads it after
     // compiling, and a second compile would apply getFinal twice.
     val userAggregations = aggregations
-    aggregations = aggregations.map(aggr => aggr.getFinal)
+    val finalAggregations = aggregations.map(aggr => aggr.getFinal)
+    aggregations = finalAggregations
     val finalDesc = objectMapper.writeValueAsString(this)
     aggregations = userAggregations
 
@@ -116,16 +119,26 @@ class AggregateOpDesc extends LogicalOp with StandaloneCodeGenerator {
         PhysicalOpIdentity(operatorIdentifier, "globalAgg"),
         workflowId,
         executionId,
-        OpExecWithClassName("org.apache.texera.amber.operator.aggregate.AggregateOpExec", finalDesc)
+        OpExecWithClassName(
+          "org.apache.texera.amber.operator.aggregate.GlobalAggregateOpExec",
+          finalDesc
+        )
       )
       .withParallelizable(false)
       .withIsOneToManyOp(true)
       .withInputPorts(List(finalInputPort))
       .withOutputPorts(List(finalOutputPort))
       .withPropagateSchema(
-        SchemaPropagationFunc(inputSchemas =>
-          Map(operatorInfo.outputPorts.head.id -> inputSchemas(finalInputPort.id))
-        )
+        SchemaPropagationFunc(inputSchemas => {
+          val inputSchema = inputSchemas(finalInputPort.id)
+          val outputSchema = Schema(
+            groupByKeys.map(key => inputSchema.getAttribute(key)) ++
+              finalAggregations.map(agg =>
+                agg.getAggregationAttribute(inputSchema.getAttribute(agg.attribute).getType)
+              )
+          )
+          Map(operatorInfo.outputPorts.head.id -> outputSchema)
+        })
       )
       .withPartitionRequirement(List(Option(HashPartition(groupByKeys))))
       .withDerivePartition(_ => HashPartition(groupByKeys))
