@@ -244,18 +244,10 @@ class AggregateOpSpec extends AnyFunSuite {
         }
       }
 
-    val expected: Double = {
-      var found = false
-      var currentMin = 0.0
-      values.foreach { x =>
-        if (x != null && !java.lang.Double.isNaN(x)) {
-          if (!found) {
-            currentMin = x; found = true
-          } else if (java.lang.Double.compare(x, currentMin) < 0) currentMin = x
-        }
-      }
-      currentMin
-    }
+    val expected = values
+      .filter(v => v != null && !v.isNaN)
+      .map(_.doubleValue)
+      .min(Ordering.Double.TotalOrdering)
 
     var partStress = agg.init()
     values.foreach(v => partStress = agg.iterate(partStress, makeTuple(schema, v)))
