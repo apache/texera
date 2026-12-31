@@ -50,10 +50,9 @@ class SchedulingConfigsSpec extends AnyFlatSpec {
     val from = List(actor("f1"), actor("f2"))
     val to = List(actor("t1"), actor("t2"), actor("t3"))
     val configs =
-      ChannelConfig.generateChannelConfigs(from, to, PortIdentity(0), HashPartition(List("k")))
+      ChannelConfig.generateChannelConfigs(from, to, HashPartition(List("k")))
     assert(configs.size == 6)
     assert(configs.map(_.channelId).toSet == (for (f <- from; t <- to) yield chan(f, t)).toSet)
-    configs.foreach(c => assert(c.toPortId == PortIdentity(0)))
   }
 
   it should "produce a full cross-product for RangePartition" in {
@@ -62,7 +61,6 @@ class SchedulingConfigsSpec extends AnyFlatSpec {
     val configs = ChannelConfig.generateChannelConfigs(
       from,
       to,
-      PortIdentity(1),
       new RangePartition(List("k"), 0L, 10L)
     )
     assert(configs.size == 2)
@@ -72,7 +70,7 @@ class SchedulingConfigsSpec extends AnyFlatSpec {
     val from = List(actor("f1"), actor("f2"))
     val to = List(actor("t1"), actor("t2"))
     val configs =
-      ChannelConfig.generateChannelConfigs(from, to, PortIdentity(0), BroadcastPartition())
+      ChannelConfig.generateChannelConfigs(from, to, BroadcastPartition())
     assert(configs.size == 4)
   }
 
@@ -80,7 +78,7 @@ class SchedulingConfigsSpec extends AnyFlatSpec {
     val from = List(actor("f1"))
     val to = List(actor("t1"), actor("t2"))
     val configs =
-      ChannelConfig.generateChannelConfigs(from, to, PortIdentity(0), UnknownPartition())
+      ChannelConfig.generateChannelConfigs(from, to, UnknownPartition())
     assert(configs.size == 2)
   }
 
@@ -88,7 +86,7 @@ class SchedulingConfigsSpec extends AnyFlatSpec {
     val from = List(actor("f1"), actor("f2"), actor("f3"))
     val to = List(actor("only-receiver"))
     val configs =
-      ChannelConfig.generateChannelConfigs(from, to, PortIdentity(0), SinglePartition())
+      ChannelConfig.generateChannelConfigs(from, to, SinglePartition())
     assert(configs.size == 3)
     assert(configs.forall(_.channelId.toWorkerId == actor("only-receiver")))
   }
@@ -97,7 +95,7 @@ class SchedulingConfigsSpec extends AnyFlatSpec {
     val from = List(actor("f1"))
     val to = List(actor("t1"), actor("t2"))
     assertThrows[AssertionError] {
-      ChannelConfig.generateChannelConfigs(from, to, PortIdentity(0), SinglePartition())
+      ChannelConfig.generateChannelConfigs(from, to, SinglePartition())
     }
   }
 
@@ -105,7 +103,7 @@ class SchedulingConfigsSpec extends AnyFlatSpec {
     val from = List(actor("f1"), actor("f2"), actor("f3"))
     val to = List(actor("t1"), actor("t2"), actor("t3"))
     val configs =
-      ChannelConfig.generateChannelConfigs(from, to, PortIdentity(0), OneToOnePartition())
+      ChannelConfig.generateChannelConfigs(from, to, OneToOnePartition())
     assert(configs.size == 3)
     val pairs = configs.map(c => (c.channelId.fromWorkerId, c.channelId.toWorkerId))
     assert(
@@ -124,7 +122,6 @@ class SchedulingConfigsSpec extends AnyFlatSpec {
     val configs = ChannelConfig.generateChannelConfigs(
       List(actor("f")),
       List(actor("t")),
-      PortIdentity(0),
       null.asInstanceOf[PartitionInfo]
     )
     assert(configs.isEmpty)

@@ -70,7 +70,6 @@ val pekkoDependencies = Seq(
   "org.apache.pekko" %% "pekko-cluster" % pekkoVersion,
   "org.apache.pekko" %% "pekko-cluster-metrics" % pekkoVersion,
   "org.apache.pekko" %% "pekko-cluster-tools" % pekkoVersion,
-  "org.apache.pekko" %% "pekko-multi-node-testkit" % pekkoVersion % Test,
   "org.apache.pekko" %% "pekko-testkit" % pekkoVersion % Test,
   "org.apache.pekko" %% "pekko-persistence" % pekkoVersion,
   "io.kamon" % "sigar-loader" % "1.6.6-rev002",

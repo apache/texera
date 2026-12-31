@@ -96,7 +96,6 @@ def _to_file_uri(warehouse: str) -> str:
 _ICEBERG_TO_AMBER_TYPE_MAPPING = {
     "string": "STRING",
     "int": "INT",
-    "integer": "INT",
     "long": "LONG",
     "double": "DOUBLE",
     "float": "DOUBLE",

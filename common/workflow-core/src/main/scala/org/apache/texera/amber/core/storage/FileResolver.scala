@@ -134,8 +134,8 @@ object FileResolver {
     *   e.g. /dataset/bob@x.com/twitter/v1/dir/f.csv -> dataset:///dataset-15/adeq233td/dir/f.csv
     *        /model/bob@x.com/resnet/v1/weights/m.pt -> model:///model-15/adeq233td/weights/m.pt
     *
-    * @throws java.io.FileNotFoundException if the path is not a valid versioned-resource path, the
-    *                                       resource/version does not exist, or the URI is malformed
+    * @throws java.io.FileNotFoundException if the path is not a valid versioned-resource path, or
+    *                                       the resource/version does not exist
     */
   private def versionedResourceResolveFunc(fileName: String, reader: Option[Integer]): URI = {
     val (resourceType, ownerEmail, resourceName, versionName, fileRelativePathSegments) =
@@ -156,7 +156,7 @@ object FileResolver {
         throw new FileNotFoundException(s"Unsupported resource type $other for file $fileName.")
     }
 
-    buildVersionedFileURI(scheme, repositoryName, versionHash, fileRelativePathSegments, fileName)
+    buildVersionedFileURI(scheme, repositoryName, versionHash, fileRelativePathSegments)
   }
 
   /**
@@ -167,8 +167,7 @@ object FileResolver {
       scheme: String,
       repositoryName: String,
       versionHash: String,
-      fileRelativePathSegments: Array[String],
-      fileName: String
+      fileRelativePathSegments: Array[String]
   ): URI = {
     val fileRelativePath =
       Paths.get(fileRelativePathSegments.head, fileRelativePathSegments.tail: _*)
@@ -182,12 +181,7 @@ object FileResolver {
     val allPathSegments = Array(repositoryName, versionHash) ++ encodedFileRelativePath
     val encodedPath = "/" + allPathSegments.mkString("/")
 
-    try {
-      new URI(scheme, "", encodedPath, null)
-    } catch {
-      case _: Exception =>
-        throw new FileNotFoundException(s"Versioned-resource file $fileName not found.")
-    }
+    new URI(scheme, "", encodedPath, null)
   }
 
   /** Whether `reader` may read the resource; no reader means the caller decides access itself. */

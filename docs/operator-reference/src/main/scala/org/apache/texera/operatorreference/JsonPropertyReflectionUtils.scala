@@ -274,7 +274,7 @@ object JsonPropertyReflectionUtils {
   private def defaultValue(field: Field, instance: Option[AnyRef]): String =
     findAnnotation(field, classOf[JsonProperty])
       .map(_.defaultValue())
-      .filter(v => v.nonEmpty && v != "\u0000")
+      .filter(_.nonEmpty)
       .orElse(instance.flatMap { inst =>
         field.setAccessible(true)
         Try(field.get(inst)).toOption.flatMap(formatDefault)

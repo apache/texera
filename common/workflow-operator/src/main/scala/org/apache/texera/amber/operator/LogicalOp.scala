@@ -519,7 +519,7 @@ abstract class LogicalOp extends PortDescriptor with StateReferencing with Seria
 
   override def hashCode: Int = HashCodeBuilder.reflectionHashCode(this)
 
-  override def equals(that: Any): Boolean = EqualsBuilder.reflectionEquals(this, that, "context")
+  override def equals(that: Any): Boolean = EqualsBuilder.reflectionEquals(this, that)
 
   override def toString: String = ToStringBuilder.reflectionToString(this)
 

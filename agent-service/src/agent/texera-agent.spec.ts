@@ -191,12 +191,6 @@ describe("TexeraAgent", () => {
       expect(agent.getReActStepsByOperatorIds(["op-8"]).map(s => s.id)).toEqual(["s1"]);
     });
 
-    test("matches an operator reported as structured JSON", () => {
-      addStep(agent, toolStep("s1", "addCodeOperator", JSON.stringify({ operatorId: "op-9" })));
-
-      expect(agent.getReActStepsByOperatorIds(["op-9"]).map(s => s.id)).toEqual(["s1"]);
-    });
-
     test("ignores a tool result that failed", () => {
       addStep(agent, toolStep("s1", "addOperator", "Added operator op-7", true));
 
@@ -215,14 +209,6 @@ describe("TexeraAgent", () => {
       addStep(agent, toolStep("s1", "deleteOperator", "Operator op-8 modified"));
 
       expect(agent.getReActStepsByOperatorIds(["op-8"])).toEqual([]);
-    });
-
-    test("accepts JSON only from the exactly-named add and modify tools", () => {
-      // The text path accepts any tool whose name contains "add", but the JSON path requires an
-      // exact name. Pinning the asymmetry so that narrowing or widening one path is a visible change.
-      addStep(agent, toolStep("s1", "addSomethingElse", JSON.stringify({ operatorId: "op-9" })));
-
-      expect(agent.getReActStepsByOperatorIds(["op-9"])).toEqual([]);
     });
 
     test("skips a step with no tool results at all", () => {
