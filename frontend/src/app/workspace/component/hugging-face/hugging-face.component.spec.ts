@@ -35,6 +35,9 @@ import {
 
 const API = "api";
 
+/** Response options that mark a model list as cut short. */
+const TRUNCATED = { headers: { "X-Texera-Truncated": "true" } };
+
 function buildModels(count: number, prefix = "model"): HuggingFaceModelOption[] {
   return Array.from({ length: count }, (_, i) => ({
     id: `${prefix}/${prefix}-${i}`,
@@ -97,6 +100,11 @@ function buildFieldWithFormGroup(taskValue = "", modelIdValue = ""): { field: Fi
   } as unknown as FieldTypeConfig;
 
   return { field, formGroup };
+}
+
+/** The field of `buildFieldWithFormGroup`, but with the test's own form, model and, if given, bound control. */
+function buildFieldOn(form: FormGroup, model: unknown, formControl = form.get("modelId")!): FieldTypeConfig {
+  return { ...buildFieldWithFormGroup().field, form, model, formControl } as FieldTypeConfig;
 }
 
 // ── Pure unit tests (no TestBed) ──
@@ -195,7 +203,7 @@ describe("HuggingFaceComponent (TestBed)", () => {
     // Destroy the component to trigger ngOnDestroy and clean up subscriptions/timers
     fixture.destroy();
     // Flush any pending icon SVG requests from NzIconModule before verifying
-    http.match(req => req.url.startsWith("assets/")).forEach(req => req.flush("<svg></svg>"));
+    flushIconRequests();
     http.verify();
   });
 
@@ -205,19 +213,54 @@ describe("HuggingFaceComponent (TestBed)", () => {
   }
 
   /** Set up field + trigger ngOnInit, then flush the two startup HTTP requests. */
-  function initComponent(taskTag = "text-generation", models: HuggingFaceModelOption[] = buildModels(3)) {
-    const { field } = buildFieldWithFormGroup(taskTag);
+  function initComponent(
+    taskTag = "text-generation",
+    models: HuggingFaceModelOption[] = buildModels(3),
+    field = buildFieldWithFormGroup(taskTag).field
+  ) {
     component.field = field;
     fixture.detectChanges(); // triggers ngOnInit
     flushIconRequests();
 
-    // ngOnInit fires two HTTP requests: tasks + models
+    // ngOnInit fires two HTTP requests: tasks + models. A `field` that is passed in is used as it is;
+    // `taskTag` is then only the task whose models the widget must ask for.
     const tasksReq = http.expectOne(`${API}/huggingface/tasks`);
     tasksReq.flush(buildTaskResponse());
 
-    const modelsReq = http.expectOne(req => req.url.startsWith(`${API}/huggingface/models`));
+    const modelsReq = http.expectOne(`${API}/huggingface/models?task=${taskTag}`);
     modelsReq.flush(models);
     flushIconRequests();
+  }
+
+  /**
+   * Show a field whose task is `taskTag` on an instance of the widget, and leave its startup requests open.
+   * By default the field has no task, and the widget then starts on text-generation.
+   */
+  function mountField(taskTag = "", target = fixture) {
+    target.componentInstance.field = buildFieldWithFormGroup(taskTag).field;
+    target.detectChanges(); // triggers ngOnInit
+    flushIconRequests();
+  }
+
+  /** Mount a second instance of the widget beside the suite's own. */
+  function mountSecondInstance(taskTag?: string) {
+    const fixture2 = TestBed.createComponent(HuggingFaceComponent);
+    mountField(taskTag, fixture2);
+    return { fixture2, component2: fixture2.componentInstance };
+  }
+
+  /** Like `initComponent()`, but the model list comes back cut short, so that a search goes to the server. */
+  function initTruncated() {
+    mountField("text-generation");
+    http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
+    http.expectOne(`${API}/huggingface/models?task=text-generation`).flush(buildModels(5), TRUNCATED);
+    flushIconRequests();
+  }
+
+  /** Change the task on the field's model, as an edit made elsewhere does, and let the widget see it. */
+  function changeModelTask(task: string) {
+    component.field.model["task"] = task;
+    fixture.detectChanges();
   }
 
   // ── On a Form View card ──
@@ -246,26 +289,12 @@ describe("HuggingFaceComponent (TestBed)", () => {
       for (const key of taskScopedKeys) {
         formGroup.addControl(key, new FormControl(model[key] ?? null));
       }
-      const field = {
-        key: "modelId",
-        formControl: formGroup.get("modelId")!,
-        form: formGroup,
-        model,
-        props: {},
-        parent: { fieldGroup: [] },
-        options: buildFormlyOptions(),
-      } as unknown as FieldTypeConfig;
-      return { field, formGroup, model };
+      return { field: buildFieldOn(formGroup, model), formGroup, model };
     }
 
     it("writes a task change to the card's form and resets the model with it, as on the panel", () => {
       const { field, formGroup, model } = formCard("image-classification", "google/vit-base-patch16-224");
-      component.field = field;
-      fixture.detectChanges();
-      flushIconRequests();
-      http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
-      http.expectOne(req => req.url.startsWith(`${API}/huggingface/models`)).flush(buildModels(2));
-      flushIconRequests();
+      initComponent("image-classification", buildModels(2), field);
       const emissions: unknown[] = [];
       formGroup.valueChanges.subscribe(value => emissions.push(value));
 
@@ -303,16 +332,9 @@ describe("HuggingFaceComponent (TestBed)", () => {
   // keep showing the task it was built with, and its model list with it.
   describe("following a task change that arrives on the model", () => {
     it("shows the new task and loads its models", () => {
-      const { field } = buildFieldWithFormGroup("image-classification");
-      component.field = field;
-      fixture.detectChanges();
-      flushIconRequests();
-      http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
-      http.expectOne(req => req.url.startsWith(`${API}/huggingface/models`)).flush(buildModels(2));
-      flushIconRequests();
+      initComponent("image-classification", buildModels(2));
 
-      (field.model as Record<string, unknown>)["task"] = "text-generation";
-      fixture.detectChanges();
+      changeModelTask("text-generation");
 
       const reload = http.expectOne(req => req.url.startsWith(`${API}/huggingface/models`));
       expect(reload.request.url).toContain("task=text-generation");
@@ -325,23 +347,15 @@ describe("HuggingFaceComponent (TestBed)", () => {
     // cancelled (Copilot on #8839). Whatever comes back for a task the widget has left is cached
     // for the next asker and not shown here.
     it("ignores a response for a task it has already left", () => {
-      const { field } = buildFieldWithFormGroup("text-generation");
-      component.field = field;
-      fixture.detectChanges();
-      flushIconRequests();
-      http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
       // text-generation is cached from here on.
-      http.expectOne(req => req.url.includes("task=text-generation")).flush(buildModels(2, "qwen"));
-      flushIconRequests();
+      initComponent("text-generation", buildModels(2, "qwen"));
 
       // Away to a task that has to be fetched: its request is still out.
-      (field.model as Record<string, unknown>)["task"] = "image-classification";
-      fixture.detectChanges();
+      changeModelTask("image-classification");
       const slow = http.expectOne(req => req.url.includes("task=image-classification"));
 
       // Back to the cached task, which is shown at once and leaves the request out.
-      (field.model as Record<string, unknown>)["task"] = "text-generation";
-      fixture.detectChanges();
+      changeModelTask("text-generation");
       expect(component.selectedTaskTag).toBe("text-generation");
       const shown = component.pagedModels;
 
@@ -354,20 +368,12 @@ describe("HuggingFaceComponent (TestBed)", () => {
     });
 
     it("ignores a failure for a task it has already left", () => {
-      const { field } = buildFieldWithFormGroup("text-generation");
-      component.field = field;
-      fixture.detectChanges();
-      flushIconRequests();
-      http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
-      http.expectOne(req => req.url.includes("task=text-generation")).flush(buildModels(2, "qwen"));
-      flushIconRequests();
+      initComponent("text-generation", buildModels(2, "qwen"));
 
-      (field.model as Record<string, unknown>)["task"] = "image-classification";
-      fixture.detectChanges();
+      changeModelTask("image-classification");
       const slow = http.expectOne(req => req.url.includes("task=image-classification"));
 
-      (field.model as Record<string, unknown>)["task"] = "text-generation";
-      fixture.detectChanges();
+      changeModelTask("text-generation");
 
       slow.error(new ProgressEvent("error"));
 
@@ -379,31 +385,21 @@ describe("HuggingFaceComponent (TestBed)", () => {
     // A load that waits on another instance's request polls for it; that poll belongs to the task
     // it was started for, and the next load stops it whichever path the next load takes.
     it("stops a poll left from an earlier task", () => {
-      const { field } = buildFieldWithFormGroup("text-generation");
-      component.field = field;
-      fixture.detectChanges();
-      flushIconRequests();
-      http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
       // text-generation is cached; its request is no longer in flight.
-      http.expectOne(req => req.url.includes("task=text-generation")).flush(buildModels(2, "qwen"));
-      flushIconRequests();
+      initComponent("text-generation", buildModels(2, "qwen"));
 
       // A task whose request stays out: it is now the in-flight one.
-      (field.model as Record<string, unknown>)["task"] = "image-classification";
-      fixture.detectChanges();
+      changeModelTask("image-classification");
       const slow = http.expectOne(req => req.url.includes("task=image-classification"));
 
       // Asking for it again waits on that request instead of firing a second one: a poll.
-      (field.model as Record<string, unknown>)["task"] = "text-generation";
-      fixture.detectChanges();
-      (field.model as Record<string, unknown>)["task"] = "image-classification";
-      fixture.detectChanges();
+      changeModelTask("text-generation");
+      changeModelTask("image-classification");
       http.expectNone(req => req.url.includes("task=image-classification"));
       expect((component as any).modelPollInterval).not.toBeNull();
 
       // Moving to the cached task stops that poll, by a path that returns before the in-flight one.
-      (field.model as Record<string, unknown>)["task"] = "text-generation";
-      fixture.detectChanges();
+      changeModelTask("text-generation");
 
       expect((component as any).modelPollInterval).toBeNull();
       slow.flush(buildModels(3, "resnet"));
@@ -411,17 +407,10 @@ describe("HuggingFaceComponent (TestBed)", () => {
     });
 
     it("does nothing for the task it already shows, or for a blank", () => {
-      const { field } = buildFieldWithFormGroup("image-classification");
-      component.field = field;
-      fixture.detectChanges();
-      flushIconRequests();
-      http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
-      http.expectOne(req => req.url.startsWith(`${API}/huggingface/models`)).flush(buildModels(2));
-      flushIconRequests();
+      initComponent("image-classification", buildModels(2));
 
       fixture.detectChanges();
-      (field.model as Record<string, unknown>)["task"] = "";
-      fixture.detectChanges();
+      changeModelTask("");
 
       http.expectNone(req => req.url.startsWith(`${API}/huggingface/models`));
       expect(component.selectedTaskTag).toBe("image-classification");
@@ -430,9 +419,7 @@ describe("HuggingFaceComponent (TestBed)", () => {
 
   describe("task loading", () => {
     it("should fetch tasks from the API on init", () => {
-      const { field } = buildFieldWithFormGroup();
-      component.field = field;
-      fixture.detectChanges();
+      mountField();
 
       const tasksReq = http.expectOne(`${API}/huggingface/tasks`);
       expect(tasksReq.request.method).toBe("GET");
@@ -446,9 +433,7 @@ describe("HuggingFaceComponent (TestBed)", () => {
     });
 
     it("should fall back to STATIC_TASK_OPTIONS when API returns empty array", () => {
-      const { field } = buildFieldWithFormGroup();
-      component.field = field;
-      fixture.detectChanges();
+      mountField();
 
       http.expectOne(`${API}/huggingface/tasks`).flush([]);
       http.expectOne(req => req.url.startsWith(`${API}/huggingface/models`)).flush([]);
@@ -457,9 +442,7 @@ describe("HuggingFaceComponent (TestBed)", () => {
     });
 
     it("should fall back to STATIC_TASK_OPTIONS on task fetch error", () => {
-      const { field } = buildFieldWithFormGroup();
-      component.field = field;
-      fixture.detectChanges();
+      mountField();
 
       http.expectOne(`${API}/huggingface/tasks`).error(new ProgressEvent("error"));
       http.expectOne(req => req.url.startsWith(`${API}/huggingface/models`)).flush([]);
@@ -470,9 +453,7 @@ describe("HuggingFaceComponent (TestBed)", () => {
     });
 
     it("should drop unsupported tasks from the dynamic API response", () => {
-      const { field } = buildFieldWithFormGroup();
-      component.field = field;
-      fixture.detectChanges();
+      mountField();
 
       // HF returns a mix of supported and unsupported tasks.
       http.expectOne(`${API}/huggingface/tasks`).flush([
@@ -487,9 +468,7 @@ describe("HuggingFaceComponent (TestBed)", () => {
     });
 
     it("should fall back to STATIC_TASK_OPTIONS when the API returns only unsupported tasks", () => {
-      const { field } = buildFieldWithFormGroup();
-      component.field = field;
-      fixture.detectChanges();
+      mountField();
 
       http.expectOne(`${API}/huggingface/tasks`).flush([
         { tag: "translation", label: "Translation" },
@@ -522,9 +501,7 @@ describe("HuggingFaceComponent (TestBed)", () => {
 
   describe("model loading", () => {
     it("should fetch models for the selected task on init", () => {
-      const { field } = buildFieldWithFormGroup("image-classification");
-      component.field = field;
-      fixture.detectChanges();
+      mountField("image-classification");
 
       http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
       const modelsReq = http.expectOne(`${API}/huggingface/models?task=image-classification`);
@@ -536,9 +513,7 @@ describe("HuggingFaceComponent (TestBed)", () => {
     });
 
     it("should show loading state while models are being fetched", () => {
-      const { field } = buildFieldWithFormGroup();
-      component.field = field;
-      fixture.detectChanges();
+      mountField();
 
       // Tasks request is pending, but check model loading state
       expect(component.loading).toBe(true);
@@ -555,9 +530,7 @@ describe("HuggingFaceComponent (TestBed)", () => {
     });
 
     it("should display error on model fetch failure", () => {
-      const { field } = buildFieldWithFormGroup();
-      component.field = field;
-      fixture.detectChanges();
+      mountField();
 
       http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
       http.expectOne(req => req.url.startsWith(`${API}/huggingface/models`)).error(new ProgressEvent("error"));
@@ -568,9 +541,7 @@ describe("HuggingFaceComponent (TestBed)", () => {
     });
 
     it("retryLoad should clear error and re-fetch models", () => {
-      const { field } = buildFieldWithFormGroup();
-      component.field = field;
-      fixture.detectChanges();
+      mountField();
 
       http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
       http.expectOne(req => req.url.startsWith(`${API}/huggingface/models`)).error(new ProgressEvent("error"));
@@ -764,13 +735,7 @@ describe("HuggingFaceComponent (TestBed)", () => {
     });
 
     it("should use server-side search when list is truncated", fakeAsync(() => {
-      const { field } = buildFieldWithFormGroup();
-      component.field = field;
-      fixture.detectChanges();
-
-      http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
-      const modelsReq = http.expectOne(req => req.url.startsWith(`${API}/huggingface/models`));
-      modelsReq.flush(buildModels(5), { headers: { "X-Texera-Truncated": "true" } });
+      initTruncated();
 
       expect(component.truncated).toBe(true);
 
@@ -792,21 +757,14 @@ describe("HuggingFaceComponent (TestBed)", () => {
     // A task change clears the search but cannot cancel one already out: switchMap only drops a
     // search the next search replaces (Copilot on #8839).
     it("ignores search results for a task it has already left", fakeAsync(() => {
-      const { field } = buildFieldWithFormGroup("text-generation");
-      component.field = field;
-      fixture.detectChanges();
-      http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
-      http
-        .expectOne(req => req.url.includes("task=text-generation"))
-        .flush(buildModels(5), { headers: { "X-Texera-Truncated": "true" } });
+      initTruncated();
 
       component.onSearchInput("special-model");
       tick(300);
       const search = http.expectOne(req => req.url.includes("search=special-model"));
 
       // The task changes while that search is out, and its own models arrive.
-      (field.model as Record<string, unknown>)["task"] = "image-classification";
-      fixture.detectChanges();
+      changeModelTask("image-classification");
       http.expectOne(req => req.url.includes("task=image-classification")).flush(buildModels(2, "resnet"));
       expect(component.selectedTaskTag).toBe("image-classification");
 
@@ -820,13 +778,7 @@ describe("HuggingFaceComponent (TestBed)", () => {
     // task's, so nothing else would turn the spinner off and the widget would read as searching
     // for an empty string (Copilot on #8839).
     it("stops showing a search when the task changes under one that is still out", fakeAsync(() => {
-      const { field } = buildFieldWithFormGroup("text-generation");
-      component.field = field;
-      fixture.detectChanges();
-      http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
-      http
-        .expectOne(req => req.url.includes("task=text-generation"))
-        .flush(buildModels(5), { headers: { "X-Texera-Truncated": "true" } });
+      initTruncated();
 
       component.onSearchInput("special-model");
       tick(300);
@@ -834,8 +786,7 @@ describe("HuggingFaceComponent (TestBed)", () => {
       expect(component.searchLoading).toBe(true);
       expect(component.isSearching).toBe(true);
 
-      (field.model as Record<string, unknown>)["task"] = "image-classification";
-      fixture.detectChanges();
+      changeModelTask("image-classification");
       http.expectOne(req => req.url.includes("task=image-classification")).flush(buildModels(2, "resnet"));
 
       expect(component.searchText).toBe("");
@@ -894,11 +845,7 @@ describe("HuggingFaceComponent (TestBed)", () => {
 
     it("should persist task to model and form control", () => {
       const { field, formGroup } = buildFieldWithFormGroup("text-generation");
-      component.field = field;
-      fixture.detectChanges();
-
-      http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
-      http.expectOne(req => req.url.startsWith(`${API}/huggingface/models`)).flush([]);
+      initComponent("text-generation", [], field);
 
       component.onTaskSelected("image-classification");
       http.expectOne(`${API}/huggingface/models?task=image-classification`).flush([]);
@@ -909,11 +856,7 @@ describe("HuggingFaceComponent (TestBed)", () => {
 
     it("should restore task-scoped field state when switching back", () => {
       const { field, formGroup } = buildFieldWithFormGroup("text-generation");
-      component.field = field;
-      fixture.detectChanges();
-
-      http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
-      http.expectOne(req => req.url.startsWith(`${API}/huggingface/models`)).flush([]);
+      initComponent("text-generation", [], field);
 
       // Set a custom value while on text-generation
       formGroup.get("systemPrompt")!.setValue("Custom prompt");
@@ -931,12 +874,7 @@ describe("HuggingFaceComponent (TestBed)", () => {
     });
 
     it("should read initial task tag from the form model", () => {
-      const { field } = buildFieldWithFormGroup("image-classification");
-      component.field = field;
-      fixture.detectChanges();
-
-      http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
-      http.expectOne(`${API}/huggingface/models?task=image-classification`).flush(buildModels(2, "img"));
+      initComponent("image-classification", buildModels(2, "img"));
 
       expect(component.selectedTaskTag).toBe("image-classification");
     });
@@ -947,11 +885,7 @@ describe("HuggingFaceComponent (TestBed)", () => {
   describe("model selection", () => {
     it("onModelSelected should set the formControl value", () => {
       const { field } = buildFieldWithFormGroup();
-      component.field = field;
-      fixture.detectChanges();
-
-      http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
-      http.expectOne(req => req.url.startsWith(`${API}/huggingface/models`)).flush(buildModels(3));
+      initComponent("text-generation", buildModels(3), field);
 
       component.onModelSelected("model/model-1");
       expect(field.formControl!.value).toBe("model/model-1");
@@ -967,19 +901,12 @@ describe("HuggingFaceComponent (TestBed)", () => {
     });
 
     it("should clear taskPollInterval on destroy", fakeAsync(() => {
-      // Create a second fixture so the first one is still fetching tasks when this one inits
-      const fixture2 = TestBed.createComponent(HuggingFaceComponent);
-      const component2 = fixture2.componentInstance;
-      const { field: field2 } = buildFieldWithFormGroup("text-generation");
-      component2.field = field2;
-      fixture2.detectChanges(); // triggers ngOnInit → loadTasks() (sets tasksFetchSubscription)
-      http.match(req => req.url.startsWith("assets/")).forEach(req => req.flush("<svg></svg>"));
+      // Mount a second instance first: its ngOnInit → loadTasks() sets tasksFetchSubscription, and that
+      // fetch is still in flight when our main component inits
+      const { fixture2 } = mountSecondInstance("text-generation");
 
       // Now init our main component — tasks in flight, so it enters poll path
-      const { field } = buildFieldWithFormGroup("text-generation");
-      component.field = field;
-      fixture.detectChanges();
-      flushIconRequests();
+      mountField("text-generation");
 
       // comp enters poll path for tasks — taskPollInterval is set
       expect((component as any).taskPollInterval).not.toBeNull();
@@ -999,10 +926,7 @@ describe("HuggingFaceComponent (TestBed)", () => {
 
   describe("cached error states", () => {
     it("should show cached tasks error for a second component without re-fetching", () => {
-      const { field: field1 } = buildFieldWithFormGroup();
-      component.field = field1;
-      fixture.detectChanges();
-      flushIconRequests();
+      mountField();
 
       // comp1: tasks error, models succeed → models are cached
       http.expectOne(`${API}/huggingface/tasks`).error(new ProgressEvent("error"));
@@ -1010,12 +934,7 @@ describe("HuggingFaceComponent (TestBed)", () => {
 
       expect(component.tasksError).toBeTruthy();
 
-      const fixture2 = TestBed.createComponent(HuggingFaceComponent);
-      const component2 = fixture2.componentInstance;
-      const { field: field2 } = buildFieldWithFormGroup();
-      component2.field = field2;
-      fixture2.detectChanges();
-      flushIconRequests();
+      const { fixture2, component2 } = mountSecondInstance();
 
       // Tasks error cached (no new tasks request); models cached (no new model request)
 
@@ -1027,22 +946,14 @@ describe("HuggingFaceComponent (TestBed)", () => {
     });
 
     it("should show cached model error for a second component without re-fetching models", () => {
-      const { field: field1 } = buildFieldWithFormGroup("text-generation");
-      component.field = field1;
-      fixture.detectChanges();
-      flushIconRequests();
+      mountField("text-generation");
 
       http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
       http.expectOne(req => req.url.startsWith(`${API}/huggingface/models`)).error(new ProgressEvent("error"));
 
       expect(component.errorMessage).toBeTruthy();
 
-      const fixture2 = TestBed.createComponent(HuggingFaceComponent);
-      const component2 = fixture2.componentInstance;
-      const { field: field2 } = buildFieldWithFormGroup("text-generation");
-      component2.field = field2;
-      fixture2.detectChanges();
-      flushIconRequests();
+      const { fixture2, component2 } = mountSecondInstance("text-generation");
 
       // Tasks cached; model error cached — no new HTTP requests at all
       expect(component2.errorMessage).toBeTruthy();
@@ -1058,20 +969,12 @@ describe("HuggingFaceComponent (TestBed)", () => {
   describe("polling", () => {
     it("should enter model poll path (loading=true) when another instance is already fetching models", fakeAsync(() => {
       // comp1 fetches tasks first, but leaves models in flight
-      const { field: field1 } = buildFieldWithFormGroup("text-generation");
-      component.field = field1;
-      fixture.detectChanges();
-      flushIconRequests();
+      mountField("text-generation");
       http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
       // models still in flight for comp1
 
       // comp2: tasks cached, but models are in-flight → enters model poll path
-      const fixture2 = TestBed.createComponent(HuggingFaceComponent);
-      const component2 = fixture2.componentInstance;
-      const { field: field2 } = buildFieldWithFormGroup("text-generation");
-      component2.field = field2;
-      fixture2.detectChanges();
-      http.match(req => req.url.startsWith("assets/")).forEach(req => req.flush("<svg></svg>"));
+      const { fixture2, component2 } = mountSecondInstance("text-generation");
 
       expect(component2.loading).toBe(true); // poll path entered
 
@@ -1083,19 +986,11 @@ describe("HuggingFaceComponent (TestBed)", () => {
 
     it("should enter task poll path (tasksLoading=true) when another instance is already fetching tasks", fakeAsync(() => {
       // comp1 starts fetching tasks — leave in flight
-      const { field: field1 } = buildFieldWithFormGroup("text-generation");
-      component.field = field1;
-      fixture.detectChanges();
-      flushIconRequests();
+      mountField("text-generation");
       // tasks and models both in flight for comp1
 
       // comp2: tasksFetchSubscription not null → enters task poll path
-      const fixture2 = TestBed.createComponent(HuggingFaceComponent);
-      const component2 = fixture2.componentInstance;
-      const { field: field2 } = buildFieldWithFormGroup("text-generation");
-      component2.field = field2;
-      fixture2.detectChanges();
-      http.match(req => req.url.startsWith("assets/")).forEach(req => req.flush("<svg></svg>"));
+      const { fixture2, component2 } = mountSecondInstance("text-generation");
 
       expect(component2.tasksLoading).toBe(true); // poll path entered
 
@@ -1149,11 +1044,7 @@ describe("HuggingFaceComponent (TestBed)", () => {
   describe("task state snapshots", () => {
     it("should reset task-scoped fields to defaults on first visit to a new task", () => {
       const { field, formGroup } = buildFieldWithFormGroup("text-generation");
-      component.field = field;
-      fixture.detectChanges();
-
-      http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
-      http.expectOne(req => req.url.startsWith(`${API}/huggingface/models`)).flush([]);
+      initComponent("text-generation", [], field);
 
       // Set non-default values on text-generation
       formGroup.get("systemPrompt")!.setValue("Custom prompt");
@@ -1172,11 +1063,7 @@ describe("HuggingFaceComponent (TestBed)", () => {
 
     it("should preserve task state across multiple switches", () => {
       const { field, formGroup } = buildFieldWithFormGroup("text-generation");
-      component.field = field;
-      fixture.detectChanges();
-
-      http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
-      http.expectOne(req => req.url.startsWith(`${API}/huggingface/models`)).flush([]);
+      initComponent("text-generation", [], field);
 
       // Set values on text-generation
       formGroup.get("promptColumn")!.setValue("prompt_col");
@@ -1204,13 +1091,7 @@ describe("HuggingFaceComponent (TestBed)", () => {
 
   describe("server search edge cases", () => {
     it("should handle server search error gracefully", fakeAsync(() => {
-      const { field } = buildFieldWithFormGroup();
-      component.field = field;
-      fixture.detectChanges();
-
-      http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
-      const modelsReq = http.expectOne(req => req.url.startsWith(`${API}/huggingface/models`));
-      modelsReq.flush(buildModels(5), { headers: { "X-Texera-Truncated": "true" } });
+      initTruncated();
 
       component.onSearchInput("fail-query");
       tick(300);
@@ -1223,13 +1104,7 @@ describe("HuggingFaceComponent (TestBed)", () => {
     }));
 
     it("should replace search results when a new query supersedes the previous one", fakeAsync(() => {
-      const { field } = buildFieldWithFormGroup();
-      component.field = field;
-      fixture.detectChanges();
-
-      http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
-      const modelsReq = http.expectOne(req => req.url.startsWith(`${API}/huggingface/models`));
-      modelsReq.flush(buildModels(5), { headers: { "X-Texera-Truncated": "true" } });
+      initTruncated();
 
       // First search — complete it
       component.onSearchInput("query-1");
@@ -1257,25 +1132,13 @@ describe("HuggingFaceComponent (TestBed)", () => {
     // it sat in the 300 ms debounce, went out under the new task, and came back past the task guard
     // -- filtering the new task's list under a search box the task change had emptied (Copilot).
     it("drops a query still in the debounce when the task changes under it", fakeAsync(() => {
-      const { field } = buildFieldWithFormGroup("text-generation");
-      component.field = field;
-      fixture.detectChanges();
-      flushIconRequests();
-
-      http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
-      http
-        .expectOne(req => req.url.includes("task=text-generation"))
-        .flush(buildModels(5), { headers: { "X-Texera-Truncated": "true" } });
-      flushIconRequests();
+      initTruncated();
 
       component.onSearchInput("bert");
       tick(100); // still inside the debounce
 
-      (field.model as Record<string, unknown>)["task"] = "image-classification";
-      fixture.detectChanges();
-      http
-        .expectOne(req => req.url.includes("task=image-classification"))
-        .flush(buildModels(3, "img"), { headers: { "X-Texera-Truncated": "true" } });
+      changeModelTask("image-classification");
+      http.expectOne(req => req.url.includes("task=image-classification")).flush(buildModels(3, "img"), TRUNCATED);
 
       tick(500); // past what was left of the debounce
 
@@ -1286,22 +1149,10 @@ describe("HuggingFaceComponent (TestBed)", () => {
     }));
 
     it("still searches after a task change, under the task now shown", fakeAsync(() => {
-      const { field } = buildFieldWithFormGroup("text-generation");
-      component.field = field;
-      fixture.detectChanges();
-      flushIconRequests();
+      initTruncated();
 
-      http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
-      http
-        .expectOne(req => req.url.includes("task=text-generation"))
-        .flush(buildModels(5), { headers: { "X-Texera-Truncated": "true" } });
-      flushIconRequests();
-
-      (field.model as Record<string, unknown>)["task"] = "image-classification";
-      fixture.detectChanges();
-      http
-        .expectOne(req => req.url.includes("task=image-classification"))
-        .flush(buildModels(3, "img"), { headers: { "X-Texera-Truncated": "true" } });
+      changeModelTask("image-classification");
+      http.expectOne(req => req.url.includes("task=image-classification")).flush(buildModels(3, "img"), TRUNCATED);
 
       component.onSearchInput("vit");
       tick(300);
@@ -1321,11 +1172,7 @@ describe("HuggingFaceComponent (TestBed)", () => {
       const { field, formGroup } = buildFieldWithFormGroup("");
       // Leave model.task empty but set parent form control
       formGroup.get("task")!.setValue("summarization");
-      component.field = field;
-      fixture.detectChanges();
-
-      http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
-      http.expectOne(`${API}/huggingface/models?task=summarization`).flush([]);
+      initComponent("summarization", [], field);
 
       expect(component.selectedTaskTag).toBe("summarization");
     });
@@ -1336,11 +1183,7 @@ describe("HuggingFaceComponent (TestBed)", () => {
   describe("model selection edge cases", () => {
     it("onModelSelected should overwrite previous selection", () => {
       const { field } = buildFieldWithFormGroup();
-      component.field = field;
-      fixture.detectChanges();
-
-      http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
-      http.expectOne(req => req.url.startsWith(`${API}/huggingface/models`)).flush(buildModels(3));
+      initComponent("text-generation", buildModels(3), field);
 
       component.onModelSelected("model/model-0");
       expect(field.formControl!.value).toBe("model/model-0");
@@ -1354,9 +1197,7 @@ describe("HuggingFaceComponent (TestBed)", () => {
 
   describe("retryLoad", () => {
     it("should clear the cached error and refetch models", () => {
-      const { field } = buildFieldWithFormGroup();
-      component.field = field;
-      fixture.detectChanges();
+      mountField();
 
       http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
       http.expectOne(req => req.url.startsWith(`${API}/huggingface/models`)).error(new ProgressEvent("error"));
@@ -1400,18 +1241,10 @@ describe("HuggingFaceComponent (TestBed)", () => {
 
     it("resolves both the task and model poll callbacks when the in-flight fetch succeeds", async () => {
       // comp1 leaves BOTH tasks and models in flight.
-      const { field: field1 } = buildFieldWithFormGroup("text-generation");
-      component.field = field1;
-      fixture.detectChanges();
-      flushIconRequests();
+      mountField("text-generation");
 
       // comp2 finds tasks + models in flight → enters BOTH poll paths.
-      const fixture2 = TestBed.createComponent(HuggingFaceComponent);
-      const component2 = fixture2.componentInstance;
-      const { field: field2 } = buildFieldWithFormGroup("text-generation");
-      component2.field = field2;
-      fixture2.detectChanges();
-      http.match(req => req.url.startsWith("assets/")).forEach(req => req.flush("<svg></svg>"));
+      const { fixture2, component2 } = mountSecondInstance("text-generation");
 
       expect(component2.tasksLoading).toBe(true);
       expect(component2.loading).toBe(true);
@@ -1437,17 +1270,9 @@ describe("HuggingFaceComponent (TestBed)", () => {
     });
 
     it("resolves both poll callbacks to the error state when the in-flight fetch fails", async () => {
-      const { field: field1 } = buildFieldWithFormGroup("text-generation");
-      component.field = field1;
-      fixture.detectChanges();
-      flushIconRequests();
+      mountField("text-generation");
 
-      const fixture2 = TestBed.createComponent(HuggingFaceComponent);
-      const component2 = fixture2.componentInstance;
-      const { field: field2 } = buildFieldWithFormGroup("text-generation");
-      component2.field = field2;
-      fixture2.detectChanges();
-      http.match(req => req.url.startsWith("assets/")).forEach(req => req.flush("<svg></svg>"));
+      const { fixture2, component2 } = mountSecondInstance("text-generation");
 
       expect(component2.tasksLoading).toBe(true);
       expect(component2.loading).toBe(true);
@@ -1477,18 +1302,10 @@ describe("HuggingFaceComponent (TestBed)", () => {
 
     it("stops polling and falls back when the in-flight fetch is invalidated before it resolves", async () => {
       // comp1 leaves tasks + models in flight.
-      const { field: field1 } = buildFieldWithFormGroup("text-generation");
-      component.field = field1;
-      fixture.detectChanges();
-      flushIconRequests();
+      mountField("text-generation");
 
       // comp2 enters both poll paths.
-      const fixture2 = TestBed.createComponent(HuggingFaceComponent);
-      const component2 = fixture2.componentInstance;
-      const { field: field2 } = buildFieldWithFormGroup("text-generation");
-      component2.field = field2;
-      fixture2.detectChanges();
-      http.match(req => req.url.startsWith("assets/")).forEach(req => req.flush("<svg></svg>"));
+      const { fixture2, component2 } = mountSecondInstance("text-generation");
 
       expect(component2.tasksLoading).toBe(true);
       expect(component2.loading).toBe(true);
@@ -1518,18 +1335,10 @@ describe("HuggingFaceComponent (TestBed)", () => {
 
     it("replaces (does not leak) an existing poll interval when re-entering a poll path", () => {
       // comp1 leaves tasks + models in flight.
-      const { field: field1 } = buildFieldWithFormGroup("text-generation");
-      component.field = field1;
-      fixture.detectChanges();
-      flushIconRequests();
+      mountField("text-generation");
 
       // comp2 enters both poll paths, establishing both poll intervals.
-      const fixture2 = TestBed.createComponent(HuggingFaceComponent);
-      const component2 = fixture2.componentInstance;
-      const { field: field2 } = buildFieldWithFormGroup("text-generation");
-      component2.field = field2;
-      fixture2.detectChanges();
-      http.match(req => req.url.startsWith("assets/")).forEach(req => req.flush("<svg></svg>"));
+      const { fixture2, component2 } = mountSecondInstance("text-generation");
 
       const firstTaskInterval = (component2 as any).taskPollInterval;
       const firstModelInterval = (component2 as any).modelPollInterval;
@@ -1567,21 +1376,7 @@ describe("HuggingFaceComponent (TestBed)", () => {
       // formControl has NO parent, so the parent-control branch yields undefined
       // and resolution falls through to field.form.get("task").
       const standaloneModelId = new FormControl("");
-      const field = {
-        key: "modelId",
-        formControl: standaloneModelId,
-        form: formGroup,
-        model: { task: "" },
-        props: {},
-        parent: { fieldGroup: [] },
-        options: buildFormlyOptions(),
-      } as unknown as FieldTypeConfig;
-
-      component.field = field;
-      fixture.detectChanges();
-
-      http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
-      http.expectOne(`${API}/huggingface/models?task=summarization`).flush(buildModels(2));
+      initComponent("summarization", buildModels(2), buildFieldOn(formGroup, { task: "" }, standaloneModelId));
 
       expect(component.selectedTaskTag).toBe("summarization");
     });
@@ -1596,21 +1391,8 @@ describe("HuggingFaceComponent (TestBed)", () => {
         task: new FormControl(""),
         modelId: new FormControl(""),
       });
-      const field = {
-        key: "modelId",
-        formControl: parentGroup.get("modelId")!,
-        form: fieldFormGroup,
-        model: { task: "" },
-        props: {},
-        parent: { fieldGroup: [] },
-        options: buildFormlyOptions(),
-      } as unknown as FieldTypeConfig;
-
-      component.field = field;
-      fixture.detectChanges();
-
-      http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
-      http.expectOne(`${API}/huggingface/models?task=text-generation`).flush(buildModels(2));
+      const field = buildFieldOn(fieldFormGroup, { task: "" }, parentGroup.get("modelId")!);
+      initComponent("text-generation", buildModels(2), field);
 
       // The field-form task control and the (distinct) parent task control both updated.
       expect(fieldFormGroup.get("task")!.value).toBe("text-generation");
@@ -1646,21 +1428,7 @@ describe("HuggingFaceComponent (TestBed)", () => {
         maxNewTokens: 111,
         promptColumn: "pc",
       };
-      const field = {
-        key: "modelId",
-        formControl: formGroup.get("modelId")!,
-        form: formGroup,
-        model,
-        props: {},
-        parent: { fieldGroup: [] },
-        options: buildFormlyOptions(),
-      } as unknown as FieldTypeConfig;
-
-      component.field = field;
-      fixture.detectChanges();
-
-      http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
-      http.expectOne(`${API}/huggingface/models?task=text-generation`).flush(buildModels(2));
+      initComponent("text-generation", buildModels(2), buildFieldOn(formGroup, model));
 
       // First visit to a new task: snapshot reads text-generation values off the model,
       // then reset writes first-visit defaults back onto the model.
@@ -1681,21 +1449,7 @@ describe("HuggingFaceComponent (TestBed)", () => {
         task: new FormControl(""),
         modelId: new FormControl(""),
       });
-      const field = {
-        key: "modelId",
-        formControl: formGroup.get("modelId")!,
-        form: formGroup,
-        model: null,
-        props: {},
-        parent: { fieldGroup: [] },
-        options: buildFormlyOptions(),
-      } as unknown as FieldTypeConfig;
-
-      component.field = field;
-      fixture.detectChanges();
-
-      http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
-      http.expectOne(`${API}/huggingface/models?task=text-generation`).flush(buildModels(2));
+      initComponent("text-generation", buildModels(2), buildFieldOn(formGroup, null));
 
       // onTaskSelected exercises snapshot/reset/restore with a null model — must not throw.
       expect(() => component.onTaskSelected("image-classification")).not.toThrow();
@@ -1708,9 +1462,7 @@ describe("HuggingFaceComponent (TestBed)", () => {
 
   describe("null response body", () => {
     it("treats a null model response body as an empty list", () => {
-      const { field } = buildFieldWithFormGroup("text-generation");
-      component.field = field;
-      fixture.detectChanges();
+      mountField("text-generation");
 
       http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
       http.expectOne(req => req.url.startsWith(`${API}/huggingface/models`)).flush(null);
@@ -1760,10 +1512,7 @@ describe("HuggingFaceComponent (TestBed)", () => {
     });
 
     it("clicking Retry re-fetches the models after a load failure", () => {
-      const { field } = buildFieldWithFormGroup("text-generation");
-      component.field = field;
-      fixture.detectChanges();
-      flushIconRequests();
+      mountField("text-generation");
       http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
       http
         .expectOne(req => req.url.startsWith(`${API}/huggingface/models`))
@@ -1778,10 +1527,7 @@ describe("HuggingFaceComponent (TestBed)", () => {
     });
 
     it("clicking Retry re-fetches the tasks after a tasks-load failure", () => {
-      const { field } = buildFieldWithFormGroup("text-generation");
-      component.field = field;
-      fixture.detectChanges();
-      flushIconRequests();
+      mountField("text-generation");
       http.expectOne(`${API}/huggingface/tasks`).flush("boom", { status: 500, statusText: "Server Error" });
       http.expectOne(req => req.url.startsWith(`${API}/huggingface/models`)).flush(buildModels(2));
 
@@ -1863,12 +1609,7 @@ describe("HuggingFaceComponent (TestBed)", () => {
 
     it("uses the current selection when no task is present on the model or form", fakeAsync(() => {
       // taskValue "" -> getCurrentTaskTag() returns undefined, so the ?? fallback is taken.
-      const { field } = buildFieldWithFormGroup("");
-      component.field = field;
-      fixture.detectChanges();
-      flushIconRequests();
-      http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
-      http.expectOne(req => req.url.startsWith(`${API}/huggingface/models`)).flush(buildModels(2));
+      initComponent("text-generation", buildModels(2), buildFieldWithFormGroup("").field);
       tick(0); // the ngOnInit setTimeout re-sync, which also takes the ?? fallback
 
       component.onTaskSelected("summarization");
@@ -1879,19 +1620,9 @@ describe("HuggingFaceComponent (TestBed)", () => {
 
     it("persists the task when the field has no parent and the form has no task control", () => {
       const formGroup = new FormGroup({ modelId: new FormControl("") });
-      const field = {
-        key: "modelId",
-        formControl: formGroup.get("modelId")! as FormControl,
-        form: formGroup,
-        model: { modelId: "" } as Record<string, unknown>,
-        props: {},
-        options: buildFormlyOptions(),
-      } as unknown as FieldTypeConfig; // no `parent` -> the `field.parent ?? field` fallback
-      component.field = field;
-      fixture.detectChanges();
-      flushIconRequests();
-      http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
-      http.expectOne(req => req.url.startsWith(`${API}/huggingface/models`)).flush(buildModels(2));
+      // no `parent` -> the `field.parent ?? field` fallback
+      const field = { ...buildFieldOn(formGroup, { modelId: "" }), parent: undefined };
+      initComponent("text-generation", buildModels(2), field);
 
       expect(() => component.onTaskSelected("translation")).not.toThrow();
 
@@ -1907,12 +1638,7 @@ describe("HuggingFaceComponent (TestBed)", () => {
     function initWithShowError(showError: boolean) {
       const { field } = buildFieldWithFormGroup();
       Object.assign(field.options!, { showError: () => showError });
-      component.field = field;
-
-      fixture.detectChanges();
-      flushIconRequests();
-      http.expectOne(`${API}/huggingface/tasks`).flush(buildTaskResponse());
-      http.expectOne(req => req.url.startsWith(`${API}/huggingface/models`)).flush([]);
+      initComponent("text-generation", [], field);
 
       // Set the error after init: ngOnInit re-runs updateValueAndValidity, which would clear it.
       component.formControl.setErrors({ required: true });
