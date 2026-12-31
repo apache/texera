@@ -216,6 +216,16 @@ export function isTerminalState(state: WorkflowExecutionState): boolean {
 function applyEvent(stateInfo: ExecutionStateInfo, event: TexeraWebsocketEvent): ExecutionStateInfo {
   switch (event.type) {
     case "WorkflowStateEvent":
+      // Once this connection's own execution has ended, it can only still turn out to have failed.
+      // Any other state comes from what a client did next: the unit tells every connection "Killed"
+      // when an execution is stopped in its queue, and reports a pause or resume that came too late.
+      if (
+        stateInfo.executionId !== undefined &&
+        isTerminalState(stateInfo.state) &&
+        event.state !== WorkflowExecutionState.FAILED
+      ) {
+        return stateInfo;
+      }
       if (event.state !== WorkflowExecutionState.READY) {
         return { ...stateInfo, state: event.state };
       }

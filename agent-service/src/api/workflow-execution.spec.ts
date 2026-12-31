@@ -1179,6 +1179,19 @@ describe("executeWorkflow - another execution that starts while the results are 
     expect(summary.operators.op.resultSummary?.totalTuplesCount).toBe(1);
   });
 
+  test("reports the execution completed, with its rows, when the other one is stopped in the unit's queue", async () => {
+    beforeResultServiceAnswers("/pages", async () => {
+      unit.send(queuedEvent(1));
+      unit.send(stateEvent("Killed"));
+      await sleep(30);
+    });
+
+    const summary = await execute();
+
+    expect(summary.state).toBe(WorkflowExecutionState.COMPLETED);
+    expect(summary.operators.op.resultSummary?.totalTuplesCount).toBe(1);
+  });
+
   test("fails with that reason when the rows are gone, for the other execution deletes them", async () => {
     beforeResultServiceAnswers("/pages", async () => {
       await startsAnother();

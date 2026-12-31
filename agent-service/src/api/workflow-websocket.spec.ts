@@ -460,6 +460,21 @@ describe("WorkflowWebsocket - the execution it asked for", () => {
     expect(execution.state).toBe(WorkflowExecutionState.COMPLETED);
     expect(() => opened.throwIfReplaced()).not.toThrow();
   });
+
+  test("keeps the state its own execution ended with, whatever other clients do next", async () => {
+    const opened = await open();
+
+    unit.startExecution();
+    unit.send(stateEvent("Completed"));
+    // One client's execution is stopped in the unit's queue. A pause and a resume come too late.
+    unit.send(stateEvent("Killed"));
+    unit.send(stateEvent("Pausing"));
+    unit.send(stateEvent("Resuming"));
+    unit.send(consoleEvent("op", consoleMessage("PRINT", "last")));
+    const execution = await executionWhen(opened, execution => execution.consoleMessages.op !== undefined);
+
+    expect(execution.state).toBe(WorkflowExecutionState.COMPLETED);
+  });
 });
 
 describe("WorkflowWebsocket - requests", () => {
