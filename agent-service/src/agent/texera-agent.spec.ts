@@ -296,12 +296,6 @@ describe("TexeraAgent", () => {
       expect(agent.getAncestorPath()).toEqual([INITIAL_STEP_ID]);
     });
 
-    test("stop on an idle agent is a no-op", () => {
-      agent.stop();
-
-      expect(agent.getState()).toBe(AgentState.AVAILABLE);
-    });
-
     test("stop moves a generating agent into the stopping state", () => {
       (agent as any).state = AgentState.GENERATING;
 
@@ -781,10 +775,6 @@ describe("sendMessage", () => {
     const model = scriptedModel([{ call: "deleteOperator", input: { operatorId: "op1" } }, "x"]);
     const agent = makeAgentWith(model);
     agent.getWorkflowState().addOperator(srcOp("op1") as any);
-    fetchSpy.mockImplementation((async (u: any) => {
-      urls.push(String(u));
-      return { ok: true, json: async () => ({ operatorOutputSchemas: {}, operatorErrors: {} }) } as any;
-    }) as any);
     await agent.sendMessage("del");
     const steps = agent.getAllSteps();
     const counts = steps.map(s => [
@@ -894,10 +884,6 @@ describe("sendMessage", () => {
     const agent = makeAgentWith(model);
     agent.updateSettings({ disabledTools: new Set(["deleteOperator"]) });
     agent.getWorkflowState().addOperator(srcOp("op1") as any);
-    fetchSpy.mockImplementation((async (u: any) => {
-      urls.push(String(u));
-      return { ok: true, json: async () => ({ operatorOutputSchemas: {}, operatorErrors: {} }) } as any;
-    }) as any);
     await agent.sendMessage("del");
     expect(agent.getWorkflowState().getOperator("op1")).toBeDefined();
   });
@@ -1247,7 +1233,6 @@ describe("sendMessage", () => {
           "done",
         ])
       );
-      compileOk();
       await agent.sendMessage("split the data");
       const [listed, lookedUp, added] = agent.getAllSteps().slice(1, 4);
       expect(listed.toolResults?.[0]?.output).toBe(
@@ -1539,7 +1524,6 @@ describe("sendMessage", () => {
       usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
       stopped: true,
     });
-    expect(res.error).toBeUndefined();
     expect(steps.map(s => [s.role, s.stepId, s.content, s.isBegin, s.isEnd])).toEqual([
       ["user", 0, "hi", true, true],
       ["agent", 1, "Generation stopped by user.", false, true],

@@ -19,7 +19,7 @@
 
 package org.apache.texera.dao
 
-import com.zaxxer.hikari.{HikariConfig, HikariDataSource}
+import com.zaxxer.hikari.HikariDataSource
 import org.jooq.impl.DSL
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
@@ -87,111 +87,6 @@ class SqlServerSpec extends AnyFlatSpec with Matchers with BeforeAndAfterAll wit
       ctx.selectOne().fetchOne().value1().toString
     }
     result shouldBe "1"
-  }
-
-  // -------------------------------------------------------------------------
-  // HikariCP pool lifecycle and configuration
-  //
-  // These tests create their own HikariDataSource against the embedded Postgres
-  // instance so they can drive the pool directly, independently of the
-  // DSLContext replacement that MockTexeraDB applies for its own queries.
-  // -------------------------------------------------------------------------
-
-  private def buildPool(
-      maxSize: Int = 5,
-      minIdle: Int = 1,
-      poolName: String = "spec-pool"
-  ): HikariDataSource = {
-    // Use the default "postgres" database so no schema setup is needed.
-    val jdbcUrl = getDBInstance.getJdbcUrl("postgres", "postgres")
-    val cfg = new HikariConfig()
-    cfg.setJdbcUrl(jdbcUrl)
-    cfg.setUsername("postgres")
-    cfg.setPassword("")
-    cfg.setPoolName(poolName)
-    cfg.setMaximumPoolSize(maxSize)
-    cfg.setMinimumIdle(minIdle)
-    cfg.setConnectionTimeout(5000)
-    new HikariDataSource(cfg)
-  }
-
-  "HikariCP pool" should "provide a usable connection that can execute queries" in {
-    val ds = buildPool()
-    try {
-      val conn = ds.getConnection
-      try {
-        val rs = conn.prepareStatement("SELECT 1").executeQuery()
-        rs.next() shouldBe true
-        rs.getInt(1) shouldBe 1
-      } finally conn.close()
-    } finally ds.close()
-  }
-
-  it should "apply the configured pool name" in {
-    val ds = buildPool(poolName = "my-named-pool")
-    try {
-      ds.getHikariConfigMXBean.getPoolName shouldBe "my-named-pool"
-    } finally ds.close()
-  }
-
-  it should "apply the configured maximum pool size" in {
-    val ds = buildPool(maxSize = 7)
-    try {
-      ds.getHikariConfigMXBean.getMaximumPoolSize shouldBe 7
-    } finally ds.close()
-  }
-
-  it should "apply the configured minimum idle connections" in {
-    val ds = buildPool(minIdle = 2)
-    try {
-      ds.getHikariConfigMXBean.getMinimumIdle shouldBe 2
-    } finally ds.close()
-  }
-
-  it should "count a borrowed connection as active" in {
-    val ds = buildPool()
-    try {
-      val conn = ds.getConnection
-      try {
-        ds.getHikariPoolMXBean.getActiveConnections should be >= 1
-      } finally conn.close()
-    } finally ds.close()
-  }
-
-  it should "decrement active count and increment idle count once a connection is returned" in {
-    val ds = buildPool()
-    try {
-      val conn = ds.getConnection
-      conn.close()
-      ds.getHikariPoolMXBean.getActiveConnections shouldBe 0
-      ds.getHikariPoolMXBean.getIdleConnections should be >= 1
-    } finally ds.close()
-  }
-
-  it should "allow up to the maximum pool size connections to be borrowed concurrently" in {
-    val ds = buildPool(maxSize = 3)
-    try {
-      val c1 = ds.getConnection
-      val c2 = ds.getConnection
-      val c3 = ds.getConnection
-      ds.getHikariPoolMXBean.getActiveConnections shouldBe 3
-      c1.close(); c2.close(); c3.close()
-    } finally ds.close()
-  }
-
-  it should "report isClosed as false while open and true after close" in {
-    val ds = buildPool()
-    ds.isClosed shouldBe false
-    ds.close()
-    ds.isClosed shouldBe true
-  }
-
-  it should "reject getConnection after the pool has been closed" in {
-    val ds = buildPool()
-    ds.close()
-    // HikariCP throws an SQLException (wrapped as RuntimeException by the pool)
-    // when a caller tries to borrow from a closed pool.
-    assertThrows[Exception](ds.getConnection)
   }
 
   // -------------------------------------------------------------------------

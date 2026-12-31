@@ -168,7 +168,6 @@ class TupleUtilsSpec extends AnyFlatSpec with Matchers {
       singleFieldJson("exactLengthString", AttributeType.STRING, exactLengthString).asText()
 
     text shouldBe exactLengthString
-    text should have length 100
   }
 
   // Only the read of the one row Row Details shows opts in to keeping media data
@@ -385,12 +384,8 @@ class TupleUtilsSpec extends AnyFlatSpec with Matchers {
 
     // Verify no truncation happens
     resultsVisualization(0).get("longStringCol").asText() shouldBe longString
-    resultsVisualization(0).get("longStringCol").asText() should have length 150
 
     resultsVisualization(1).get("longStringCol").asText() shouldBe htmlVisualizationString
-    resultsVisualization(1)
-      .get("longStringCol")
-      .asText() should have length htmlVisualizationString.length
   }
 
   it should "handle direct comparison between non-visualization and visualization mode" in {
@@ -424,7 +419,6 @@ class TupleUtilsSpec extends AnyFlatSpec with Matchers {
         endWith("...")
     )
     resultVisualization(0).get("col3").asText() shouldBe longString
-    resultVisualization(0).get("col3").asText() should have length 200
   }
 
   it should "apply visualization flag correctly to mixed collections" in {

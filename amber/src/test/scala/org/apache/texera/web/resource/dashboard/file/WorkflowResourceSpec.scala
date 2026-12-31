@@ -220,8 +220,6 @@ class WorkflowResourceSpec
     val u = new User
     u.setUid(Integer.valueOf(uid))
     u.setName(s"tmp_user_$uid")
-    u.setRole(UserRoleEnum.REGULAR)
-    u.setComment("tmp")
     u.setAccountCreationTime(ts)
     userDao.insert(u)
 
@@ -270,8 +268,6 @@ class WorkflowResourceSpec
     val tmp = new User
     tmp.setUid(Integer.valueOf(userId))
     tmp.setName("tmp_user")
-    tmp.setRole(UserRoleEnum.REGULAR)
-    tmp.setComment("tmp")
     // Account creation time not set
     userDao.insert(tmp)
 
@@ -382,7 +378,6 @@ class WorkflowResourceSpec
     // Create a public workflow
     val publicWorkflow = new Workflow()
     publicWorkflow.setName("public_workflow_1")
-    publicWorkflow.setDescription(testWorkflow1.getDescription)
     publicWorkflow.setContent(testWorkflow1.getContent)
     publicWorkflow.setIsPublic(true)
 
@@ -403,7 +398,6 @@ class WorkflowResourceSpec
     // Create a public workflow
     val publicWorkflow = new Workflow()
     publicWorkflow.setName("public_workflow_2")
-    publicWorkflow.setDescription(testWorkflow1.getDescription)
     publicWorkflow.setContent(testWorkflow1.getContent)
     publicWorkflow.setIsPublic(true)
 
@@ -1554,7 +1548,6 @@ class WorkflowResourceSpec
     val owner = new User
     owner.setUid(Integer.valueOf(1001))
     owner.setName("large_uid_owner")
-    owner.setRole(UserRoleEnum.REGULAR)
     new UserDao(getDSLContext.configuration()).insert(owner)
     val ownerSession = new SessionUser(owner)
 

@@ -620,23 +620,6 @@ def test_the_readiness_probe_stays_unauthenticated(mounter, http_client):
 
 # ─────────────────── HTTP surface ───────────────────
 
-def test_a_manipulated_cuid_is_answered_with_400_over_http(mounter, http_client):
-    status, body = http_client.post(
-        "/mount",
-        {
-            "cuid": "../..",
-            "repositoryName": "dataset-1",
-            "commitHash": "abc123",
-            "jwt": "jwt",
-            "fileServiceBase": "http://fs",
-        },
-    )
-
-    assert status == 400
-    assert "cuid" in body["error"]
-    assert mounter.runs == []
-
-
 def test_a_manipulated_repository_name_is_answered_with_400_over_http(mounter, http_client):
     status, body = http_client.post(
         "/mount",

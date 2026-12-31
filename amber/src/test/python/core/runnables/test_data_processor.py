@@ -892,9 +892,6 @@ class _FinishReturningExecutor(TupleOperatorV2):
     def process_tuple(self, tuple_, port_id):
         yield tuple_
 
-    def produce_state_on_finish(self, port_id):
-        return None
-
     def on_finish(self, port_id):
         return {"x": 1}
 

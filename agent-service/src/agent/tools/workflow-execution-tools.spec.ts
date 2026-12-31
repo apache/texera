@@ -388,7 +388,6 @@ describe("executeOperatorAndFormat - successful runs", () => {
     const out = await executeOperatorAndFormat(state, makeConfig(), "dst");
 
     expect(out).toBe("Executed operator dst\nOutput table shape: (4, 1)\n\tx\n0\t1");
-    expect(out).not.toContain("Input operator");
   });
 
   test("falls back to outputTuples for the row count and derives warnings from WARNING-titled console messages", async () => {

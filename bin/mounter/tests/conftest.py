@@ -24,7 +24,7 @@ The module is loaded fresh per test because the tests mutate module-level state
 (`MOUNT_ROOT`, `PROC_MOUNTS`, the pending-cleanup set), and it is pointed at a fake
 mount root and a fake /proc/mounts under `tmp_path` so nothing touches the host. Test
 helpers are attached to the module object so tests can stay terse: `mounter.logs`,
-`mounter.runs`, `mounter.mounts()` and `mounter.set_mounts()`."""
+`mounter.runs` and `mounter.set_mounts()`."""
 
 from __future__ import annotations
 
@@ -68,12 +68,7 @@ def mounter(tmp_path, monkeypatch):
                 escaped = target.replace("\\", "\\134").replace(" ", "\\040")
                 mounts.write(f"dataset-1 {escaped} fuse.geesefs ro,nosuid,allow_other 0 0\n")
 
-    def mounts():
-        """The FUSE targets currently in the fake /proc/mounts."""
-        return module.mount_targets_under(module.MOUNT_ROOT)
-
     module.set_mounts = set_mounts
-    module.mounts = mounts
     set_mounts()
 
     # Every subprocess call is recorded rather than run. `geesefs` and `umount` also
@@ -174,8 +169,8 @@ def http_client(mounter):
 def cu_dir(mounter):
     """Create a CU's mount directory tree and return (cuid, cu_dir, mount target)."""
 
-    def make(cuid, repo="dataset-1", commit="abc123"):
-        target = os.path.join(mounter.MOUNT_ROOT, cuid, repo, commit)
+    def make(cuid, commit="abc123"):
+        target = os.path.join(mounter.MOUNT_ROOT, cuid, "dataset-1", commit)
         os.makedirs(target, exist_ok=True)
         return os.path.join(mounter.MOUNT_ROOT, cuid), target
 

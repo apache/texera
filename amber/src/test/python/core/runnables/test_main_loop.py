@@ -337,14 +337,6 @@ class TestMainLoop:
             def produce_state_on_finish(port: int) -> State:
                 return State({"finish_marker": "produce_state_on_finish_ran"})
 
-            @staticmethod
-            def on_finish(port):
-                yield
-
-            @staticmethod
-            def close():
-                pass
-
         return StateProcessingExecutor()
 
     @pytest.fixture

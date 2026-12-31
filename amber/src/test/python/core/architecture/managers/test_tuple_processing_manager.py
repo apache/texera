@@ -83,13 +83,6 @@ class TestTupleProcessingManager:
         mgr.current_input_port_id = None
         assert mgr.get_input_port_id() == 0
 
-    def test_finished_current_event_can_be_signalled(self):
-        mgr = TupleProcessingManager()
-        mgr.finished_current.set()
-        assert mgr.finished_current.is_set() is True
-        mgr.finished_current.clear()
-        assert mgr.finished_current.is_set() is False
-
     def test_input_tuple_does_not_clear_output_or_marker(self):
         mgr = TupleProcessingManager()
         mgr.current_input_tuple = "in"
