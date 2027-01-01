@@ -17,12 +17,21 @@
  * under the License.
  */
 
-import { createFileRoute, redirect } from "@tanstack/react-router";
+import { screen } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import { openApp } from "@/testing/open-app";
 
-/**
- * Every address under /user that has no page in the React app. After the check of route.tsx, it opens the same
- * address in the Angular frontend. A page added under /user takes its own address from this one.
- */
-export const Route = createFileRoute("/user/$")({
-  beforeLoad: ({ location }) => redirect({ href: location.href, reloadDocument: true, throw: true }),
+describe("Dashboard", () => {
+  it("puts the start page in the main region of the frame", async () => {
+    openApp("/");
+
+    const heading = await screen.findByRole("heading", { name: "Texera" });
+    expect(screen.getByRole("main")).toContainElement(heading);
+  });
+
+  it("shows a Sign in button to a visitor who is not signed in", async () => {
+    openApp("/");
+
+    expect(await screen.findByRole("link", { name: "Sign in" })).toHaveAttribute("href", "/login");
+  });
 });

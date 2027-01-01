@@ -34,13 +34,14 @@ beforeEach(() => {
   vi.stubGlobal("fetch", fakeFetch);
 });
 
-// Reset what a test may have changed: the rendered DOM, localStorage, the address, fake timers and the fake backend.
-// A request that the fake backend had no answer for fails the test.
+// Reset what a test may have changed: the rendered DOM, localStorage, the address, fake timers, spies and the
+// fake backend. A request that the fake backend had no answer for fails the test.
 afterEach(() => {
   cleanup();
   localStorage.clear();
   window.history.replaceState(null, "", "/");
   vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   const unanswered = resetFakeApi();
   if (unanswered.length > 0) {

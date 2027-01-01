@@ -17,16 +17,19 @@
  * under the License.
  */
 
-import { createFileRoute, redirect } from "@tanstack/react-router";
-import { getSession, loginUrl } from "@/lib/session";
+import { screen } from "@testing-library/react";
+import { describe, expect, it } from "vitest";
+import { openApp, withBase } from "@/testing/open-app";
 
-/**
- * The parent of the pages under /user, which need a signed-in user, as Angular's AuthGuardService requires. It
- * sends anyone else to Angular's login page, with the page they asked for as returnUrl.
- */
-export const Route = createFileRoute("/user")({
-  beforeLoad: ({ location }) => {
-    // location.href leaves out the base path, so it is the address of the same page in the Angular frontend.
-    if (getSession() === null) redirect({ href: loginUrl(location.href), reloadDocument: true, throw: true });
-  },
+describe("NotFoundPage", () => {
+  it.each(["/no-such-page", "/no/such/page"])(
+    "shows in the frame at %s, with a link to the start page",
+    async route => {
+      openApp(route);
+
+      expect(await screen.findByText("This page does not exist.")).toBeVisible();
+      expect(screen.getByRole("link", { name: "start page" })).toHaveAttribute("href", withBase("/"));
+      expect(screen.getByRole("link", { name: "Sign in" })).toBeVisible();
+    }
+  );
 });

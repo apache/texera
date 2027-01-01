@@ -23,8 +23,10 @@
     "@tanstack/react-router": "1.170.46",
     "class-variance-authority": "0.7.1",
     "cn": "0.5.2",
+    "lucide-react": "1.91.0",
     "react": "19.3.1",
-    "react-dom": "19.3.1"
+    "react-dom": "19.3.1",
+    "sonner": "2.0.8"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

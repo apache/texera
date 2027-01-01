@@ -29,7 +29,11 @@ export interface RouterContext {
 
 /** Creates the app router (uses browser history by default, or an injected history in tests). */
 export function createAppRouter(history?: RouterHistory) {
-  const queryClient = new QueryClient();
+  const queryClient = new QueryClient({
+    // By default, TanStack Query repeats a failed request, and loads the data again when the user comes back to the
+    // browser tab. Angular does neither, so both are off.
+    defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false } },
+  });
   return createRouter({
     routeTree,
     history,
