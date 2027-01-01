@@ -27,14 +27,14 @@ from core.storage.storage_config import StorageConfig
 SCHEMA = pa.schema([("value", pa.int64())])
 
 
-def make_writer(buffer_size=3, serde=None, table=None):
+def make_writer(buffer_size=3, serde=None):
     """Build a writer backed by a mocked catalog/table and a serde stub.
 
     The serde captures a *copy* of the buffer at call time because the writer
     passes its live buffer list to serde and clears it in place afterwards.
     """
     catalog = Mock()
-    table = table if table is not None else Mock()
+    table = Mock()
     catalog.load_table.return_value = table
 
     captured = []

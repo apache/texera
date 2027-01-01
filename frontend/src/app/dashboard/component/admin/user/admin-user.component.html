@@ -174,7 +174,6 @@
               [(ngModel)]="editName"
               (keydown.enter)="saveEdit()"
               nz-input
-              (click)="$event.stopPropagation()"
               type="text" />
           </ng-template>
         </div>
@@ -193,9 +192,7 @@
               #emailInput
               [(ngModel)]="editEmail"
               (keydown.enter)="saveEdit()"
-              [email]="true"
               nz-input
-              (click)="$event.stopPropagation()"
               type="email" />
           </ng-template>
         </div>
@@ -216,9 +213,7 @@
               #commentTextarea
               [(ngModel)]="editComment"
               (keydown.enter)="saveEdit()"
-              nz-input
-              (click)="$event.stopPropagation()"
-              type="text"></textarea>
+              nz-input></textarea>
           </ng-template>
         </div>
       </td>

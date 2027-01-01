@@ -69,7 +69,6 @@ class _UiParameterSupport:
             self._ui_parameter_used_names = set()
 
     def _texera_apply_injected_ui_parameters(self) -> None:
-        self._ensure_ui_parameter_state()
         values = self._texera_injected_ui_parameters()
         self._ui_parameter_injected_values = dict(values or {})
         self._ui_parameter_name_types = {}

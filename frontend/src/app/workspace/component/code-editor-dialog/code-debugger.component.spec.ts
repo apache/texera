@@ -114,9 +114,6 @@ describe("CodeDebuggerComponent", () => {
     // Emit a Running state event
     stateUpdateStream.next({ [operatorId]: OperatorState.Running });
 
-    tick();
-    fixture.detectChanges(); // Trigger change detection
-
     expect(setupSpy).toHaveBeenCalled();
     expect(rerenderSpy).toHaveBeenCalled();
 
@@ -156,8 +153,6 @@ describe("CodeDebuggerComponent", () => {
     // A run ends: the operator goes from Running back to Uninitialized
     stateUpdateStream.next({ [operatorId]: OperatorState.Running });
     stateUpdateStream.next({ [operatorId]: OperatorState.Uninitialized });
-
-    fixture.detectChanges(); // Trigger change detection
 
     expect(removeSpy).toHaveBeenCalled();
 
@@ -266,7 +261,6 @@ describe("CodeDebuggerComponent", () => {
       debugState.set("5", { breakpointId: 5, condition: "", hit: false } as BreakpointInfo);
       // Mirror the lookup that removeBreakpointDecoration performs.
       monacoBreakpointStub.lineNumberAndDecorationIdMap.set(5, "dec-5");
-      monacoBreakpointStub.createSpecifyDecoration.mockClear();
 
       debugState.delete("5");
 
@@ -302,7 +296,6 @@ describe("CodeDebuggerComponent", () => {
       debugState.set("9", { breakpointId: 9, condition: "", hit: false } as BreakpointInfo);
       monacoBreakpointStub.lineNumberAndDecorationIdMap.set(9, "dec-9");
       monacoBreakpointStub.createSpecifyDecoration.mockClear();
-      monacoBreakpointStub.removeSpecifyDecoration.mockClear();
 
       debugState.set("9", { breakpointId: 9, condition: "x > 0", hit: false } as BreakpointInfo);
 
@@ -461,11 +454,9 @@ describe("CodeDebuggerComponent across editor openings", () => {
   let debugState: Y.Map<BreakpointInfo>;
   let monacoBreakpointStub: {
     createSpecifyDecoration: ReturnType<typeof vi.fn>;
-    removeSpecifyDecoration: ReturnType<typeof vi.fn>;
     setLineHighlight: ReturnType<typeof vi.fn>;
     removeHighlight: ReturnType<typeof vi.fn>;
     clearBreakpoints: ReturnType<typeof vi.fn>;
-    lineNumberAndDecorationIdMap: Map<number, string>;
     mouseDownDisposable: { dispose: ReturnType<typeof vi.fn> };
     dispose: ReturnType<typeof vi.fn>;
   };
@@ -479,16 +470,13 @@ describe("CodeDebuggerComponent across editor openings", () => {
     debugState = new Y.Doc().getMap<BreakpointInfo>("debug");
     monacoBreakpointStub = {
       createSpecifyDecoration: vi.fn(),
-      removeSpecifyDecoration: vi.fn(),
       setLineHighlight: vi.fn(),
       removeHighlight: vi.fn(),
       clearBreakpoints: vi.fn(),
-      lineNumberAndDecorationIdMap: new Map<number, string>(),
       mouseDownDisposable: { dispose: vi.fn() },
       dispose: vi.fn(),
     };
 
-    TestBed.resetTestingModule();
     await TestBed.configureTestingModule({
       imports: [CodeDebuggerComponent],
       schemas: [CUSTOM_ELEMENTS_SCHEMA],
@@ -502,7 +490,7 @@ describe("CodeDebuggerComponent across editor openings", () => {
         },
         {
           provide: UdfDebugService,
-          useValue: { getDebugState: vi.fn(() => debugState), doModifyBreakpoint: vi.fn(), getCondition: vi.fn() },
+          useValue: { getDebugState: vi.fn(() => debugState) },
         },
         ...commonTestProviders,
       ],
@@ -866,7 +854,6 @@ describe("CodeDebuggerComponent breakpoint gutter", () => {
   let component: CodeDebuggerComponent;
   let fixture: ComponentFixture<CodeDebuggerComponent>;
   let debugService: {
-    getDebugState: ReturnType<typeof vi.fn>;
     doModifyBreakpoint: ReturnType<typeof vi.fn>;
     getCondition: ReturnType<typeof vi.fn>;
   };
@@ -885,9 +872,6 @@ describe("CodeDebuggerComponent breakpoint gutter", () => {
     const model = {
       deltaDecorations: vi.fn(() => [] as string[]),
       getLineCount: vi.fn(() => 100),
-      getValue: vi.fn(() => ""),
-      onDidChangeContent: vi.fn(disposable),
-      uri: { toString: () => "inmemory://model/1" },
     };
     let downCount = 0;
     const base: Record<string, unknown> = {
@@ -903,8 +887,6 @@ describe("CodeDebuggerComponent breakpoint gutter", () => {
         return d;
       }),
       getModel: vi.fn(() => model),
-      deltaDecorations: vi.fn(() => [] as string[]),
-      createDecorationsCollection: vi.fn(() => ({ set: vi.fn(), clear: vi.fn() })),
       dispose: vi.fn(),
     };
     // MonacoBreakpoint subscribes to a handful of editor events whose exact set is its own business;
@@ -918,9 +900,6 @@ describe("CodeDebuggerComponent breakpoint gutter", () => {
           return () => disposable();
         }
         return undefined;
-      },
-      has() {
-        return true;
       },
     });
     return { model, editor };
@@ -945,26 +924,16 @@ describe("CodeDebuggerComponent breakpoint gutter", () => {
   }
 
   beforeEach(async () => {
-    mouseDown = undefined;
-    firstMouseDownDisposable = undefined;
     debugService = {
-      getDebugState: vi.fn(() => new Y.Doc().getMap<BreakpointInfo>("debug")),
       doModifyBreakpoint: vi.fn(),
       getCondition: vi.fn(() => undefined),
     };
 
-    TestBed.resetTestingModule();
     await TestBed.configureTestingModule({
       imports: [CodeDebuggerComponent],
       schemas: [CUSTOM_ELEMENTS_SCHEMA],
       providers: [
-        {
-          provide: WorkflowStatusService,
-          useValue: {
-            getStateUpdateStream: vi.fn(() => new Subject().asObservable()),
-            getCurrentState: vi.fn(() => ({})),
-          },
-        },
+        { provide: WorkflowStatusService, useValue: {} },
         { provide: UdfDebugService, useValue: debugService },
         ...commonTestProviders,
       ],

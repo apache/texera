@@ -86,7 +86,6 @@ describe("FiltersComponent", () => {
       providers: [
         ...FILTERS_BASE_PROVIDERS,
         { provide: WorkflowPersistService, useValue: new StubWorkflowPersistService(testWorkflowEntries) },
-        { provide: DatasetService, useValue: { retrieveOwners: vi.fn(() => of([])) } },
       ],
       imports: FILTERS_TEST_IMPORTS,
     }).compileComponents();

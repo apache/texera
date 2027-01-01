@@ -26,7 +26,6 @@
     [nzOverlayStyle]="{ 'border-style': 'double' }"
     [class]="date.cssClass">
     <button
-      [id]="date.id"
       nz-button
       [title]="date.title">
       <i
@@ -39,8 +38,7 @@
     <nz-range-picker
       nzInline
       [ngModel]="date.field === 'mtime' ? selectedMtime : selectedCtime"
-      (ngModelChange)="onDateRangeChange(date.field, $event)"
-      ngDefaultControl></nz-range-picker>
+      (ngModelChange)="onDateRangeChange(date.field, $event)"></nz-range-picker>
   </nz-dropdown-menu>
   } @for (facet of facetDropdowns; track facet.field) { @if (facet.field === "owner" || (isLogin && hasIdFilter)) {
   <a
@@ -51,7 +49,6 @@
     [nzOverlayStyle]="{ 'overflow-y': 'scroll', 'max-height': '250px', 'border-style': 'double' }"
     [class]="facet.cssClass">
     <button
-      [id]="facet.id"
       nz-button
       [title]="facet.title">
       <i
@@ -67,7 +64,6 @@
       <li nz-menu-item>
         <label
           nz-checkbox
-          ngDefaultControl
           [(ngModel)]="entry.checked"
           (ngModelChange)="facet.field === 'owner' ? updateSelectedOwners() : updateSelectedIDs()"
           >{{ facetEntryLabel(entry) }}</label
@@ -84,7 +80,6 @@
     nzTrigger="click"
     [nzOverlayStyle]="{'border-style': 'double'}">
     <button
-      id="sortOperator"
       nz-button
       title="Operators">
       <i
@@ -104,7 +99,6 @@
           <li nz-menu-item>
             <label
               nz-checkbox
-              ngDefaultControl
               [(ngModel)]="operator.checked"
               (ngModelChange)="updateSelectedOperators()"
               >{{operator.userFriendlyName}}</label

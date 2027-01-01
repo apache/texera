@@ -18,7 +18,7 @@
 -->
 
 <div
-  *ngIf="entities && entities.length > 0"
+  *ngIf="entities.length > 0"
   class="results-container">
   <h2 class="results-title">{{ sectionTitle }}</h2>
   <div class="entity-cards">
@@ -35,8 +35,7 @@
         <texera-user-avatar
           [avatar]="entity.ownerAvatar"
           userColor="grey"
-          [userName]="entity.ownerName || ''"
-          nz-button>
+          [userName]="entity.ownerName || ''">
         </texera-user-avatar>
       </div>
       <ng-template #coverTemplate>

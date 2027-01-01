@@ -42,16 +42,12 @@ import {
 
 function makeUnit(over: ComputingUnitFixtureOverrides = {}): DashboardWorkflowComputingUnit {
   return makeDashboardComputingUnit({
-    metrics: { cpuUsage: "NaN", memoryUsage: "NaN" },
-    isOwner: false,
     ownerName: "alice",
     ...over,
     computingUnit: {
-      uid: 100,
       name: "cu",
       creationTime: 1_700_000_000_000,
       type: "kubernetes",
-      uri: "uri",
       ...(over.computingUnit ?? {}),
       resource: {
         cpuLimit: "2",
@@ -75,10 +71,8 @@ function withResource(over: Partial<WorkflowComputingUnitResourceLimit>): Comput
 
 function localUnit(cuid = 1): DashboardWorkflowComputingUnit {
   return makeLocalComputingUnit(cuid, {
-    metrics: { cpuUsage: "NaN", memoryUsage: "NaN" },
-    isOwner: false,
     ownerName: "alice",
-    computingUnit: { uid: 100, name: "cu", creationTime: 1_700_000_000_000, uri: "uri" },
+    computingUnit: { name: "cu", creationTime: 1_700_000_000_000 },
   });
 }
 
@@ -100,11 +94,6 @@ describe("AdminComputingUnitComponent", () => {
     vi.spyOn(service, "listAllComputingUnits").mockReturnValue(of([]));
     // Never answers, so the capacity panel stays hidden and adds no alert here.
     vi.spyOn(service, "getClusterCapacity").mockReturnValue(NEVER);
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-    fixture.destroy();
   });
 
   // `nz-table` adds a hidden measure row, so match on the owner cell every data row has.
@@ -155,7 +144,6 @@ describe("AdminComputingUnitComponent", () => {
       vi.useFakeTimers();
       vi.spyOn(TestBed.inject(NzMessageService), "error").mockReturnValue({} as any);
     });
-    afterEach(() => vi.useRealTimers());
 
     const failWith = (message: string) => throwError(() => new HttpErrorResponse({ error: { message }, status: 500 }));
     const shownError = () => TestBed.inject(NzMessageService).error;

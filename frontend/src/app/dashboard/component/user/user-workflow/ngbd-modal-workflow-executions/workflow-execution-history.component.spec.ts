@@ -45,14 +45,12 @@ function makeEntry(overrides: Partial<WorkflowExecutionsEntry>): WorkflowExecuti
     vId: 1,
     cuId: 1,
     whId: 1,
-    sId: 0,
     userName: "alice",
     avatar: "",
     name: "untitled",
     startingTime: 0,
     completionTime: 60000,
     status: 3,
-    result: "",
     bookmarked: false,
     logLocation: "",
     ...overrides,
@@ -187,9 +185,6 @@ describe("WorkflowExecutionHistoryComponent", () => {
   afterEach(() => {
     fixture?.nativeElement.remove();
     fixture?.destroy();
-    // restored so the shared module registry hands the next spec the real methods
-    generatePieChart.mockRestore();
-    generateBarChart.mockRestore();
   });
 
   describe("initialization and wid resolution", () => {

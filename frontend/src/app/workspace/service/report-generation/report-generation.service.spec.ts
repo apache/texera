@@ -298,7 +298,6 @@ describe("ReportGenerationService", () => {
     });
 
     afterEach(() => {
-      vi.restoreAllMocks();
       (URL as any).createObjectURL = originalCreate;
       (URL as any).revokeObjectURL = originalRevoke;
     });
@@ -431,7 +430,6 @@ describe("ReportGenerationService", () => {
       function startSnapshot(): void {
         started.push(
           service.generateWorkflowSnapshot("myflow").subscribe({
-            next: () => {},
             error: () => {},
           })
         );
@@ -456,8 +454,6 @@ describe("ReportGenerationService", () => {
         (globalThis as unknown as { XMLHttpRequest: unknown }).XMLHttpRequest = realXhr;
         (globalThis as unknown as { FileReader: unknown }).FileReader = realFileReader;
         started.forEach(subscription => subscription.unsubscribe());
-        // Two of these tests spy on console.error; without this the spy would outlive them.
-        vi.restoreAllMocks();
         editor.remove();
       });
 
@@ -541,12 +537,7 @@ describe("ReportGenerationService", () => {
       class InstantImage {
         public onload: (() => void) | null = null;
         public onerror: (() => void) | null = null;
-        private source = "";
-        get src(): string {
-          return this.source;
-        }
         set src(value: string) {
-          this.source = value;
           queueMicrotask(() => this.onload?.());
         }
       }
@@ -565,7 +556,6 @@ describe("ReportGenerationService", () => {
 
       afterEach(() => {
         (globalThis as unknown as { Image: unknown }).Image = realImage;
-        vi.restoreAllMocks();
         editor.remove();
       });
 

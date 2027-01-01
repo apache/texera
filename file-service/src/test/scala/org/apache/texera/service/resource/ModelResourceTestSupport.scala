@@ -21,6 +21,7 @@ package org.apache.texera.service.resource
 
 import org.apache.texera.auth.SessionUser
 import org.apache.texera.dao.MockTexeraDB
+import org.apache.texera.dao.TestRows.newUser
 import org.apache.texera.dao.jooq.generated.enums.{PrivilegeEnum, UserRoleEnum}
 import org.apache.texera.dao.jooq.generated.tables.daos.{ModelUserAccessDao, UserDao}
 import org.apache.texera.dao.jooq.generated.tables.pojos.{ModelUserAccess, User}
@@ -47,13 +48,8 @@ abstract class ModelResourceTestSupport(ownerUserName: String)
     with ResourceTestHelpers {
 
   /** A user named `name`, with email `<name>@test.com` and the given role. */
-  protected def mkUser(name: String, role: UserRoleEnum = UserRoleEnum.ADMIN): User = {
-    val user = new User
-    user.setName(name)
-    user.setEmail(s"$name@test.com")
-    user.setRole(role)
-    user
-  }
+  protected def mkUser(name: String, role: UserRoleEnum = UserRoleEnum.ADMIN): User =
+    newUser(name, role = role)
 
   protected val ownerUser: User = mkUser(ownerUserName)
 

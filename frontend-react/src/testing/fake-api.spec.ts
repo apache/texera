@@ -17,12 +17,11 @@
  * under the License.
  */
 
-// Minimal entry for the test-only build configuration. The unit-test
-// builder uses the buildTarget's `main` to seed the bundle graph; pointing
-// it at the real `main.ts` pulls AppModule (and every component declared
-// there) into the spec compile, surfacing template type-check failures
-// for components that no active spec actually references. This stub
-// keeps the bundle graph minimal so only the modules each spec imports
-// directly get compiled. Tests' Angular setup is provided by the unit-test
-// builder itself (TestBed init).
-export {};
+import { describe, it } from "vitest";
+
+describe("fakeApi", () => {
+  // it.fails passes only when the test fails. The body does not, so this is the check in setup.ts that runs after it.
+  it.fails("fails a test that sends a request without an answer", async () => {
+    await fetch("/api/dataset/list");
+  });
+});

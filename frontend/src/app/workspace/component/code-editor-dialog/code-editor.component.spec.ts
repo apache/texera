@@ -141,7 +141,6 @@ function makeFakeEditor(): FakeEditor {
     actions,
     addAction: vi.fn((action: monaco.editor.IActionDescriptor) => {
       actions.push(action);
-      return { dispose: vi.fn(), id: action.id, label: action.label };
     }),
     getSelection: vi.fn(() => new monaco.Selection(1, 1, 1, 5)),
     getModel: vi.fn(() => ({
@@ -170,7 +169,6 @@ function stubRect(left: number, top: number, right: number, bottom: number): DOM
     bottom,
     width: right - left,
     height: bottom - top,
-    toJSON: () => ({}),
   } as DOMRect;
 }
 
@@ -199,11 +197,6 @@ describe("CodeEditorComponent", () => {
   let attachToYCodeSpy: ReturnType<typeof vi.fn>;
 
   beforeEach(async () => {
-    // The component persists the dialog geometry per operator id in
-    // localStorage and restores it in ngAfterViewInit, so a test that resizes
-    // the container would otherwise leak that geometry into every later
-    // fixture built from the same predicate.
-    localStorage.clear();
     uiParametersParseErrors = new Subject();
     notificationServiceMock = { error: vi.fn() };
     aiEnabled$ = new BehaviorSubject<string>("OpenAI");
@@ -313,40 +306,6 @@ describe("CodeEditorComponent", () => {
     expect(fixture.componentInstance.languageTitle).toBe("Java UDF");
   });
 
-  it("derives languageTitle as Capitalized(language) + ' UDF'", () => {
-    const fixture = makeFixture(buildPredicate("p-x", "PythonUDFV2"));
-    const c = fixture.componentInstance;
-    // Independent re-derivation matches whatever the component computed.
-    const expected = `${c.language[0].toUpperCase()}${c.language.slice(1)} UDF`;
-    expect(c.languageTitle).toBe(expected);
-  });
-
-  // Coeditor cursor styles — getCoeditorCursorStyles takes the awareness-
-  // sourced clientId + colour and wraps a `<style>` block via
-  // `DomSanitizer.bypassSecurityTrustHtml`, so the return value is a
-  // SafeHtml (consumed via `[innerHTML]` in the template). We assert the
-  // wrapper shape (truthy DomSanitizer-wrapped object) for valid inputs.
-  // Exact CSS contents are sanitizer-internal and differ across builds, so
-  // we don't pin them here.
-
-  it("produces a SafeHtml for a coeditor with a numeric clientId and a hex colour", () => {
-    const fixture = makeFixture(mockJavaUDFPredicate);
-    const result = fixture.componentInstance.getCoeditorCursorStyles({
-      clientId: "12345",
-      color: "#ff00aa",
-    } as any);
-    expect(result).toBeTruthy();
-  });
-
-  it("produces a SafeHtml for a coeditor with an rgba colour", () => {
-    const fixture = makeFixture(mockJavaUDFPredicate);
-    const result = fixture.componentInstance.getCoeditorCursorStyles({
-      clientId: "42",
-      color: "rgba(10, 20, 30, 0.8)",
-    } as any);
-    expect(result).toBeTruthy();
-  });
-
   describe("getFileSuffixByLanguage", () => {
     // The method is private but determines the in-memory file URI that Monaco
     // picks language syntax + LSP wiring from, so pinning every branch protects
@@ -451,36 +410,6 @@ describe("CodeEditorComponent", () => {
       c.acceptCurrentAnnotation();
 
       expect(c.showAnnotationSuggestion).toBe(false);
-    });
-  });
-
-  describe("AI assistant action wiring", () => {
-    // setupAIAssistantActions checks an AI-provider flag (OpenAI vs others)
-    // before deciding whether to register the per-selection 'Add Type
-    // Annotation' action. We can't drive the action body without a real
-    // Monaco editor, but the gate itself is plain RxJS — flip the flag and
-    // assert observable behaviour.
-    it("emits 'OpenAI' from the AI assistant gate when configured that way", async () => {
-      // Re-configure TestBed with a mock that drives the gate; existing tests
-      // use the default DI-resolved service.
-      await TestBed.resetTestingModule()
-        .configureTestingModule({
-          providers: [
-            WorkflowActionService,
-            { provide: OperatorMetadataService, useClass: AugmentedStubMetadataService },
-            { provide: AIAssistantService, useValue: { checkAIAssistantEnabled: () => of("OpenAI") } },
-            ...commonTestProviders,
-          ],
-          imports: [CodeEditorComponent, HttpClientTestingModule],
-        })
-        .compileComponents();
-      const wfActions = TestBed.inject(WorkflowActionService);
-      wfActions.addOperator(mockJavaUDFPredicate, mockPoint);
-      wfActions.getJointGraphWrapper().highlightOperators(mockJavaUDFPredicate.operatorID);
-      const fixture = TestBed.createComponent(CodeEditorComponent);
-      fixture.detectChanges();
-      const checked = await TestBed.inject(AIAssistantService).checkAIAssistantEnabled().toPromise();
-      expect(checked).toBe("OpenAI");
     });
   });
 

@@ -221,17 +221,14 @@ class FlowControlSpec extends AnyFlatSpec {
     assert(fc.isOverloaded)
 
     // Now alternately restore credit one message at a time and drain.
-    var seen = 0L
     stashed.foreach { _ =>
       fc.updateQueuedCredit(maxBytes - msgSize) // 1 message worth of credit
       val out = fc.getMessagesToSend.toList
       assert(out.size == 1)
-      seen += 1
       // Reset queued back to maxBytes so inflight is the only buffer
       fc.decreaseInflightCredit(msgSize)
       fc.updateQueuedCredit(maxBytes)
     }
-    assert(seen == stashed.size)
   }
 
   "FlowControl.updateQueuedCredit" should "accept a zero queued credit (reset back to full)" in {

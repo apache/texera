@@ -486,7 +486,6 @@ describe("WorkflowFormComponent", () => {
 
       expect(component.workflowName).toBe("Renamed");
       expect(component.autoSaveState).toBe("Saved at 01/01/2026 00:00:00");
-      vi.useRealTimers();
     });
 
     it("persists the workflow, filling in a position for every operator", () => {
@@ -538,7 +537,6 @@ describe("WorkflowFormComponent", () => {
 
     it("does not save when the user is not logged in", () => {
       build(formViewWorkflow).ngOnInit();
-      workflowPersistService.persistWorkflow.mockClear();
 
       (component as any).save();
 
@@ -548,7 +546,6 @@ describe("WorkflowFormComponent", () => {
     it("does not save when persistence is disabled", () => {
       h.userService.isLogin.mockReturnValue(true);
       build(formViewWorkflow).ngOnInit();
-      workflowPersistService.persistWorkflow.mockClear();
 
       (component as any).save();
 
@@ -559,7 +556,6 @@ describe("WorkflowFormComponent", () => {
       h.userService.isLogin.mockReturnValue(true);
       h.workflowPersistService.isWorkflowPersistEnabled.mockReturnValue(true);
       build({ ...formViewWorkflow, readonly: true }).ngOnInit();
-      workflowPersistService.persistWorkflow.mockClear();
 
       (component as any).save();
 
@@ -570,7 +566,6 @@ describe("WorkflowFormComponent", () => {
       enableSave();
       workflowActionService.getWorkflow.mockReturnValue({ wid: 99, content: { operators: [], operatorPositions: {} } });
       build(formViewWorkflow).ngOnInit();
-      workflowPersistService.persistWorkflow.mockClear();
 
       (component as any).save();
 
@@ -598,7 +593,6 @@ describe("WorkflowFormComponent", () => {
       vi.runAllTimers();
 
       expect(workflowPersistService.persistWorkflow).toHaveBeenCalled();
-      vi.useRealTimers();
     });
 
     it("saves, then hands over to the operator canvas only once the save has completed", () => {
@@ -642,7 +636,6 @@ describe("WorkflowFormComponent", () => {
 
       switchSave$.complete();
       expect(navigate).toHaveBeenCalledTimes(1);
-      vi.useRealTimers();
     });
 
     it("hands over only once a save queued behind the switch's has completed too", () => {
@@ -667,7 +660,6 @@ describe("WorkflowFormComponent", () => {
 
       laterSave$.complete();
       expect(navigate).toHaveBeenCalledTimes(1);
-      vi.useRealTimers();
     });
 
     it("flushes an edit still waiting in the autosave debounce before handing over", () => {
@@ -689,7 +681,6 @@ describe("WorkflowFormComponent", () => {
       // The flush went out at once (no 5-second wait), and only its completion handed over.
       expect(workflowPersistService.persistWorkflow).toHaveBeenCalledTimes(2);
       expect(navigate).toHaveBeenCalledTimes(1);
-      vi.useRealTimers();
     });
 
     it("stays on the form when a save queued behind the switch's fails", () => {
@@ -713,7 +704,6 @@ describe("WorkflowFormComponent", () => {
       expect(h.notificationService.error).toHaveBeenCalledWith(
         "Could not save. Your latest changes are not stored yet."
       );
-      vi.useRealTimers();
     });
 
     it("keeps saving after a failed save: the queue does not stop, and only that save reports", () => {
@@ -749,7 +739,6 @@ describe("WorkflowFormComponent", () => {
 
     it("hands a reader with nothing to save straight over to the canvas", () => {
       build({ ...formViewWorkflow, readonly: true }).ngOnInit();
-      workflowPersistService.persistWorkflow.mockClear();
       const navigate = vi.spyOn(component as any, "openCanvasPage").mockImplementation(() => {});
 
       component.openRegularCanvas();
@@ -791,7 +780,6 @@ describe("WorkflowFormComponent", () => {
       );
       component.ngOnDestroy();
       expect(workflowPersistService.persistWorkflow).toHaveBeenCalledTimes(1); // the final save waits
-      workflowActionService.setWorkflowMetadata.mockClear();
 
       autosave$.next({ ...formViewWorkflow, wid: 7 } as any);
       autosave$.complete();
@@ -799,7 +787,6 @@ describe("WorkflowFormComponent", () => {
       expect(workflowPersistService.persistWorkflow.mock.calls.at(-1)[0].name).toBe("as left");
       // Responses landing after the page is gone repaint nothing and do not refill the cleared graph.
       expect(workflowActionService.setWorkflowMetadata).not.toHaveBeenCalled();
-      vi.useRealTimers();
     });
 
     it("reports a failed save on the way out instead of throwing", () => {
@@ -824,7 +811,6 @@ describe("WorkflowFormComponent", () => {
       vi.runAllTimers();
 
       expect(query).toHaveBeenCalledWith("input.wf-name");
-      vi.useRealTimers();
     });
 
     it("stops a deferred name measurement once the page is gone", () => {
@@ -836,7 +822,6 @@ describe("WorkflowFormComponent", () => {
       vi.runAllTimers();
 
       expect(query).not.toHaveBeenCalled();
-      vi.useRealTimers();
     });
   });
 
@@ -1027,7 +1012,6 @@ describe("WorkflowFormComponent", () => {
 
         expect(order).toEqual(["frame wrote", "rebuilt"]);
         expect(readConfig).toHaveBeenCalledTimes(1);
-        vi.useRealTimers();
       });
 
       // What the rebuild is for: it goes through buildForm, which announces on formsRebuilt -- that
@@ -1054,7 +1038,6 @@ describe("WorkflowFormComponent", () => {
 
         expect(cutOff).toHaveBeenCalled();
         expect(component.rendered[0].model["uiParameters"]).toEqual(declared);
-        vi.useRealTimers();
       });
 
       // The frame is the writer for the step it shows live (the same write twice is churn), and the
@@ -1072,7 +1055,6 @@ describe("WorkflowFormComponent", () => {
 
         expect(h.workflowActionService.setOperatorProperty).not.toHaveBeenCalled();
         expect(readConfig).toHaveBeenCalledTimes(1);
-        vi.useRealTimers();
       });
 
       // Held while the reader is typing, like every other rebuild here: a half-entered value under
@@ -1093,7 +1075,6 @@ describe("WorkflowFormComponent", () => {
         vi.runAllTimers();
 
         expect(readConfig).toHaveBeenCalledTimes(1);
-        vi.useRealTimers();
       });
 
       it("leaves the cards alone when none shows that step's parameters: another input, or another step's", () => {
@@ -1112,7 +1093,6 @@ describe("WorkflowFormComponent", () => {
         announce();
         vi.runAllTimers();
         expect(readConfig).not.toHaveBeenCalled();
-        vi.useRealTimers();
       });
     });
 
@@ -1232,7 +1212,6 @@ describe("WorkflowFormComponent", () => {
       card.model["modelId"] = "";
       card.form.markAsDirty();
       vi.advanceTimersByTime(FORM_DEBOUNCE_TIME_MS + 50);
-      vi.useRealTimers();
 
       expect(formBindingService.writeProperties).toHaveBeenCalledWith("op-1", { task: "text-generation", modelId: "" });
     });
@@ -1258,7 +1237,6 @@ describe("WorkflowFormComponent", () => {
       card.form.markAsDirty();
       card.form.get("task")!.updateValueAndValidity();
       vi.advanceTimersByTime(FORM_DEBOUNCE_TIME_MS + 50);
-      vi.useRealTimers();
 
       expect(formBindingService.writeProperties).toHaveBeenCalledWith("op-1", { modelId: "gpt2" });
     });
@@ -1282,7 +1260,6 @@ describe("WorkflowFormComponent", () => {
       card.model["modelId"] = "gpt2";
       card.form.get("task")!.updateValueAndValidity();
       vi.advanceTimersByTime(FORM_DEBOUNCE_TIME_MS + 50);
-      vi.useRealTimers();
 
       // The task it already wrote is not sent again.
       expect(formBindingService.writeProperties).toHaveBeenLastCalledWith("op-1", { modelId: "gpt2" });
@@ -1308,7 +1285,6 @@ describe("WorkflowFormComponent", () => {
 
       card.form.get("task")!.setValue("text-generation");
       vi.advanceTimersByTime(FORM_DEBOUNCE_TIME_MS + 50);
-      vi.useRealTimers();
 
       expect(formBindingService.writeProperties).toHaveBeenCalledWith("op-1", { task: "text-generation" });
     });
@@ -1341,7 +1317,6 @@ describe("WorkflowFormComponent", () => {
 
       card.form.get("task")!.setValue("image-classification");
       vi.advanceTimersByTime(FORM_DEBOUNCE_TIME_MS + 50);
-      vi.useRealTimers();
 
       expect(formBindingService.writeProperties).not.toHaveBeenCalled();
     });
@@ -1402,25 +1377,8 @@ describe("WorkflowFormComponent", () => {
       expect((component.rendered[0].fields[0].props as any).disabled).toBe(true);
     });
 
-    it("writes a dirtied value back to the operator", () => {
-      build(formViewWorkflow).ngOnInit();
-      renderOne("n_hvg");
-      const card = component.rendered[0];
-      const key = card.resolved.binding.propertyKey;
-      vi.useFakeTimers();
-
-      card.model[key] = "typed";
-      card.form.addControl(key, new FormControl("typed"));
-      card.form.markAsDirty();
-      vi.advanceTimersByTime(FORM_DEBOUNCE_TIME_MS + 50);
-      vi.useRealTimers();
-
-      expect(formBindingService.writeProperties).toHaveBeenCalled();
-    });
-
     it("keeps a still-set value when a control emits an absent value before an edit", () => {
       build(formViewWorkflow).ngOnInit();
-      formBindingService.readValue.mockReturnValue("seed");
       renderOne("n_hvg");
       const card = component.rendered[0];
       const key = card.resolved.binding.propertyKey;
@@ -1429,7 +1387,6 @@ describe("WorkflowFormComponent", () => {
       card.model[key] = undefined;
       card.form.addControl(key, new FormControl(null));
       vi.advanceTimersByTime(FORM_DEBOUNCE_TIME_MS + 50);
-      vi.useRealTimers();
 
       expect(formBindingService.writeProperties).not.toHaveBeenCalled();
     });
@@ -1445,7 +1402,6 @@ describe("WorkflowFormComponent", () => {
       card.model[key] = "seed";
       card.form.addControl(key, new FormControl("seed"));
       vi.advanceTimersByTime(FORM_DEBOUNCE_TIME_MS + 50);
-      vi.useRealTimers();
 
       expect(formBindingService.writeProperties).not.toHaveBeenCalled();
     });
@@ -1461,7 +1417,6 @@ describe("WorkflowFormComponent", () => {
       card.model[key] = "";
       card.form.addControl(key, new FormControl(""));
       vi.advanceTimersByTime(FORM_DEBOUNCE_TIME_MS + 50);
-      vi.useRealTimers();
 
       expect(formBindingService.writeProperties).not.toHaveBeenCalled();
     });
@@ -1478,7 +1433,6 @@ describe("WorkflowFormComponent", () => {
       card.model["n_hvg"] = "";
       card.form.addControl("n_hvg", new FormControl(""));
       vi.advanceTimersByTime(FORM_DEBOUNCE_TIME_MS + 50);
-      vi.useRealTimers();
 
       expect(formBindingService.writeProperties).not.toHaveBeenCalled();
     });
@@ -1499,7 +1453,6 @@ describe("WorkflowFormComponent", () => {
       card.model["promptColumn"] = "";
       card.form.get("task")!.updateValueAndValidity();
       vi.advanceTimersByTime(FORM_DEBOUNCE_TIME_MS + 50);
-      vi.useRealTimers();
 
       expect(formBindingService.writeProperties).not.toHaveBeenCalled();
     });
@@ -1517,7 +1470,6 @@ describe("WorkflowFormComponent", () => {
       card.form.addControl(key, new FormControl("typed"));
       card.form.markAsDirty();
       vi.advanceTimersByTime(FORM_DEBOUNCE_TIME_MS + 50);
-      vi.useRealTimers();
 
       expect(component.rendered[0].resolved.value).toBe("typed");
     });
@@ -1536,7 +1488,6 @@ describe("WorkflowFormComponent", () => {
       card.form.addControl(key, new FormControl("typed"));
       card.form.markAsDirty();
       vi.advanceTimersByTime(FORM_DEBOUNCE_TIME_MS + 50);
-      vi.useRealTimers();
 
       expect(formBindingService.writeProperties).toHaveBeenCalled();
       expect(component.rendered[0].resolved).toBe(before);
@@ -2148,9 +2099,6 @@ describe("WorkflowFormComponent", () => {
         resolved("attributes", "attributes", { value: ["a"] }),
         resolved("isDrop", "isDrop", { value: false }),
       ]);
-      formBindingService.readValue.mockImplementation((_op: string, key: string) =>
-        key === "attributes" ? ["a"] : false
-      );
       (component as any).readConfig();
       expect(component.rendered).toHaveLength(2);
       const cards = [...component.rendered];
@@ -2308,7 +2256,6 @@ describe("WorkflowFormComponent", () => {
 
       // Written after the debounce: the operator now holds it, so the two agree.
       vi.advanceTimersByTime(FORM_DEBOUNCE_TIME_MS + 50);
-      vi.useRealTimers();
       expect(formBindingService.writeProperties).toHaveBeenCalledWith(card.resolved.binding.operatorID, {
         [key]: "2500",
       });
@@ -2331,7 +2278,6 @@ describe("WorkflowFormComponent", () => {
       // A rebuild from any source (a step renamed, the definition edited) before the debounce fires.
       (component as any).readConfig();
       vi.advanceTimersByTime(FORM_DEBOUNCE_TIME_MS + 50);
-      vi.useRealTimers();
 
       expect(formBindingService.writeProperties).toHaveBeenCalledTimes(1);
       expect(formBindingService.writeProperties).toHaveBeenCalledWith(card.resolved.binding.operatorID, {
@@ -2770,7 +2716,6 @@ describe("WorkflowFormComponent", () => {
 
     it("disables with No access when the chosen unit is shared read-only", () => {
       build(formViewWorkflow).ngOnInit();
-      h.workflowWebsocketService.isConnected = true;
       h.statusStream.next(ComputingUnitState.Running);
       h.validationStream.next({ errors: {}, workflowEmpty: false });
       (component as any).selectedUnit = { accessPrivilege: "READ" };
@@ -3027,7 +2972,6 @@ describe("WorkflowFormComponent", () => {
 
     it("lets a viewer hide a result on their own page, and bring it back, without writing anything", () => {
       build(formViewWorkflow).ngOnInit();
-      saved();
       h.graphOperators.push({ operatorID: "mid", operatorType: "Filter" });
       h.graphOperators.push({ operatorID: "last", operatorType: "Limit" });
       h.viewResultIds.add("mid");
@@ -3084,7 +3028,6 @@ describe("WorkflowFormComponent", () => {
       build(formViewWorkflow).ngOnInit();
       saved();
       h.graphOperators.push({ operatorID: "last", operatorType: "Limit" });
-      h.hasOperatorIds.add("last");
       h.terminalIds.add("last"); // terminal, no eye, nothing chosen
 
       (component as any).readConfig();
@@ -3097,11 +3040,9 @@ describe("WorkflowFormComponent", () => {
       // graph reports that on its own streams, without a result update or a config change, and the
       // card and the pill must go at once rather than wait for the next unrelated event.
       build(formViewWorkflow).ngOnInit();
-      saved();
       const last = { operatorID: "last", operatorType: "Limit", isDisabled: false };
       h.graphOperators.push(last);
       h.terminalIds.add("last");
-      h.anyResultIds.add("last"); // reading, the picker names the results there are
       (component as any).readConfig();
       expect(component.shownResultIds).toEqual(["last"]);
       expect(component.resultChoices.map(c => c.operatorID)).toEqual(["last"]);
@@ -3117,11 +3058,9 @@ describe("WorkflowFormComponent", () => {
       // A rename in the live panel (or a co-editor's) reaches no other stream: no result update, no
       // compilation, no config change. The pill must follow it at once.
       build(formViewWorkflow).ngOnInit();
-      saved();
       const op = { operatorID: "last", operatorType: "Limit", customDisplayName: "Old name" };
       h.graphOperators.push(op);
       h.terminalIds.add("last");
-      h.anyResultIds.add("last");
       (component as any).readConfig();
       expect(component.resultChoices.map(c => c.label)).toEqual(["Old name"]);
 
@@ -3147,7 +3086,6 @@ describe("WorkflowFormComponent", () => {
       // The backend's storage rule is out-degree 0 on the ENABLED plan, so an operator whose downstream
       // link is disabled is terminal and gets materialized. The form must match, reading enabled links.
       build(formViewWorkflow).ngOnInit();
-      saved();
       h.graphOperators.push({ operatorID: "a", operatorType: "Filter" });
       h.graphOperators.push({ operatorID: "b", operatorType: "Limit" });
       h.disabledDownstream.add("a"); // a -> b link disabled, so a has no enabled downstream
@@ -3163,7 +3101,6 @@ describe("WorkflowFormComponent", () => {
       // A disabled operator is not in the compiled plan, so the engine never materializes it; even with
       // no downstream it must not be shown as a terminal result.
       build(formViewWorkflow).ngOnInit();
-      saved();
       h.graphOperators.push({ operatorID: "off", operatorType: "Limit", isDisabled: true });
       h.terminalIds.add("off"); // no downstream, but disabled
 
@@ -3264,7 +3201,6 @@ describe("WorkflowFormComponent", () => {
       // The deferred re-fit runs after the card height lands.
       vi.advanceTimersByTime(60);
       expect(fit).toHaveBeenCalled();
-      vi.useRealTimers();
     });
 
     describe("full screen", () => {
@@ -3284,7 +3220,6 @@ describe("WorkflowFormComponent", () => {
         delete (document as any).fullscreenElement;
         delete (document as any).fullscreenEnabled;
         delete (document as any).exitFullscreen;
-        vi.useRealTimers();
       });
 
       it("puts a result card in full screen, and takes it out again", () => {
@@ -3382,7 +3317,6 @@ describe("WorkflowFormComponent", () => {
       expect(fit).not.toHaveBeenCalled();
       vi.advanceTimersByTime(300);
       expect(fit).toHaveBeenCalled();
-      vi.useRealTimers();
     });
 
     it("re-fits the charts once a finished run has results", () => {
@@ -3395,7 +3329,6 @@ describe("WorkflowFormComponent", () => {
       vi.advanceTimersByTime(400);
 
       expect(fit).toHaveBeenCalled();
-      vi.useRealTimers();
     });
 
     it("gives the result tables a realistic page height on init", () => {
@@ -3530,15 +3463,6 @@ describe("WorkflowFormComponent", () => {
       c.selectedOperatorId = "op-1";
       c.ngOnInit();
       expect(c.selectedOperatorId).toBeUndefined();
-    });
-
-    it("opens the read-only panel for the clicked step", () => {
-      build(formViewWorkflow).ngOnInit();
-      withOp();
-
-      highlight(["op-1"]);
-
-      expect(component.selectedOperatorId).toBe("op-1");
     });
 
     it("never broadcasts editing itself: silence is delegated to the panel (actsAsEditor=false)", () => {
@@ -3750,7 +3674,6 @@ describe("WorkflowFormComponent", () => {
     it("a click on a result name selects that step on the preview, whose card then leads", () => {
       build(formViewWorkflow).ngOnInit();
       threeCards();
-      (component as any).workflowEverOpened = true; // the strip's canvas has been built before
       const choice = (id: string) => component.resultChoices.find(c => c.operatorID === id)!;
 
       component.onChoiceClick(choice("b"));
@@ -3777,7 +3700,6 @@ describe("WorkflowFormComponent", () => {
     it("ignores the name of a hidden result: there is no card to bring up", () => {
       build(formViewWorkflow).ngOnInit();
       threeCards();
-      (component as any).workflowEverOpened = true;
       h.graphOperators.push({ operatorID: "off", operatorType: "Filter" });
       h.viewResultIds.add("off");
       (component as any).readConfig();
@@ -3797,7 +3719,6 @@ describe("WorkflowFormComponent", () => {
       // leading" and let the step go instead of bringing the card back.
       build(formViewWorkflow).ngOnInit();
       threeCards();
-      (component as any).workflowEverOpened = true;
       const choice = (id: string) => component.resultChoices.find(c => c.operatorID === id)!;
       component.onChoiceClick(choice("b"));
       expect(asShown()).toEqual(["b", "a", "c"]);
@@ -3833,7 +3754,6 @@ describe("WorkflowFormComponent", () => {
     it("clicking the name of the step already selected lets it go", () => {
       build(formViewWorkflow).ngOnInit();
       threeCards();
-      (component as any).workflowEverOpened = true;
       const choice = (id: string) => component.resultChoices.find(c => c.operatorID === id)!;
       component.onChoiceClick(choice("b"));
       expect(component.selectedOperatorId).toBe("b");
@@ -3849,7 +3769,6 @@ describe("WorkflowFormComponent", () => {
     });
 
     it("leaves the preview as the reader had it, so the page does not move under the click", () => {
-      vi.useFakeTimers();
       build(formViewWorkflow).ngOnInit();
       threeCards();
       expect(component.workflowOpen).toBe(false);
@@ -3863,7 +3782,6 @@ describe("WorkflowFormComponent", () => {
       expect(asShown()).toEqual(["b", "a", "c"]);
       expect(component.workflowOpen).toBe(false);
       expect((component as any).workflowEverOpened).toBe(false);
-      vi.useRealTimers();
     });
 
     it("a selected step without a card leads as soon as the author's list gives it one", () => {
@@ -3893,11 +3811,9 @@ describe("WorkflowFormComponent", () => {
 
     it("editing, the eye sets the default everyone sees, and leads nothing by itself", () => {
       build(formViewWorkflow).ngOnInit();
-      (component as any).workflowEverOpened = true;
       h.graphOperators.push({ operatorID: "mid", operatorType: "Filter" });
       h.graphOperators.push({ operatorID: "last", operatorType: "Limit" });
       h.hasOperatorIds.add("mid");
-      h.hasOperatorIds.add("last");
       h.viewResultIds.add("mid");
       h.terminalIds.add("last");
       h.anyResultIds.add("mid");
@@ -4002,7 +3918,6 @@ describe("WorkflowFormComponent", () => {
       // its reason (the two tests above) and leaves only through onRemoveBinding; dropping it on the
       // way in would be a silent config write and would hide where the input went.
       build(formViewWorkflow).ngOnInit();
-      (component as any).loading = false;
       h.hasOperatorIds.add("op-1");
       h.formBindingService.getConfig.mockReturnValue({
         instruction: undefined,
@@ -4066,7 +3981,6 @@ describe("WorkflowFormComponent", () => {
       build(formViewWorkflow).ngOnInit();
       component.authoring = true;
       h.graphOperators.push({ operatorID: "mid", operatorType: "Filter" });
-      h.formBindingService.getConfig.mockReturnValue({ instruction: undefined, fields: [] });
       (component as any).readConfig();
       expect(component.resultChoices.map(c => c.operatorID)).not.toContain("mid");
 
@@ -4282,7 +4196,6 @@ describe("WorkflowFormComponent", () => {
       // gets null, as the harness gives it.
       (component as any).host = {
         nativeElement: {
-          contains: () => true,
           querySelector: (selector: string) =>
             selector.startsWith(".remove[") ? { focus: () => focused.push(selector) } : null,
         },

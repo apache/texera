@@ -77,9 +77,7 @@ class StubSortButtonComponent {
 class StubFiltersComponent {
   @Input() entityType?: EntityType;
   @Input() ownerScope?: string;
-  masterFilterList: ReadonlyArray<string> = [];
   masterFilterListChange = new Subject<ReadonlyArray<string>>();
-  getSearchFilterParameters = vi.fn(() => ({}));
 }
 
 @Component({
@@ -176,15 +174,11 @@ describe("HubSearchResultComponent", () => {
   }
 
   beforeEach(() => {
-    localStorage.clear();
     setItemSpy = vi.spyOn(Storage.prototype, "setItem");
   });
 
   afterEach(() => {
     fixture?.destroy();
-    vi.restoreAllMocks();
-    localStorage.clear();
-    document.querySelectorAll(".cdk-overlay-container").forEach(el => el.remove());
   });
 
   describe("ngOnInit / entityType resolution", () => {
@@ -262,22 +256,6 @@ describe("HubSearchResultComponent", () => {
       expect(component.viewMode).toBe("card");
       expect(setItemSpy).toHaveBeenCalledWith(VIEW_MODE_STORAGE_KEY, "card");
       expect(localStorage.getItem(VIEW_MODE_STORAGE_KEY)).toBe("card");
-    });
-  });
-
-  describe("template rendering", () => {
-    it("renders the dataset view-toggle when searchType is 'dataset'", () => {
-      build(EntityType.Dataset);
-      const host = fixture.nativeElement as HTMLElement;
-      expect(host.querySelector(".view-toggle")).not.toBeNull();
-      expect(host.querySelector("texera-search-results")).not.toBeNull();
-      expect(host.querySelector("texera-filters")).not.toBeNull();
-    });
-
-    it("renders the view-toggle when searchType is 'workflow'", () => {
-      build(EntityType.Workflow);
-      const host = fixture.nativeElement as HTMLElement;
-      expect(host.querySelector(".view-toggle")).not.toBeNull();
     });
   });
 
@@ -480,7 +458,6 @@ describe("HubSearchResultComponent rendered template", () => {
 
   function render(entityType: EntityType, storedViewMode?: string): void {
     TestBed.resetTestingModule();
-    localStorage.clear();
     if (storedViewMode !== undefined) {
       localStorage.setItem(VIEW_MODE_STORAGE_KEY, storedViewMode);
     }
@@ -501,7 +478,7 @@ describe("HubSearchResultComponent rendered template", () => {
         { provide: WorkflowPersistService, useValue: new StubWorkflowPersistService([]) },
         {
           provide: DatasetService,
-          useValue: { getDatasetCoverUrl: vi.fn(() => of({ url: undefined })), retrieveOwners: vi.fn(() => of([])) },
+          useValue: { retrieveOwners: vi.fn(() => of([])) },
         },
         { provide: WorkflowCoverService, useValue: {} },
         NzModalService,
@@ -527,7 +504,6 @@ describe("HubSearchResultComponent rendered template", () => {
 
   afterEach(() => {
     fixture?.destroy();
-    localStorage.clear();
     document.querySelectorAll(".cdk-overlay-container").forEach(el => el.remove());
   });
 

@@ -317,18 +317,16 @@ object TestUtils {
     * terminal-port outputs once the run completes. Shared by ReconfigurationSpec
     * (pure-Scala) and ReconfigurationIntegrationSpec (Python-tagged), so an
     * earlier in-spec copy doesn't drift between the two as new e2e specs
-    * land. The caller passes its own `system` (TestKit) and `ctx`
-    * (WorkflowContext) since both are tied to the spec lifecycle.
+    * land. The caller passes its own `system` (TestKit) and a `workflow` built
+    * with its own context, since the system and the context are tied to the spec
+    * lifecycle.
     */
   def shouldReconfigure(
       system: ActorSystem,
-      ctx: WorkflowContext,
-      operators: List[LogicalOp],
-      links: List[LogicalLink],
+      workflow: Workflow,
       targetOps: Seq[LogicalOp],
       newOpExecInitInfo: OpExecInitInfo
   ): Map[OperatorIdentity, List[Tuple]] = {
-    val workflow = buildWorkflow(operators, links, ctx)
     val client = new AmberClient(
       system,
       workflow.context,

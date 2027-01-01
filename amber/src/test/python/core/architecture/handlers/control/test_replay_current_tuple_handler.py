@@ -69,23 +69,15 @@ class TestRetryCurrentTupleHandler:
         assert chained == [{"col": "current"}, {"col": "next"}]
 
     def test_resumes_user_and_exception_pause_in_order(self, running_handler):
+        # Unlike WorkerDebugCommandHandler, retry only releases USER and
+        # EXCEPTION pauses — DEBUG_PAUSE must remain in effect so an active
+        # debugging session is not silently dropped.
         asyncio.run(running_handler.retry_current_tuple(EmptyRequest()))
         actual = [
             call.args[0]
             for call in running_handler.context.pause_manager.resume.call_args_list
         ]
         assert actual == [PauseType.USER_PAUSE, PauseType.EXCEPTION_PAUSE]
-
-    def test_does_not_resume_debug_pause(self, running_handler):
-        # Unlike WorkerDebugCommandHandler, retry only releases USER and
-        # EXCEPTION pauses — DEBUG_PAUSE must remain in effect so an active
-        # debugging session is not silently dropped.
-        asyncio.run(running_handler.retry_current_tuple(EmptyRequest()))
-        resumed = {
-            call.args[0]
-            for call in running_handler.context.pause_manager.resume.call_args_list
-        }
-        assert PauseType.DEBUG_PAUSE not in resumed
 
     def test_no_op_when_state_is_completed(self):
         completed_handler = _build_handler(

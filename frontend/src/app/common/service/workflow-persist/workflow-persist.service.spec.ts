@@ -161,7 +161,6 @@ describe("WorkflowPersistService", () => {
 
     afterEach(() => {
       httpTestingController.verify();
-      vi.restoreAllMocks();
     });
 
     it("persistWorkflow POSTs the serialized body and parses the response content", () => {
@@ -390,7 +389,6 @@ describe("WorkflowPersistService", () => {
 
       const req = httpTestingController.expectOne(`${API}/${WORKFLOW_PERSIST_URL}`);
       expect("isPublic" in req.request.body).toBe(false);
-      req.flush({ wid: 1, name: "broken", content: '{"operators":[]}' });
     });
 
     it("persistWorkflow filters out a null response so no value is emitted", () => {
@@ -434,12 +432,10 @@ describe("WorkflowPersistService", () => {
         content: JSON.stringify(content),
         defaultView: DefaultView.FORM,
       });
-      withView.flush({ workflow: { wid: 1 } } as unknown as DashboardWorkflow);
 
       service.createWorkflow(content, "no view").subscribe();
       const withoutView = httpTestingController.expectOne(`${API}/${WORKFLOW_CREATE_URL}`);
       expect(withoutView.request.body).toEqual({ name: "no view", content: JSON.stringify(content) });
-      withoutView.flush({ workflow: { wid: 2 } } as unknown as DashboardWorkflow);
     });
 
     it("createWorkflow filters out a null response so no value is emitted", () => {
@@ -555,7 +551,6 @@ describe("WorkflowPersistService", () => {
       const req = httpTestingController.expectOne(`${API}/${WORKFLOW_BASE_URL}/public/17`);
       expect(req.request.method).toBe("PUT");
       expect(req.request.body).toBeNull();
-      req.flush(null);
     });
 
     it("updateWorkflowIsPublished PUTs to the private url when unpublishing", () => {
@@ -564,7 +559,6 @@ describe("WorkflowPersistService", () => {
       const req = httpTestingController.expectOne(`${API}/${WORKFLOW_BASE_URL}/private/18`);
       expect(req.request.method).toBe("PUT");
       expect(req.request.body).toBeNull();
-      req.flush(null);
     });
 
     it("setWorkflowPersistFlag toggles the value read by isWorkflowPersistEnabled", () => {
@@ -666,7 +660,6 @@ describe("WorkflowPersistService", () => {
       const req = httpTestingController.expectOne(`${API}/${WORKFLOW_SET_DEFAULT_VIEW_URL}/31`);
       expect(req.request.method).toBe("PUT");
       expect(req.request.body).toEqual({ view: DefaultView.CANVAS });
-      req.flush(null);
     });
   });
 });

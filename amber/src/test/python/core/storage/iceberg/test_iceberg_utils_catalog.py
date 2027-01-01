@@ -66,7 +66,6 @@ class TestCreatePostgresCatalog:
         assert mock_sql_catalog.call_count == 1
         _, kwargs = mock_sql_catalog.call_args
         assert kwargs["warehouse"] == warehouse_path
-        assert not kwargs["warehouse"].startswith("file://")
 
     def test_windows_style_warehouse_is_passed_verbatim(self):
         """
@@ -88,7 +87,6 @@ class TestCreatePostgresCatalog:
 
         _, kwargs = mock_sql_catalog.call_args
         assert kwargs["warehouse"] == warehouse_path
-        assert "file://" not in kwargs["warehouse"]
 
     def test_postgres_uri_is_built_with_pg8000_scheme(self):
         """The JDBC URI should be prefixed with `postgresql+pg8000://` and
@@ -184,7 +182,6 @@ class TestCreatePostgresCatalogWindowsLocal:
         kwargs = self._make("C:\\Users\\John Doe\\amber\\workflow-results")
 
         assert kwargs["warehouse"] == "file:///C:/Users/John Doe/amber/workflow-results"
-        assert "%20" not in kwargs["warehouse"]
         assert kwargs["py-io-impl"] == _FSSPEC_FILE_IO
 
     def test_normalization_is_os_independent(self):

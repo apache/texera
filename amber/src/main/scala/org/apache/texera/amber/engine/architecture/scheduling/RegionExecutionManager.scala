@@ -355,9 +355,9 @@ class RegionExecutionManager(
 
     launchPhaseExecutionInternal(
       ops,
-      () => assignPorts(region, isDependeePhase = true),
+      () => assignPorts(isDependeePhase = true),
       () => Future.value(Seq.empty),
-      () => sendStarts(region, isDependeePhase = true)
+      () => sendStarts(isDependeePhase = true)
     )
   }
 
@@ -377,9 +377,9 @@ class RegionExecutionManager(
 
     launchPhaseExecutionInternal(
       ops,
-      () => assignPorts(region, isDependeePhase = false),
-      () => connectChannels(region.getLinks),
-      () => sendStarts(region, isDependeePhase = false)
+      () => assignPorts(isDependeePhase = false),
+      () => connectChannels(),
+      () => sendStarts(isDependeePhase = false)
     )
   }
 
@@ -461,7 +461,6 @@ class RegionExecutionManager(
 
       if (!existOpExecution) {
         buildOperator(
-          actorService,
           physicalOp,
           resourceConfig.operatorConfigs(physicalOp.id),
           operatorExecution
@@ -471,7 +470,6 @@ class RegionExecutionManager(
   }
 
   private def buildOperator(
-      actorService: PekkoActorService,
       physicalOp: PhysicalOp,
       operatorConfig: OperatorConfig,
       operatorExecution: OperatorExecution
@@ -527,7 +525,6 @@ class RegionExecutionManager(
   }
 
   private def assignPorts(
-      region: Region,
       isDependeePhase: Boolean
   ): Future[Seq[EmptyReturn]] = {
     val resourceConfig = region.resourceConfig.get
@@ -615,9 +612,9 @@ class RegionExecutionManager(
     )
   }
 
-  private def connectChannels(links: Set[PhysicalLink]): Future[Seq[EmptyReturn]] = {
+  private def connectChannels(): Future[Seq[EmptyReturn]] = {
     Future.collect(
-      links.map { link: PhysicalLink =>
+      region.getLinks.map { link: PhysicalLink =>
         asyncRPCClient.coordinatorInterface.linkWorkers(
           LinkWorkersRequest(link),
           asyncRPCClient.mkContext(COORDINATOR)
@@ -645,7 +642,6 @@ class RegionExecutionManager(
   }
 
   private def sendStarts(
-      region: Region,
       isDependeePhase: Boolean
   ): Future[Seq[Unit]] = {
     val stats = workflowExecution.getAllRegionExecutionsStats

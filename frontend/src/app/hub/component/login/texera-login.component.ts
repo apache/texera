@@ -19,15 +19,7 @@
 
 import { HttpErrorResponse } from "@angular/common/http";
 import { Component, NgZone, OnInit } from "@angular/core";
-import {
-  AbstractControl,
-  FormBuilder,
-  FormControl,
-  FormGroup,
-  ReactiveFormsModule,
-  ValidationErrors,
-  Validators,
-} from "@angular/forms";
+import { FormBuilder, FormControl, FormGroup, ReactiveFormsModule } from "@angular/forms";
 import { ActivatedRoute, Router } from "@angular/router";
 import { catchError, filter } from "rxjs/operators";
 import { EMPTY, throwError } from "rxjs";
@@ -120,12 +112,12 @@ export class TexeraLoginComponent implements OnInit {
     protected config: GuiConfigService
   ) {
     this.form = this.formBuilder.group({
-      username: new FormControl("", [Validators.required]),
+      username: new FormControl(""),
       // Registration requires an email; sign-in does not, so the control is only
       // validated and submitted in sign-up mode.
-      email: new FormControl("", [Validators.email]),
-      password: new FormControl("", [Validators.required, Validators.minLength(6)]),
-      confirm: new FormControl("", [this.confirmationValidator]),
+      email: new FormControl(""),
+      password: new FormControl(""),
+      confirm: new FormControl(""),
       // Carries the mailed code. Only collected, and only required, where
       // `user-sys.email-verification` is on.
       code: new FormControl(""),
@@ -226,8 +218,6 @@ export class TexeraLoginComponent implements OnInit {
     this.errorMessage = undefined;
     // Switching tabs abandons a half-finished signup; the code that was mailed expires on its own.
     this.form.controls.code.setValue("");
-    // The confirm-password rule only applies in sign-up mode, so re-evaluate it on every switch.
-    this.form.controls.confirm.updateValueAndValidity();
   }
 
   public togglePasswordVisibility(): void {
@@ -394,14 +384,6 @@ export class TexeraLoginComponent implements OnInit {
   private navigateAfterLogin(): void {
     this.router.navigateByUrl(this.route.snapshot.queryParams["returnUrl"] || USER_WORKFLOW);
   }
-
-  // Confirm-password matches password; only enforced in sign-up mode.
-  private confirmationValidator = (control: AbstractControl): ValidationErrors | null => {
-    if (this.mode === "signup" && this.form && control.value !== this.form.controls.password.value) {
-      return { confirm: true };
-    }
-    return null;
-  };
 
   /**
    * Hand the browser to ORCID's consent screen. Unlike Google — whose SDK runs the whole

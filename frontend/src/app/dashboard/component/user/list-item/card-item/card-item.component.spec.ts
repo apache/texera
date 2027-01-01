@@ -249,7 +249,6 @@ describe("CardItemComponent", () => {
 
   it("should toggle the entry checked flag and emit checkboxChanged", () => {
     const entry = makeWorkflowEntry({ checked: false } as any);
-    component.entry = entry;
     const spy = vi.fn();
     component.checkboxChanged.subscribe(spy);
 
@@ -326,7 +325,6 @@ describe("CardItemComponent", () => {
     const notificationService = TestBed.inject(NotificationService);
     const errorSpy = vi.spyOn(notificationService, "error");
     workflowCoverService.setCoverFromFile.mockRejectedValue(new Error("boom"));
-    component.entry = makeWorkflowEntry({ id: 7 });
     const file = new File(["x"], "pic.png", { type: "image/png" });
 
     await component.onImageSelected({ target: { files: [file], value: "pic.png" } } as any);
@@ -351,7 +349,6 @@ describe("CardItemComponent", () => {
     const notificationService = TestBed.inject(NotificationService);
     const errorSpy = vi.spyOn(notificationService, "error");
     workflowCoverService.clearCover.mockReturnValue(throwError(() => new Error("boom")));
-    component.entry = makeWorkflowEntry({ id: 7 });
     (component as any).customImage = "data:image/jpeg;base64,abc";
 
     component.resetImage();
@@ -522,12 +519,12 @@ describe("CardItemComponent", () => {
     const createSpy = vi.spyOn(modalService, "create").mockReturnValue({ componentInstance: {} } as any);
     const getCountsSpy = vi.spyOn(hubService, "getCounts").mockReturnValue(of([{ counts: { view: 5 } }] as any));
 
-    component.entry = makeWorkflowEntry({ id: 7 }); // type defaults to "workflow"
     component.openDetailModal(7);
 
     expect(createSpy).toHaveBeenCalledTimes(1);
     const cfg = createSpy.mock.calls[0][0];
     expect(cfg.nzData).toEqual({ wid: 7 });
+    expect(cfg.nzStyle).toEqual({ width: "60%" });
     expect(cfg.nzFooter).toBeNull();
     expect(getCountsSpy).toHaveBeenCalledWith([EntityType.Workflow], [7], [ActionType.View]);
     expect(component.viewCount).toBe(6); // (5 view count) + 1
@@ -596,7 +593,6 @@ describe("CardItemComponent", () => {
     const getCountsSpy = vi.spyOn(hubService, "getCounts");
 
     component.currentUid = 42;
-    component.entry = makeWorkflowEntry({ id: 7 });
     component.isLiked = false;
 
     component.toggleLike();
@@ -611,7 +607,6 @@ describe("CardItemComponent", () => {
     const postUnlikeSpy = vi.spyOn(hubService, "postUnlike");
 
     component.currentUid = undefined;
-    component.entry = makeWorkflowEntry({ id: 7 });
 
     component.toggleLike();
 
@@ -625,7 +620,6 @@ describe("CardItemComponent", () => {
 
     component.currentUid = 42;
     component.entry = makeWorkflowEntry({ id: undefined });
-    component.isLiked = false;
 
     component.toggleLike();
 
@@ -726,10 +720,9 @@ describe("CardItemComponent", () => {
       expect(cfg.nzTitle).toBe("Share this workflow with others");
 
       const refreshSpy = vi.fn();
-      const refreshSub = component.refresh.subscribe(refreshSpy);
+      component.refresh.subscribe(refreshSpy);
       refresh$.next();
       expect(refreshSpy).toHaveBeenCalledTimes(1);
-      refreshSub.unsubscribe();
     });
 
     it("onClickOpenShareAccess opens the dataset share modal with dataset-specific data", async () => {
@@ -758,7 +751,6 @@ describe("CardItemComponent", () => {
       const modalService = TestBed.inject(NzModalService);
       const createSpy = vi.spyOn(modalService, "create");
       stubBareDescriptor();
-      component.entry = makeWorkflowEntry({ id: 3 });
 
       await component.onClickOpenShareAccess();
 
@@ -836,7 +828,6 @@ describe("CardItemComponent", () => {
       vi.spyOn(modalService, "create").mockReturnValue({ componentInstance: {} } as any);
       vi.spyOn(hubService, "getCounts").mockReturnValue(of([] as any));
 
-      component.entry = makeWorkflowEntry({ id: 7 });
       component.viewCount = 99;
       component.openDetailModal(7);
 
@@ -849,7 +840,6 @@ describe("CardItemComponent", () => {
       vi.spyOn(hubService, "getCounts").mockReturnValue(of([{ counts: {} }] as any));
 
       component.currentUid = 42;
-      component.entry = makeWorkflowEntry({ id: 7 });
       component.isLiked = false;
       component.likeCount = 5;
 
@@ -865,7 +855,6 @@ describe("CardItemComponent", () => {
       vi.spyOn(hubService, "getCounts").mockReturnValue(of([{ counts: {} }] as any));
 
       component.currentUid = 42;
-      component.entry = makeWorkflowEntry({ id: 7 });
       component.isLiked = true;
       component.likeCount = 5;
 
@@ -905,7 +894,6 @@ describe("CardItemComponent", () => {
     });
 
     it("wires each private-search action click to its handler / output", () => {
-      component.entry = makeWorkflowEntry();
       component.isPrivateSearch = true;
       component.currentUid = 1;
       component.initializeEntry();
@@ -933,7 +921,6 @@ describe("CardItemComponent", () => {
     });
 
     it("enters name-editing mode from the edit button and swaps the display for the input", () => {
-      component.entry = makeWorkflowEntry();
       component.isPrivateSearch = true;
       fixture.detectChanges();
 
@@ -980,10 +967,8 @@ describe("CardItemComponent", () => {
     });
 
     it("renders the like button in non-private mode and toggles like on click", () => {
-      component.entry = makeWorkflowEntry();
       component.isPrivateSearch = false;
       component.currentUid = 1;
-      component.isLiked = false;
       fixture.detectChanges();
 
       const likeBtn = fixture.debugElement.query(By.css(".like-btn"));
@@ -997,8 +982,6 @@ describe("CardItemComponent", () => {
     });
 
     it("reflects liked state and disables the like button without a current user", () => {
-      component.entry = makeWorkflowEntry();
-      component.isPrivateSearch = false;
       component.isLiked = true;
       component.currentUid = undefined;
       fixture.detectChanges();
@@ -1023,7 +1006,6 @@ describe("CardItemComponent", () => {
     });
 
     it("renders the size row when a size is set and handles a cover-image load error", () => {
-      component.entry = makeWorkflowEntry();
       component.size = 2048;
       fixture.detectChanges();
       expect(fixture.debugElement.query(By.css('span[title="Size"]'))).toBeTruthy();
@@ -1034,7 +1016,6 @@ describe("CardItemComponent", () => {
     });
 
     it("still reports an empty resource's size, so card and list view agree", () => {
-      component.entry = makeWorkflowEntry();
       component.size = 0;
       fixture.detectChanges();
 
@@ -1062,7 +1043,6 @@ describe("CardItemComponent", () => {
     it("keeps a click inside the name editor from opening the card", () => {
       // The whole header is a routerLink, so without stopPropagation every click meant for the
       // caret would navigate away mid-rename.
-      component.entry = makeWorkflowEntry();
       component.isPrivateSearch = true;
       component.editingName = true;
       fixture.detectChanges();
@@ -1133,13 +1113,37 @@ describe("CardItemComponent", () => {
       expect(component.editingDescription).toBe(true);
     });
 
+    it("does not send a name that did not change", () => {
+      // Mocked, as above, so that a regression fails on the assertion.
+      workflowPersistService.updateWorkflowName.mockReturnValue(of({} as Response));
+      component.entry = makeWorkflowEntry({ name: "same" });
+      component.originalName = "same";
+      component.editingName = true;
+
+      component.confirmUpdateCustomName("same");
+
+      expect(workflowPersistService.updateWorkflowName).not.toHaveBeenCalled();
+      expect(component.editingName).toBe(false);
+    });
+
+    it("does not send a description that did not change", () => {
+      workflowPersistService.updateWorkflowDescription.mockReturnValue(of({} as Response));
+      component.entry = makeWorkflowEntry({ description: "same" });
+      component.originalDescription = "same";
+      component.editingDescription = true;
+
+      component.confirmUpdateCustomDescription("same");
+
+      expect(workflowPersistService.updateWorkflowDescription).not.toHaveBeenCalled();
+      expect(component.editingDescription).toBe(false);
+    });
+
     it("toggleLike leaves the liked state and the count alone when the unlike reports failure", () => {
       const hubService = TestBed.inject(HubService);
       vi.spyOn(hubService, "postUnlike").mockReturnValue(of(false));
       const getCountsSpy = vi.spyOn(hubService, "getCounts");
 
       component.currentUid = 42;
-      component.entry = makeWorkflowEntry({ id: 7 });
       component.isLiked = true;
       component.likeCount = 5;
 
@@ -1244,7 +1248,6 @@ describe("CardItemComponent", () => {
         accessLevel: "WRITE",
         workflow: { isOwner: false },
       } as any);
-      component.initializeEntry();
 
       expect(component.canEditCover).toBe(false);
       expect(component.canToggleDefaultView).toBe(true);

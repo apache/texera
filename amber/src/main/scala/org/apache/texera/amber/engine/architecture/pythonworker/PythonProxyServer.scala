@@ -198,9 +198,6 @@ class PythonProxyServer(
       // ServerSocket(0) results in availability of a free random port
       s = new ServerSocket(0)
       s.getLocalPort
-    } catch {
-      case e: Exception =>
-        throw new RuntimeException(e)
     } finally {
       assert(s != null)
       s.close()

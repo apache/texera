@@ -34,18 +34,6 @@ Universal / mappings := AddMetaInfLicenseFiles.distMappings(
   baseDirectory.value / "NOTICE-binary"
 )
 
-// Enable semanticdb for Scalafix
-ThisBuild / semanticdbEnabled := true
-ThisBuild / semanticdbVersion := scalafixSemanticdb.revision
-
-// Manage dependency conflicts by always using the latest revision
-ThisBuild / conflictManager := ConflictManager.latestRevision
-
-// Restrict parallel execution of tests to avoid conflicts. This caps how many
-// test *suites* run concurrently; ParallelTestExecution still parallelizes the
-// tests *within* a suite (e.g. OperatorBehaviorSpec) via ScalaTest's own pool.
-Global / concurrentRestrictions += Tags.limit(Tags.Test, 1)
-
 // The fast-unit / integration test split; the selection logic itself is shared
 // in project/TestFilters.scala. The tag it names is the one this change adds,
 // so the two arrive together and the filter never selects on a tag nothing
@@ -70,17 +58,6 @@ Test / testOptions ++= TestFilters.integrationSplit(
 // concatenates the ScalaTest arguments of every testOptions entry, so this
 // lands in the same argument list as the -n above.
 Test / testOptions += Tests.Argument(TestFrameworks.ScalaTest, "-P4")
-
-/////////////////////////////////////////////////////////////////////////////
-// Compiler Options
-/////////////////////////////////////////////////////////////////////////////
-
-// Scala compiler options
-Compile / scalacOptions ++= Seq(
-  "-feature",                       // Check feature warnings
-  "-deprecation",                   // Check deprecation warnings
-  "-Ywarn-unused:imports"           // Check for unused imports
-)
 
 /////////////////////////////////////////////////////////////////////////////
 // Version Variables

@@ -120,8 +120,6 @@ class TestState:
         # content holds the JSON serialization; loop_counter is its own column.
         assert tuple_[State.CONTENT] == '{"x":1}'
         assert tuple_[State.LOOP_COUNTER] == 7
-        # loop_counter must not leak into the content JSON.
-        assert "loop_counter" not in tuple_[State.CONTENT]
 
     def test_to_tuple_defaults_loop_counter_to_zero(self):
         assert State({"x": 1}).to_tuple()[State.LOOP_COUNTER] == 0

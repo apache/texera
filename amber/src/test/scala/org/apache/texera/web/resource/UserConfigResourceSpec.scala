@@ -22,23 +22,18 @@ package org.apache.texera.web.resource
 import org.apache.texera.auth.SessionUser
 import org.apache.texera.dao.DatabaseFlatSpec
 import org.apache.texera.dao.jooq.generated.Tables.{USER, USER_CONFIG}
-import org.apache.texera.dao.jooq.generated.tables.daos.UserDao
-import org.apache.texera.dao.jooq.generated.tables.pojos.User
+import org.apache.texera.web.ExecutionDatabaseTestSupport
 
 import javax.ws.rs.BadRequestException
 
-class UserConfigResourceSpec extends DatabaseFlatSpec() {
+class UserConfigResourceSpec extends DatabaseFlatSpec() with ExecutionDatabaseTestSupport {
 
   private val testUid = 4000 + scala.util.Random.nextInt(1000)
   private val otherUid = testUid + 1
 
-  private var userDao: UserDao = _
   private var testUser: SessionUser = _
   private var otherUser: SessionUser = _
   private val resource = new UserConfigResource
-
-  override protected def onBeforeAll(): Unit =
-    userDao = new UserDao(getDSLContext.configuration())
 
   // Every test starts from a clean slate for the ids under test, then seeds only
   // the two users it needs, so tests are order-independent.
@@ -48,17 +43,8 @@ class UserConfigResourceSpec extends DatabaseFlatSpec() {
   }
 
   override protected def onBeforeEach(): Unit = {
-    testUser = seedSession(testUid, "config_user", "config@example.com")
-    otherUser = seedSession(otherUid, "other_user", "other@example.com")
-  }
-
-  private def seedSession(uid: Int, name: String, email: String): SessionUser = {
-    val user = new User
-    user.setUid(uid)
-    user.setName(name)
-    user.setEmail(email)
-    userDao.insert(user)
-    new SessionUser(user)
+    testUser = new SessionUser(insertUser(testUid, "config_user"))
+    otherUser = new SessionUser(insertUser(otherUid, "other_user"))
   }
 
   // ─── getEntry / setEntry ───────────────────────────────────────────────────

@@ -99,7 +99,6 @@ describe("DashboardComponent", () => {
     routerMock = {
       events: of(new NavigationEnd(1, "/", "/")),
       url: "/",
-      navigateByUrl: vi.fn(),
     };
 
     flarumServiceMock = {
@@ -119,9 +118,7 @@ describe("DashboardComponent", () => {
       onStable: new EventEmitter<any>(),
       onError: new EventEmitter<any>(),
       run: (fn: () => any) => fn(),
-      runGuarded: (fn: () => any) => fn(),
       runOutsideAngular: (fn: () => any) => fn(),
-      runTask: (fn: () => any) => fn(),
     };
 
     socialAuthServiceMock = {
@@ -168,7 +165,6 @@ describe("DashboardComponent", () => {
   // Sign-in moved to the dedicated /login page, so the shell offers a link to it rather than
   // rendering a provider button of its own.
   it("should render a sign-in link, not a provider button, when the user is NOT logged in", () => {
-    (userServiceMock.isLogin as Mock).mockReturnValue(false);
     component.isLogin = false;
     fixture.detectChanges();
 
@@ -177,7 +173,6 @@ describe("DashboardComponent", () => {
   });
 
   it("should not render the sign-in link when the user IS logged in", () => {
-    (userServiceMock.isLogin as Mock).mockReturnValue(true);
     component.isLogin = true;
     fixture.detectChanges();
 
@@ -197,11 +192,8 @@ describe("DashboardComponent", () => {
 
     beforeEach(() => {
       clearForumCookie();
-      (userServiceMock.isLogin as Mock).mockReturnValue(true);
       component.isLogin = true;
       component.displayForum = true;
-      (flarumServiceMock.auth as Mock).mockClear();
-      (flarumServiceMock.register as Mock).mockClear();
     });
 
     afterEach(() => clearForumCookie());
@@ -278,7 +270,6 @@ describe("DashboardComponent", () => {
   });
 
   it("renders every sidebar tab's routerLink when fully enabled", () => {
-    (userServiceMock.isLogin as Mock).mockReturnValue(true);
     component.isLogin = true;
     component.isAdmin = true;
     component.sidebarTabs = {
@@ -309,7 +300,6 @@ describe("DashboardComponent", () => {
       .find(de => (de.nativeElement.textContent || "").trim() === label);
 
   it("shows the Computing Units item to admins only", () => {
-    (userServiceMock.isLogin as Mock).mockReturnValue(true);
     component.isLogin = true;
 
     component.isAdmin = false;
@@ -323,7 +313,6 @@ describe("DashboardComponent", () => {
 
   describe("warehouse tab gating (#6933)", () => {
     beforeEach(() => {
-      (userServiceMock.isLogin as Mock).mockReturnValue(true);
       component.isLogin = true;
       component.sidebarTabs = { ...component.sidebarTabs, your_work_enabled: true };
     });
@@ -359,7 +348,6 @@ describe("DashboardComponent", () => {
     };
 
     beforeEach(() => {
-      (userServiceMock.isLogin as Mock).mockReturnValue(true);
       component.isLogin = true;
       component.isAdmin = true;
       component.sidebarTabs = fullSidebarTabs;

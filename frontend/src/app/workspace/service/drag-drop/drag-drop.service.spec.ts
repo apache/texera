@@ -55,15 +55,6 @@ describe("DragDropService", () => {
     });
 
     dragDropService = TestBed.inject(DragDropService);
-
-    // custom equality disregards link ID (since I use DragDropService.getNew)
-    /* TODO(vitest): no equivalent — port via expect.extend */ ((..._args: unknown[]) => {})(
-      (link1: OperatorLink, link2: OperatorLink) => {
-        if (typeof link1 === "object" && typeof link2 === "object") {
-          return link1.source === link2.source && link1.target === link2.target;
-        }
-      }
-    );
   });
 
   it("should be created", inject([DragDropService], (injectedService: DragDropService) => {
@@ -115,7 +106,6 @@ describe("DragDropService", () => {
   });
 
   it('should publish operatorPredicates to highlight streams when calling "updateHighlighting(prevHighlights,newHighlights)"', async () => {
-    TestBed.inject(WorkflowActionService);
     const highlights: string[] = [];
     const unhighlights: string[] = [];
     const expectedHighlights = [mockScanPredicate.operatorID, mockScanPredicate.operatorID];

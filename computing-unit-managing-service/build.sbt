@@ -58,10 +58,3 @@ libraryDependencies ++= Seq(
 
 // Jackson's activation-api 2.1.0 has no provider, so mail breaks if it loads before 2.0.1.
 excludeDependencies += ExclusionRule("jakarta.activation", "jakarta.activation-api")
-
-// Compiler Options
-Compile / scalacOptions ++= Seq(
-  "-feature",
-  "-deprecation",
-  "-Ywarn-unused:imports"
-)

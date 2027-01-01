@@ -64,7 +64,6 @@ describe("VersionsListComponent", () => {
 
   afterEach(() => {
     fixture.destroy();
-    vi.restoreAllMocks();
   });
 
   it("should create", () => {

@@ -949,7 +949,6 @@ class ComputingUnitManagingResource(
           .where(WORKFLOW_COMPUTING_UNIT.CUID.eq(cuid))
           .execute()
         unit.setTerminateTime(terminateTime)
-        unit.setTerminationReason(terminationReason)
         // owner_* describes the unit, terminated_by_* the caller: an ADMIN may terminate a unit
         // they do not own, so a single `uid`/`username` pair would mix the two identities.
         logger.info(

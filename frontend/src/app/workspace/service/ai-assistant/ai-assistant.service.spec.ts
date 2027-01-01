@@ -45,7 +45,6 @@ describe("AIAssistantService", () => {
 
   afterEach(() => {
     httpMock.verify();
-    vi.restoreAllMocks();
   });
 
   it("should be created", () => {

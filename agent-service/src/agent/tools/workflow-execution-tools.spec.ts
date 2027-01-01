@@ -345,7 +345,6 @@ describe("executeOperatorAndFormat - successful runs", () => {
     const out = await executeOperatorAndFormat(state, makeConfig(), "dst");
 
     expect(out).toBe("Executed operator dst\nOutput table shape: (4, 1)\n\tx\n0\t1");
-    expect(out).not.toContain("Input operator");
   });
 
   test("lists the WARNING-titled console messages after the shape, and no other console message", async () => {

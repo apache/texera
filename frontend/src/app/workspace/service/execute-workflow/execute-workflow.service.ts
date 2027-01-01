@@ -268,7 +268,7 @@ export class ExecuteWorkflowService {
   }
 
   public getErrorMessages(): ReadonlyArray<WorkflowFatalError> {
-    if (this.currentState?.state === ExecutionState.Failed) {
+    if (this.currentState.state === ExecutionState.Failed) {
       return this.currentState.errorMessages;
     }
     return [];
@@ -415,8 +415,8 @@ export class ExecuteWorkflowService {
   }
 
   public pauseWorkflow(): void {
-    if (this.currentState === undefined || this.currentState.state !== ExecutionState.Running) {
-      throw new Error("cannot pause workflow, the current execution state is " + this.currentState?.state);
+    if (this.currentState.state !== ExecutionState.Running) {
+      throw new Error("cannot pause workflow, the current execution state is " + this.currentState.state);
     }
     this.workflowWebsocketService.send("WorkflowPauseRequest", {});
   }

@@ -6,9 +6,6 @@
       }
     }
   },
-  "cli": {
-    "analytics": false
-  },
   "generators": {
     "@schematics/angular:component": {
       "prefix": "texera",
@@ -29,6 +26,5 @@
       "cache": true
     }
   },
-  "parallel": 1,
-  "useLegacyCache": true
+  "parallel": 1
 }

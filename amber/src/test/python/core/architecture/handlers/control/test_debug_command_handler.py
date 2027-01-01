@@ -73,13 +73,6 @@ class TestTranslateDebugCommand:
         # form has single spaces regardless of how many the user typed.
         assert _translate("p   foo    bar", context) == "p foo bar"
 
-    def test_break_with_only_lineno_has_no_trailing_space(self, context):
-        # The implementation joins the (empty) tail with " "; the final strip()
-        # must remove the trailing whitespace so the command stays valid pdb.
-        result = _translate("b 5", context)
-        assert result == "b my_udf:5"
-        assert not result.endswith(" ")
-
     # ----- edge cases / invalid input -----
 
     def test_empty_command_raises_descriptive_error(self, context):
@@ -155,14 +148,10 @@ class TestDebugCommandAsyncFlow:
         _run_debug(handler, "p x")
         handler.context.debug_manager.put_debug_command.assert_called_once_with("p x")
 
-    def test_empty_cmd_propagates_value_error(self, handler):
+    def test_translation_failure_skips_put_and_resume(self, handler):
         # An empty cmd hits the ValueError in translate_debug_command. The
         # handler does not catch it — the RPC layer will surface the failure
         # back to the caller. Pin this so silent swallowing doesn't sneak in.
-        with pytest.raises(ValueError):
-            _run_debug(handler, "")
-
-    def test_translation_failure_skips_put_and_resume(self, handler):
         with pytest.raises(ValueError):
             _run_debug(handler, "")
         handler.context.debug_manager.put_debug_command.assert_not_called()

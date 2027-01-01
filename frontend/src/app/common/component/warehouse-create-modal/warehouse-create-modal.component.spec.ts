@@ -187,22 +187,18 @@ describe("WarehouseCreateModalComponent", () => {
     // RxJS reports an error hitting a subscriber without an error path via a
     // thrown setTimeout; flushing fake timers makes that deterministic.
     vi.useFakeTimers();
-    try {
-      const inFlight = new Subject<DashboardWarehouse>();
-      warehouseActions.create.mockReturnValue(inFlight.asObservable());
-      const createdSpy = vi.fn();
-      component.warehouseCreated.subscribe(createdSpy);
-      component.visible = true;
-      component.newWarehouseName = "first";
-      component.handleCreateWarehouseModalOk();
+    const inFlight = new Subject<DashboardWarehouse>();
+    warehouseActions.create.mockReturnValue(inFlight.asObservable());
+    const createdSpy = vi.fn();
+    component.warehouseCreated.subscribe(createdSpy);
+    component.visible = true;
+    component.newWarehouseName = "first";
+    component.handleCreateWarehouseModalOk();
 
-      inFlight.error({ error: "boom" });
+    inFlight.error({ error: "boom" });
 
-      expect(() => vi.runAllTimers()).not.toThrow();
-      expect(createdSpy).not.toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
-    }
+    expect(() => vi.runAllTimers()).not.toThrow();
+    expect(createdSpy).not.toHaveBeenCalled();
   });
 
   it("clears the previous name when the modal opens", () => {

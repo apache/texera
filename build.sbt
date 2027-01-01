@@ -19,6 +19,24 @@ ThisBuild / organization := "org.apache.texera"
 ThisBuild / version      := "1.5.0-incubating-SNAPSHOT"
 ThisBuild / scalaVersion := "2.13.18"
 
+// Enable semanticdb for Scalafix
+ThisBuild / semanticdbEnabled := true
+ThisBuild / semanticdbVersion := scalafixSemanticdb.revision
+
+// Manage dependency conflicts by always using the latest revision
+ThisBuild / conflictManager := ConflictManager.latestRevision
+
+// Set the protoc version for ScalaPB. amber reads its own from bin/protoc-version.txt.
+ThisBuild / PB.protocVersion := "3.19.4"
+
+// Restrict parallel execution of tests to avoid conflicts. Across modules, one suite in sbt's
+// own JVM or one forked test JVM runs at a time, and a forked JVM runs its suites one after
+// another by default. Two things are not limited: the suites of an unforked module that sets
+// `Test / parallelExecution := false` (amber, workflow-compiling-service) can run next to those
+// of another module, and ParallelTestExecution still parallelizes the tests *within* a suite
+// (e.g. OperatorBehaviorSpec) via ScalaTest's own pool.
+Global / concurrentRestrictions += Tags.limit(Tags.Test, 1)
+
 // Pull JDK 17+ JVM flags from .jvmopts so every JVM the build launches sees the same list.
 import com.typesafe.sbt.packager.universal.UniversalPlugin.autoImport.Universal
 ThisBuild / Test / javaOptions ++=
@@ -72,11 +90,19 @@ lazy val commonDependencyOverrides = Seq(
   dependencyOverrides ++= bouncyCastleOverrides
 )
 
+// `-Ywarn-unused:imports` is required by the scalafix RemoveUnused rule that CI runs via scalafixAll.
+lazy val compilerWarningSettings = Seq(
+  Compile / scalacOptions ++= Seq("-feature", "-deprecation", "-Ywarn-unused:imports")
+)
+
 // Aggregate of the settings every module shares. These are independent
-// concerns — ASF licensing, jacoco XML coverage, and universal JVM flags —
-// grouped only so each module can apply them with a single .settings(...) call.
+// concerns — ASF licensing, jacoco XML coverage, universal JVM flags, dependency overrides,
+// and compiler warnings — grouped only so each module can apply them with a single
+// .settings(...) call.
 lazy val commonModuleSettings =
-  asfLicensingSettings ++ coverageReportSettings ++ universalJvmFlagsSettings ++ commonDependencyOverrides
+  asfLicensingSettings ++ coverageReportSettings ++ universalJvmFlagsSettings ++ commonDependencyOverrides ++ compilerWarningSettings
+// Without compilerWarningSettings: its only user, common/workflow-operator, sets the same
+// options in its own build.sbt.
 lazy val commonModuleSettingsWithVendored =
   asfLicensingSettingsWithVendored ++ coverageReportSettings ++ universalJvmFlagsSettings ++ commonDependencyOverrides
 
@@ -139,6 +165,7 @@ lazy val Auth = (project in file("common/auth"))
 lazy val ConfigService = (project in file("config-service"))
   .dependsOn(Auth, Config, DAO, Resource, Observability)
   .dependsOn(DAO % "test->test") // reuse MockTexeraDB embedded Postgres in tests
+  .dependsOn(Resource % "test->test") // reuse ServiceRunBehaviors in tests
   .settings(commonModuleSettings)
   .settings(
     dependencyOverrides ++= Seq(
@@ -157,6 +184,7 @@ lazy val AccessControlService = (project in file("access-control-service"))
   )
   .configs(Test)
   .dependsOn(DAO % "test->test", Auth % "test->test")
+  .dependsOn(Resource % "test->test") // reuse ServiceRunBehaviors in tests
   .settings(computingUnitSharingTestSettings)
 
 //This Scala module defines a pyb"..." macro-based DSL for composing Python code templates as an immutable PythonTemplateBuilder.
@@ -202,6 +230,7 @@ lazy val ComputingUnitManagingService = (project in file("computing-unit-managin
   .settings(commonModuleSettings)
   .configs(Test)
   .dependsOn(DAO % "test->test", Auth % "test->test") // reuse MockTexeraDB embedded Postgres in tests
+  .dependsOn(Resource % "test->test") // reuse ServiceRunBehaviors in tests
   .settings(
     // MockTexeraDB swaps a JVM-wide singleton (SqlServer's embedded Postgres),
     // so run suites serially to avoid cross-suite races.
@@ -260,6 +289,7 @@ lazy val WorkflowCompilingService = (project in file("workflow-compiling-service
   .dependsOn(WorkflowCompiler, Auth, Config, Resource, Observability)
   .configs(Test)
   .dependsOn(DAO % "test->test") // reuse MockTexeraDB embedded Postgres in tests
+  .dependsOn(Resource % "test->test") // reuse ServiceRunBehaviors in tests
   .dependsOn(WorkflowOperator % "test->test") // reuse PythonWorkerPool in verify tests
   .settings(commonModuleSettings)
   .settings(
@@ -325,12 +355,14 @@ lazy val NotebookMigrationService = (project in file("notebook-migration-service
     )
   )
   .dependsOn(DAO % "test->test") // test scope dependency
+  .dependsOn(Resource % "test->test") // reuse ServiceRunBehaviors in tests
 
 lazy val ResultService = (project in file("result-service"))
   .dependsOn(WorkflowCore, Auth, Config, Resource, Observability)
   .settings(commonModuleSettings)
   .configs(Test)
   .dependsOn(DAO % "test->test") // reuse MockTexeraDB embedded Postgres in tests
+  .dependsOn(Resource % "test->test") // reuse ServiceRunBehaviors in tests
   .dependsOn(WorkflowCore % "test->test") // reuse LocalHadoopIcebergCatalog in tests
   .settings(
     dependencyOverrides ++= Seq(
@@ -344,7 +376,7 @@ lazy val ResultService = (project in file("result-service"))
 
 // Regenerates docs/reference/operators/ from the operator descriptors.
 lazy val OperatorReferenceGenerator = (project in file("docs/operator-reference"))
-  .settings(coverageReportSettings)
+  .settings(coverageReportSettings ++ commonDependencyOverrides ++ compilerWarningSettings)
   .dependsOn(WorkflowOperator)
 
 // root project definition

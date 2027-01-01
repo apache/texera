@@ -20,6 +20,7 @@
 package org.apache.texera.web
 
 import org.apache.texera.dao.MockTexeraDB
+import org.apache.texera.dao.TestRows.{newComputingUnit, newUser, newWorkflow, newWorkflowVersion}
 import org.apache.texera.dao.jooq.generated.Tables._
 import org.apache.texera.dao.jooq.generated.enums.{
   PrivilegeEnum,
@@ -48,24 +49,25 @@ import org.apache.texera.dao.jooq.generated.tables.pojos.{
 import java.sql.Timestamp
 
 /**
-  * Shared `MockTexeraDB` row builders and reverse-FK cleanup helpers for execution-backed suites.
+  * Shared `MockTexeraDB` row builders and reverse-FK cleanup helpers for suites that store users,
+  * workflows or executions.
   */
 trait ExecutionDatabaseTestSupport { this: MockTexeraDB =>
 
   protected def workflowExecutionsDao: WorkflowExecutionsDao =
     new WorkflowExecutionsDao(getDSLContext.configuration())
 
+  /**
+    * Stores a user whose email is `<name>@test.com` unless `email` is given. Without `role`, the
+    * database sets its default, `INACTIVE`.
+    */
   protected def insertUser(
       uid: Int,
       name: String,
-      email: String,
+      email: String = null,
       role: Option[UserRoleEnum] = None
   ): User = {
-    val user = new User
-    user.setUid(uid)
-    user.setName(name)
-    user.setEmail(email)
-    role.foreach(user.setRole)
+    val user = newUser(name, uid, email, role.orNull)
     new UserDao(getDSLContext.configuration()).insert(user)
     user
   }
@@ -77,9 +79,7 @@ trait ExecutionDatabaseTestSupport { this: MockTexeraDB =>
       description: String = "",
       withTimestamps: Boolean = true
   ): Workflow = {
-    val workflow = new Workflow
-    workflow.setWid(wid)
-    workflow.setName(name)
+    val workflow = newWorkflow(name, wid)
     workflow.setContent(content)
     workflow.setDescription(description)
     if (withTimestamps) {
@@ -104,8 +104,7 @@ trait ExecutionDatabaseTestSupport { this: MockTexeraDB =>
       content: String = "{}",
       withTimestamp: Boolean = true
   ): WorkflowVersion = {
-    val version = new WorkflowVersion
-    version.setWid(wid)
+    val version = newWorkflowVersion(wid)
     vidOpt.foreach(v => version.setVid(v))
     version.setContent(content)
     if (withTimestamp) version.setCreationTime(new Timestamp(System.currentTimeMillis()))
@@ -121,13 +120,9 @@ trait ExecutionDatabaseTestSupport { this: MockTexeraDB =>
       uri: Option[String] = Some("local://test"),
       resource: Option[String] = Some("{}")
   ): WorkflowComputingUnit = {
-    val cu = new WorkflowComputingUnit
+    val cu = newComputingUnit(name, uid, unitType = unitType.orNull, uri = uri.orNull)
     cuidOpt.foreach(id => cu.setCuid(id))
-    cu.setUid(uid)
-    cu.setName(name)
     if (unitType.isDefined) cu.setCreationTime(new Timestamp(System.currentTimeMillis()))
-    unitType.foreach(cu.setType)
-    uri.foreach(cu.setUri)
     resource.foreach(cu.setResource)
     new WorkflowComputingUnitDao(getDSLContext.configuration()).insert(cu)
     cu

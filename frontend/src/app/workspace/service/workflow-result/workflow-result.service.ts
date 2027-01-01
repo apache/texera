@@ -345,7 +345,6 @@ export class WorkflowResultService {
     var outputType = this.determineOutputTypes(operatorId);
 
     if (outputType.isVisualizationOutput) return "html";
-    if (outputType.isTableOutput && defaultExtension === "csv") return "csv";
     return defaultExtension;
   }
 
@@ -446,10 +445,7 @@ export class OperatorPaginationResultService {
    * with its media whole, rather than picked out of the table's page. The page the row is on, with
    * the table's `pageSize`, becomes the current one.
    */
-  public selectTuple(
-    tupleIndex: number,
-    pageSize: number
-  ): Observable<{ tuple: IndexableObject; schema: ReadonlyArray<SchemaAttribute> }> {
+  public selectTuple(tupleIndex: number, pageSize: number): Observable<{ tuple: IndexableObject }> {
     // remember that page index starts from 1
     this.currentPageIndex = Math.floor(tupleIndex / pageSize) + 1;
     return this.readPage({
@@ -459,12 +455,7 @@ export class OperatorPaginationResultService {
       columnLimit: ALL_COLUMNS,
       columnSearch: "",
       wholeMedia: true,
-    }).pipe(
-      map(p => ({
-        tuple: p.table[0],
-        schema: this.schema,
-      }))
-    );
+    }).pipe(map(p => ({ tuple: p.table[0] })));
   }
 
   public selectPage(

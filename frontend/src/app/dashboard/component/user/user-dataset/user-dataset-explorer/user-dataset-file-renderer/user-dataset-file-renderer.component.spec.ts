@@ -27,7 +27,6 @@ import { NotificationService } from "../../../../../../common/service/notificati
 import { DomSanitizer } from "@angular/platform-browser";
 import { commonTestProviders } from "../../../../../../common/testing/test-utils";
 import { of, Subject, throwError } from "rxjs";
-import * as Papa from "papaparse";
 import JSZip from "jszip";
 import readXlsxFile from "read-excel-file";
 import { SimpleChange, SimpleChanges } from "@angular/core";
@@ -367,15 +366,11 @@ describe("UserDatasetFileRendererComponent", () => {
   });
 
   describe("turnOffAllDisplay URL cleanup", () => {
-    it("revokes both the raw and the safe object URLs when present", () => {
+    it("revokes the object URL when present", () => {
       withRevokeUrlSpy(revokeSpy => {
         component.fileURL = "blob:raw";
-        // safeFileURL is a SafeUrl (an opaque object); the code calls .toString() on it before
-        // revoking, so use an object with a toString() rather than a raw string cast.
-        component.safeFileURL = { toString: () => "blob:safe" } as unknown as typeof component.safeFileURL;
         component.turnOffAllDisplay();
         expect(revokeSpy).toHaveBeenCalledWith("blob:raw");
-        expect(revokeSpy).toHaveBeenCalledWith("blob:safe");
       });
     });
   });
@@ -428,8 +423,6 @@ describe("UserDatasetFileRendererComponent", () => {
     // reassigned), and module-mocking papaparse is disallowed, so the real parser runs against a
     // real CSV File and the async result is awaited via vi.waitFor.
     it("selects the CSV viewer and parses the file into the tabular header and content", async () => {
-      // Reference the imported namespace so the papaparse import is retained for the real parse path.
-      expect(typeof Papa.parse).toBe("function");
       const blob = new Blob(["h1,h2\na,b\n"], { type: "text/csv" });
       loadWith("data.csv", blob);
       expect(component.displayCSV).toBe(true);
@@ -589,7 +582,6 @@ describe("UserDatasetFileRendererComponent", () => {
           }
         });
       }
-      abort(): void {}
     }
 
     beforeEach(() => {
@@ -662,7 +654,6 @@ describe("UserDatasetFileRendererComponent rendering", () => {
   let component: UserDatasetFileRendererComponent;
 
   beforeEach(() => {
-    TestBed.resetTestingModule();
     TestBed.configureTestingModule({
       // MarkdownModule.forRoot() backs the <markdown> element in the markdown preview.
       imports: [UserDatasetFileRendererComponent, HttpClientTestingModule, MarkdownModule.forRoot()],
@@ -670,7 +661,6 @@ describe("UserDatasetFileRendererComponent rendering", () => {
         {
           provide: DomSanitizer,
           useValue: {
-            bypassSecurityTrustUrl: (url: string) => url,
             sanitize: (_context: number, value: string) => value,
           },
         },

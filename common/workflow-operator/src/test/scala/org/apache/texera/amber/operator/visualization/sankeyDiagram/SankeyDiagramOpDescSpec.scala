@@ -53,9 +53,6 @@ class SankeyDiagramOpDescSpec extends AnyFlatSpec with GeneratedCodeAssertionChe
 
   "SankeyDiagramOpDesc.generatePythonCode" should "emit a Plotly Sankey figure" in {
     val d = new SankeyDiagramOpDesc
-    d.sourceAttribute = "src"
-    d.targetAttribute = "dst"
-    d.valueAttribute = "amount"
     val code = d.generatePythonCode()
     code should include("class ProcessTableOperator(UDFTableOperator)")
     code should include("go.Sankey(")

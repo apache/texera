@@ -21,11 +21,13 @@ package org.apache.texera.amber.operator.visualization.nestedTable
 import org.apache.texera.amber.operator.visualization.StandaloneChartCode._
 import org.apache.texera.amber.operator.visualization.PythonCodeFragment._
 import com.fasterxml.jackson.annotation.{JsonProperty, JsonPropertyDescription}
-import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.PythonTemplateBuilderStringContext
+import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.{
+  PythonTemplateBuilderStringContext,
+  join
+}
 import org.apache.texera.amber.operator.visualization.PythonVisualizationOpDesc
 import org.apache.texera.amber.operator.metadata.{OperatorGroupConstants, OperatorInfo}
 import org.apache.texera.amber.pybuilder.PythonTemplateBuilder
-import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.pyStringLiteral
 
 import java.util
 import javax.validation.constraints.NotEmpty
@@ -49,32 +51,54 @@ class NestedTableOpDesc extends PythonVisualizationOpDesc {
 
   private def createNestedTable(): PythonTemplateBuilder = {
     assert(includedColumns != null && !includedColumns.isEmpty, "Included Columns cannot be empty")
+    nestedTableCode
+  }
+
+  private def nestedTableCode: PythonTemplateBuilder = {
     val sortedColumns = includedColumns.asScala.sortBy(_.attributeGroup)
+    val headers = sortedColumns.map { config =>
+      val name =
+        if (config.newName != null && config.newName.nonEmpty) config.newName
+        else config.originalName
+      pyb"(${config.attributeGroup}, $name)"
+    }
+    val cells = sortedColumns.map(config => pyb"row[${config.originalName}]")
 
     pyb"""
        |        columns = pd.MultiIndex.from_tuples([
-       |            ${sortedColumns
-      .map { config =>
-        val name =
-          if (config.newName != null && config.newName.nonEmpty) config.newName
-          else config.originalName
-        pyb"(${config.attributeGroup}, $name)"
-      }
-      .mkString(",\n             ")}
+       |            ${join(headers, ",\n             ")}
        |        ])
        |
        |        data = []
        |        for _, row in table.iterrows():
        |            data.append([
-       |                ${sortedColumns
-      .map(config => pyb"row[${config.originalName}]")
-      .mkString(", ")}
+       |                ${join(cells, ", ")}
        |            ])
        |
        |        df = pd.DataFrame(data, columns=columns)
        |
-       |${NestedTablePython.body(8)}
-       |"""
+       |        styles = [
+       |            {'selector': 'th', 'props': [('background-color', '#f2f2f2'),
+       |                                          ('color', 'black'),
+       |                                          ('font-weight', 'bold'),
+       |                                          ('border', '1px solid #ddd'),
+       |                                          ('padding', '8px'),
+       |                                          ('text-align', 'center')]},
+       |            {'selector': 'td', 'props': [('border', '1px solid #ddd'),
+       |                                          ('padding', '8px'),
+       |                                          ('text-align', 'center')]},
+       |        ]
+       |
+       |        styled_table = (
+       |            df.style
+       |            .set_table_styles(styles)
+       |            .format(precision=2, na_rep="")
+       |            .set_table_attributes('class="dataframe"')
+       |            .hide(axis="index")
+       |        )
+       |
+       |        # convert table to html content
+       |        html = styled_table.to_html()"""
   }
 
   override def generatePythonCode(): String = {
@@ -92,30 +116,13 @@ class NestedTableOpDesc extends PythonVisualizationOpDesc {
          |    def process_table(self, table: Table, port: int) -> Iterator[Optional[TableLike]]:
          |${emptyTableGuard("input table is empty.")}
          |        ${createNestedTable()}
-         |        # convert table to html content
-         |        html = styled_table.to_html()
          |        yield {'html-content': html}
          |
          |"""
     finalcode.encode
   }
 
-  override def generateStandaloneCode(): String = {
-    val sortedColumns = includedColumns.asScala.sortBy(_.attributeGroup)
-
-    val multiIndexTuples = sortedColumns
-      .map { config =>
-        val name =
-          if (config.newName != null && config.newName.nonEmpty) config.newName
-          else config.originalName
-        s"""(${pyStringLiteral(config.attributeGroup)}, ${pyStringLiteral(name)})"""
-      }
-      .mkString(",\n        ")
-
-    val rowValues = sortedColumns
-      .map(config => s"""row[${pyStringLiteral(config.originalName)}]""")
-      .mkString(", ")
-
+  override def generateStandaloneCode(): String =
     s"""import pandas as pd
        |
        |${standaloneError("Nested Table is not available.")}
@@ -123,49 +130,9 @@ class NestedTableOpDesc extends PythonVisualizationOpDesc {
        |if in1df.empty:
        |${standaloneErrorPage("input table is empty.")}
        |else:
-       |    columns = pd.MultiIndex.from_tuples([
-       |        $multiIndexTuples
-       |    ])
-       |
-       |    data = []
-       |    for _, row in in1df.iterrows():
-       |        data.append([
-       |            $rowValues
-       |        ])
-       |
-       |    df = pd.DataFrame(data, columns=columns)
-       |
-       |${NestedTablePython.body(4)}
-       |
-       |    html = styled_table.to_html()
+       |    table = in1df
+       |${standaloneBody(nestedTableCode, indent = 4)}
        |    with open(outputHtml, "w", encoding="utf-8") as output:
        |        output.write(html)
        |    print("Nested table saved to " + outputHtml)""".stripMargin
-  }
-}
-
-private object NestedTablePython {
-  def body(indent: Int): String =
-    org.apache.texera.amber.operator.visualization.PythonCodeFragment.render(
-      """|styles = [
-       |    {'selector': 'th', 'props': [('background-color', '#f2f2f2'),
-       |                                  ('color', 'black'),
-       |                                  ('font-weight', 'bold'),
-       |                                  ('border', '1px solid #ddd'),
-       |                                  ('padding', '8px'),
-       |                                  ('text-align', 'center')]},
-       |    {'selector': 'td', 'props': [('border', '1px solid #ddd'),
-       |                                  ('padding', '8px'),
-       |                                  ('text-align', 'center')]},
-       |]
-       |
-       |styled_table = (
-       |    df.style
-       |    .set_table_styles(styles)
-       |    .format(precision=2, na_rep="")
-       |    .set_table_attributes('class="dataframe"')
-       |    .hide(axis="index")
-       |)""",
-      indent
-    )
 }

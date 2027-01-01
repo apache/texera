@@ -140,7 +140,6 @@ describe("AuthService", () => {
   }
 
   beforeEach(() => {
-    localStorage.clear();
     jwt = {
       isTokenExpired: vi.fn().mockReturnValue(false),
       decodeToken: vi.fn().mockReturnValue(claims),
@@ -164,7 +163,6 @@ describe("AuthService", () => {
     // logout() unsubscribes it so no real timer leaks into later tests / keeps Vitest alive.
     service.logout();
     httpMock.verify();
-    localStorage.clear();
   });
 
   it("should be created", () => {
@@ -504,11 +502,6 @@ describe("AuthService", () => {
   });
 
   describe("registerAutoLogout", () => {
-    afterEach(() => {
-      // Restore real timers before the outer afterEach runs logout()/verify().
-      vi.useRealTimers();
-    });
-
     it("schedules a logout that fires once the token expiry elapses", () => {
       const logoutSpy = scheduleAutoLogout(false, 1000);
       expect(logoutSpy).not.toHaveBeenCalled();
@@ -544,7 +537,7 @@ describe("AuthService", () => {
       expect(modal.create).toHaveBeenCalledTimes(1);
       expect(modal.create.mock.calls[0][0]).toEqual(
         expect.objectContaining({
-          nzData: { uid: 5, email: "u@x.com", name: "Ursula" },
+          nzData: { email: "u@x.com", name: "Ursula" },
           nzOkText: "Send request to Admin",
         })
       );

@@ -307,10 +307,7 @@ describe("WorkflowEditorComponent", () => {
     });
 
     it("should create element in the UI after adding operator in the model", () => {
-      const operatorID = "test_one_operator_1";
-
       const element = new joint.shapes.basic.Rect();
-      element.set("id", operatorID);
 
       jointGraph.addCell(element);
 
@@ -391,14 +388,12 @@ describe("WorkflowEditorComponent", () => {
       tick(RESULT_PREVIEW_DELAY_MS - 1);
       expect(component.resultPreview).toBeNull();
       tick(1);
-      fixture.detectChanges();
       expect(component.resultPreview?.operatorId).toBe(mockScanPredicate.operatorID);
       expect(fixture.debugElement.query(By.css("texera-operator-result-preview"))).toBeTruthy();
 
       component.paper.trigger("element:mouseleave", view, new MouseEvent("mouseleave"));
       // the card lingers a moment, so the pointer can cross into it
       tick(RESULT_PREVIEW_HIDE_MS);
-      fixture.detectChanges();
       expect(component.resultPreview).toBeNull();
       expect(fixture.debugElement.query(By.css("texera-operator-result-preview"))).toBeNull();
     }));
@@ -497,22 +492,17 @@ describe("WorkflowEditorComponent", () => {
 
     // With the hover card off there is no Pin button, so the right-click menu is the way to a result window.
     it("pins an operator's result from the right-click menu while Result preview is off", () => {
-      const wrapper = TestBed.inject(WorkflowActionService).getJointGraphWrapper();
-      wrapper.setResultPreviewEnabled(false);
-      try {
-        addLinkedPair();
+      TestBed.inject(WorkflowActionService).getJointGraphWrapper().setResultPreviewEnabled(false);
+      addLinkedPair();
 
-        pinScanFromContextMenu();
-        pinScanFromContextMenu();
+      pinScanFromContextMenu();
+      pinScanFromContextMenu();
 
-        // pinning the same operator twice keeps one window
-        expect(component.pinnedResults.map(pinned => pinned.operatorId)).toEqual([mockScanPredicate.operatorID]);
-        const windows = fixture.debugElement.queryAll(By.css("texera-pinned-result-window"));
-        expect(windows.length).toBe(1);
-        expect(windows[0].nativeElement.getAttribute("data-operator-id")).toBe(mockScanPredicate.operatorID);
-      } finally {
-        wrapper.setResultPreviewEnabled(true);
-      }
+      // pinning the same operator twice keeps one window
+      expect(component.pinnedResults.map(pinned => pinned.operatorId)).toEqual([mockScanPredicate.operatorID]);
+      const windows = fixture.debugElement.queryAll(By.css("texera-pinned-result-window"));
+      expect(windows.length).toBe(1);
+      expect(windows[0].nativeElement.getAttribute("data-operator-id")).toBe(mockScanPredicate.operatorID);
     });
 
     it("pins an operator's result from the right-click menu while the heat-map is on", () => {
@@ -572,7 +562,6 @@ describe("WorkflowEditorComponent", () => {
         pinScan();
 
         (pinnedWindows()[0].componentInstance as PinnedResultWindowComponent).closed.emit();
-        fixture.detectChanges();
 
         expect(component.pinnedResults).toEqual([]);
         expect(pinnedWindows().length).toBe(0);
@@ -748,7 +737,6 @@ describe("WorkflowEditorComponent", () => {
     let fixture: ComponentFixture<WorkflowEditorComponent>;
     let workflowActionService: WorkflowActionService;
     let validationWorkflowService: ValidationWorkflowService;
-    let dragDropService: DragDropService;
     let jointUIService: JointUIService;
     let undoRedoService: UndoRedoService;
     let workflowVersionService: WorkflowVersionService;
@@ -766,7 +754,6 @@ describe("WorkflowEditorComponent", () => {
       workflowActionService = TestBed.inject(WorkflowActionService);
       workflowActionService.setHighlightingEnabled(true);
       validationWorkflowService = TestBed.inject(ValidationWorkflowService);
-      dragDropService = TestBed.inject(DragDropService);
       // detect changes to run ngAfterViewInit and bind Model
       jointUIService = TestBed.inject(JointUIService);
       undoRedoService = TestBed.inject(UndoRedoService);
@@ -844,7 +831,6 @@ describe("WorkflowEditorComponent", () => {
     });
 
     it("should react to operator validation and change the color of operator box if the operator is valid ", () => {
-      workflowActionService.getJointGraphWrapper();
       workflowActionService.addOperator(mockScanPredicate, mockPoint);
       workflowActionService.addOperator(mockResultPredicate, mockPoint);
       workflowActionService.addLink(mockScanResultLink);
@@ -946,7 +932,6 @@ describe("WorkflowEditorComponent", () => {
         showAdvanced: false,
         isDisabled: false,
       };
-      workflowActionService.getJointGraphWrapper();
       workflowActionService.addOperator(mockScanPredicate, mockPoint);
       workflowActionService.addOperator(mockSentimentPredicate, mockPoint);
       workflowActionService.addOperator(mockUnionPredicate, mockPoint);
@@ -1122,7 +1107,6 @@ describe("WorkflowEditorComponent", () => {
       vi.spyOn(workflowVersionService, "getDisplayParticularVersionStream").mockReturnValue(of(false));
       vi.spyOn(undoRedoService, "canUndo").mockReturnValue(true);
       let undoSpy = vi.spyOn(undoRedoService, "undoAction");
-      fixture.detectChanges();
       const commandZEvent = new KeyboardEvent("keydown", { key: "Z", metaKey: true, shiftKey: false });
       (document.activeElement as HTMLElement)?.blur();
       document.dispatchEvent(commandZEvent);
@@ -1141,7 +1125,6 @@ describe("WorkflowEditorComponent", () => {
       vi.spyOn(workflowVersionService, "getDisplayParticularVersionStream").mockReturnValue(of(false));
       vi.spyOn(undoRedoService, "canRedo").mockReturnValue(true);
       let redoSpy = vi.spyOn(undoRedoService, "redoAction");
-      fixture.detectChanges();
       const commandYEvent = new KeyboardEvent("keydown", { key: "y", metaKey: true, shiftKey: false });
       (document.activeElement as HTMLElement)?.blur();
       document.dispatchEvent(commandYEvent);
@@ -1938,15 +1921,11 @@ describe("WorkflowEditorComponent", () => {
         it("repaints an operator when it is disabled and again when it is re-enabled", () => {
           workflowActionService.addOperator(mockScanPredicate, mockPoint);
           const changeSpy = vi.spyOn(jointUIService, "changeOperatorDisableStatus");
-          try {
-            workflowActionService.disableOperators([mockScanPredicate.operatorID]);
-            expect(changeSpy).toHaveBeenCalledTimes(1);
+          workflowActionService.disableOperators([mockScanPredicate.operatorID]);
+          expect(changeSpy).toHaveBeenCalledTimes(1);
 
-            workflowActionService.enableOperators([mockScanPredicate.operatorID]);
-            expect(changeSpy).toHaveBeenCalledTimes(2);
-          } finally {
-            changeSpy.mockRestore();
-          }
+          workflowActionService.enableOperators([mockScanPredicate.operatorID]);
+          expect(changeSpy).toHaveBeenCalledTimes(2);
         });
       });
 
@@ -1962,34 +1941,22 @@ describe("WorkflowEditorComponent", () => {
 
         it("caches the highlighted elements on copy", () => {
           const saveSpy = vi.spyOn(operatorMenu, "saveHighlightedElements").mockImplementation(() => {});
-          try {
-            dispatchOnBody(new Event("copy"));
-            expect(saveSpy).toHaveBeenCalledTimes(1);
-            expect(workflowActionService.getTexeraGraph().hasOperator(mockScanPredicate.operatorID)).toBe(true);
-          } finally {
-            saveSpy.mockRestore();
-          }
+          dispatchOnBody(new Event("copy"));
+          expect(saveSpy).toHaveBeenCalledTimes(1);
+          expect(workflowActionService.getTexeraGraph().hasOperator(mockScanPredicate.operatorID)).toBe(true);
         });
 
         it("caches and then deletes the highlighted elements on cut", () => {
           const saveSpy = vi.spyOn(operatorMenu, "saveHighlightedElements").mockImplementation(() => {});
-          try {
-            dispatchOnBody(new Event("cut"));
-            expect(saveSpy).toHaveBeenCalledTimes(1);
-            expect(workflowActionService.getTexeraGraph().hasOperator(mockScanPredicate.operatorID)).toBe(false);
-          } finally {
-            saveSpy.mockRestore();
-          }
+          dispatchOnBody(new Event("cut"));
+          expect(saveSpy).toHaveBeenCalledTimes(1);
+          expect(workflowActionService.getTexeraGraph().hasOperator(mockScanPredicate.operatorID)).toBe(false);
         });
 
         it("pastes the cached elements on paste", () => {
           const pasteSpy = vi.spyOn(operatorMenu, "performPasteOperation").mockImplementation(() => {});
-          try {
-            dispatchOnBody(new Event("paste"));
-            expect(pasteSpy).toHaveBeenCalledTimes(1);
-          } finally {
-            pasteSpy.mockRestore();
-          }
+          dispatchOnBody(new Event("paste"));
+          expect(pasteSpy).toHaveBeenCalledTimes(1);
         });
       });
     });
@@ -2363,7 +2330,6 @@ describe("WorkflowEditorComponent editor wiring", () => {
     });
 
     it("refuses to guess a color for an unrecognized transition out of recovering", () => {
-      workflowActionService.addOperator(mockScanPredicate, mockPoint);
       // By default rxjs reports an error thrown inside a subscriber asynchronously, which would
       // slip past the assertion and surface as an unhandled error; this flag makes it rethrow
       // out of the next() call instead. Restored in the finally so later specs are unaffected.
@@ -2552,7 +2518,6 @@ describe("WorkflowEditorComponent editor wiring", () => {
     it("toggles a comment box in and out of a shift-selection", () => {
       const wrapper = workflowActionService.getJointGraphWrapper();
       workflowActionService.addCommentBox(commentBox);
-      wrapper.unhighlightCommentBoxes(...wrapper.getCurrentHighlightedCommentBoxIDs());
       const view = component.paper.findViewByModel(commentBox.commentBoxID);
 
       (component.paper as any).trigger("cell:pointerdown", view, { shiftKey: true });
@@ -2566,7 +2531,6 @@ describe("WorkflowEditorComponent editor wiring", () => {
       const wrapper = workflowActionService.getJointGraphWrapper();
       workflowActionService.addOperator(mockScanPredicate, mockPoint);
       workflowActionService.addCommentBox(commentBox);
-      wrapper.unhighlightCommentBoxes(...wrapper.getCurrentHighlightedCommentBoxIDs());
       wrapper.highlightOperators(mockScanPredicate.operatorID);
       const view = component.paper.findViewByModel(commentBox.commentBoxID);
 

@@ -67,23 +67,12 @@ class TestVirtualDocumentDefaults:
     def test_unsupported_operations_raise_with_the_method_name(
         self, document, method_name, args
     ):
+        # The call itself must raise. If an Iterator-returning default were a
+        # generator, the failure would surface far from the call site.
         with pytest.raises(NotImplementedError) as exc_info:
             getattr(document, method_name)(*args)
 
         assert str(exc_info.value) == f"{method_name} method is not implemented"
-
-    def test_read_defaults_are_not_lazy_generators(self, document):
-        # get / get_range / get_after are declared as Iterator-returning.
-        # If their bodies were generators, calling them would hand back an
-        # un-started generator and the failure would surface far from the
-        # call site. They must raise eagerly instead.
-        for call in (
-            lambda: document.get(),
-            lambda: document.get_range(0, 1),
-            lambda: document.get_after(0),
-        ):
-            with pytest.raises(NotImplementedError):
-                call()
 
     def test_clear_is_the_only_abstract_member(self, document):
         # A backend only has to implement clear(); everything else is

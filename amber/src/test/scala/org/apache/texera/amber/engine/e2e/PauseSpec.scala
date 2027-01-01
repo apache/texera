@@ -21,7 +21,6 @@ package org.apache.texera.amber.engine.e2e
 
 import com.twitter.util.{Await, Duration, Promise}
 import com.typesafe.scalalogging.Logger
-import org.apache.texera.amber.core.workflow.PortIdentity
 import org.apache.texera.amber.engine.architecture.coordinator.{
   CoordinatorConfig,
   ExecutionStateUpdate
@@ -33,19 +32,16 @@ import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAg
 }
 import org.apache.texera.amber.engine.common.client.AmberClient
 import org.apache.texera.amber.engine.e2e.TestUtils.stateReached
+import org.apache.texera.amber.engine.e2e.TestWorkflows.buildLinearWorkflow
 import org.apache.texera.amber.operator.{LogicalOp, TestOperators}
-import org.apache.texera.common.compiler.model.LogicalLink
 
 class PauseSpec extends RetryingDatabaseE2ESpec("PauseSpec", specId = 2) {
 
   val logger = Logger("PauseSpecLogger")
 
-  def shouldPause(
-      operators: List[LogicalOp],
-      links: List[LogicalLink]
-  ): Unit = {
-    val workflow =
-      TestUtils.buildWorkflow(operators, links, TestUtils.workflowContext(specId))
+  /** Runs `operators` in a row, pauses and resumes the run twice, then waits for its end. */
+  def shouldPause(operators: LogicalOp*): Unit = {
+    val workflow = buildLinearWorkflow(TestUtils.workflowContext(specId), operators: _*)
     val client =
       new AmberClient(
         system,
@@ -77,10 +73,7 @@ class PauseSpec extends RetryingDatabaseE2ESpec("PauseSpec", specId = 2) {
   "Engine" should "be able to pause csv workflow" in {
     val csvOpDesc = TestOperators.mediumCsvScanOpDesc()
     logger.info(s"csv-id ${csvOpDesc.operatorIdentifier}")
-    shouldPause(
-      List(csvOpDesc),
-      List()
-    )
+    shouldPause(csvOpDesc)
   }
 
   "Engine" should "be able to pause csv->keyword workflow" in {
@@ -89,17 +82,7 @@ class PauseSpec extends RetryingDatabaseE2ESpec("PauseSpec", specId = 2) {
     logger.info(
       s"csv-id ${csvOpDesc.operatorIdentifier}, keyword-id ${keywordOpDesc.operatorIdentifier}"
     )
-    shouldPause(
-      List(csvOpDesc, keywordOpDesc),
-      List(
-        LogicalLink(
-          csvOpDesc.operatorIdentifier,
-          PortIdentity(),
-          keywordOpDesc.operatorIdentifier,
-          PortIdentity()
-        )
-      )
-    )
+    shouldPause(csvOpDesc, keywordOpDesc)
   }
 
 }

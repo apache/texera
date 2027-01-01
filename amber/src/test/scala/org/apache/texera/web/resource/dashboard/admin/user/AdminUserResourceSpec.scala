@@ -20,6 +20,7 @@
 package org.apache.texera.web.resource.dashboard.admin.user
 
 import org.apache.texera.dao.DatabaseFlatSpec
+import org.apache.texera.dao.TestRows.newUser
 import org.apache.texera.dao.jooq.generated.Tables._
 import org.apache.texera.dao.jooq.generated.enums.{PrivilegeEnum, ProviderTypeEnum, UserRoleEnum}
 import org.apache.texera.dao.jooq.generated.tables.pojos.{
@@ -47,31 +48,18 @@ class AdminUserResourceSpec
   // Wipe everything this spec seeds, children before parents, after each test.
   override protected def cleanup(): Unit = {
     getDSLContext
-      .deleteFrom(WORKFLOW_EXECUTIONS)
-      .where(WORKFLOW_EXECUTIONS.UID.in(primaryUid, secondaryUid))
-      .execute()
-    cleanupWorkflowRecords(Seq(testWid), includeUserAccess = true)
-    getDSLContext
       .deleteFrom(DATASET)
       .where(DATASET.OWNER_UID.in(primaryUid, secondaryUid))
       .execute()
-    getDSLContext.deleteFrom(USER).where(USER.UID.in(primaryUid, secondaryUid)).execute()
+    cleanupWorkflowRecords(Seq(testWid), Seq(primaryUid, secondaryUid), includeUserAccess = true)
     getDSLContext
       .deleteFrom(USER)
       .where(USER.ROLE.eq(UserRoleEnum.INACTIVE).and(USER.NAME.like("User%")))
       .execute()
   }
 
-  private def makeUser(uid: Int, name: String, role: UserRoleEnum = UserRoleEnum.REGULAR): User = {
-    val user = new User
-    user.setUid(uid)
-    user.setName(name)
-    user.setEmail(
-      s"admin_user_spec_${uid}_${uniqueSuffix}@example.com"
-    )
-    user.setRole(role)
-    user
-  }
+  private def makeUser(uid: Int, name: String, role: UserRoleEnum = UserRoleEnum.REGULAR): User =
+    newUser(name, uid, s"admin_user_spec_${uid}_${uniqueSuffix}@example.com", role)
 
   /**
     * Seed a credential row. `password` is left null for external providers because
@@ -204,11 +192,8 @@ class AdminUserResourceSpec
     val user = makeUser(primaryUid, "original", UserRoleEnum.REGULAR)
     userDao.insert(user)
 
-    val edit = new User
-    edit.setUid(primaryUid)
-    edit.setName("renamed")
-    edit.setEmail(user.getEmail) // unchanged email → no conflict
-    edit.setRole(UserRoleEnum.REGULAR) // unchanged role → no e-mail side effect
+    // unchanged email → no conflict, unchanged role → no e-mail side effect
+    val edit = newUser("renamed", primaryUid, user.getEmail, UserRoleEnum.REGULAR)
     edit.setComment("a new comment")
     resource.updateUser(edit)
 
@@ -224,11 +209,8 @@ class AdminUserResourceSpec
     userDao.insert(alice)
     userDao.insert(bob)
 
-    val edit = new User
-    edit.setUid(secondaryUid) // updating bob…
-    edit.setName("bob")
-    edit.setEmail(alice.getEmail) // …to alice's email → conflict
-    edit.setRole(UserRoleEnum.REGULAR)
+    // updating bob to alice's email → conflict
+    val edit = newUser("bob", secondaryUid, alice.getEmail, UserRoleEnum.REGULAR)
 
     a[WebApplicationException] should be thrownBy resource.updateUser(edit)
   }
@@ -238,11 +220,8 @@ class AdminUserResourceSpec
     userDao.insert(user)
     val freshEmail = s"admin_user_spec_moved_${UUID.randomUUID().toString.take(8)}@example.com"
 
-    val edit = new User
-    edit.setUid(primaryUid)
-    edit.setName("moving")
-    edit.setEmail(freshEmail) // no account has it → no conflict
-    edit.setRole(UserRoleEnum.REGULAR) // unchanged role → no e-mail side effect
+    // no account has the email → no conflict, unchanged role → no e-mail side effect
+    val edit = newUser("moving", primaryUid, freshEmail, UserRoleEnum.REGULAR)
     resource.updateUser(edit)
 
     userDao.fetchOneByUid(primaryUid).getEmail shouldBe freshEmail
@@ -258,11 +237,8 @@ class AdminUserResourceSpec
     emailless.setEmail(null)
     userDao.insert(emailless)
 
-    val edit = new User
-    edit.setUid(primaryUid)
-    edit.setName("no_address")
+    val edit = newUser("no_address", primaryUid, role = UserRoleEnum.REGULAR)
     edit.setEmail(null)
-    edit.setRole(UserRoleEnum.REGULAR)
 
     a[WebApplicationException] should be thrownBy resource.updateUser(edit)
     userDao.fetchOneByUid(primaryUid).getRole shouldBe UserRoleEnum.INACTIVE
@@ -274,11 +250,7 @@ class AdminUserResourceSpec
     val user = makeUser(primaryUid, "has_address", UserRoleEnum.REGULAR)
     userDao.insert(user)
 
-    val edit = new User
-    edit.setUid(primaryUid)
-    edit.setName("has_address")
-    edit.setEmail("   ")
-    edit.setRole(UserRoleEnum.INACTIVE)
+    val edit = newUser("has_address", primaryUid, "   ", UserRoleEnum.INACTIVE)
 
     a[WebApplicationException] should be thrownBy resource.updateUser(edit)
     userDao.fetchOneByUid(primaryUid).getEmail shouldBe user.getEmail
@@ -289,11 +261,8 @@ class AdminUserResourceSpec
     emailless.setEmail(null)
     userDao.insert(emailless)
 
-    val edit = new User
-    edit.setUid(primaryUid)
-    edit.setName("renamed")
+    val edit = newUser("renamed", primaryUid, role = UserRoleEnum.INACTIVE)
     edit.setEmail(null)
-    edit.setRole(UserRoleEnum.INACTIVE)
     edit.setComment("waiting on an address")
     resource.updateUser(edit)
 

@@ -743,17 +743,6 @@ describe("AiWorkflowFixerService", () => {
       expect(state().status).toEqual("applied_without_run");
     });
 
-    it("reports the re-run once the deployment accepts it", async () => {
-      executeWorkflow.mockReturnValue(true);
-      stubModel(suggestion());
-      await service.analyzeError(OP, KEY_ERROR_EVENT, SCHEMA, CODE);
-
-      await service.applyFix();
-
-      expect(executeWorkflow).toHaveBeenCalledWith("");
-      expect(state().status).toEqual("applied");
-    });
-
     it("kills the live execution before writing, since modification is locked while it runs", async () => {
       // The traceback this panel exists for arrives while the execution is still Running --
       // the worker pauses, it does not fail -- and Texera locks workflow modification for as

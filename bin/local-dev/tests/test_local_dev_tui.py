@@ -112,22 +112,22 @@ def test_strip_ansi_idempotent(tui):
 
 # ─────────────────── source_hash() / is_dirty() ───────────────────
 
-def _seed_jvm_layout(repo: Path, svc_own_src: str) -> None:
+def _seed_jvm_layout(repo: Path) -> None:
     """Drop the directory layout source_hash() / is_dirty() walk.
 
-    Six shared `common/*/src` dirs + the per-service src dir."""
-    for d in ["dao", "config", "auth", "workflow-core", "workflow-operator", "pybuilder"]:
+    Three shared `common/*/src` dirs + the src dir of config-service."""
+    for d in ["dao", "config", "auth"]:
         p = repo / "common" / d / "src"
         p.mkdir(parents=True, exist_ok=True)
         (p / "Stub.scala").write_text(f"// stub for common/{d}\n")
-    own = repo / svc_own_src
+    own = repo / "config-service/src"
     own.mkdir(parents=True, exist_ok=True)
     (own / "Main.scala").write_text("object Main\n")
 
 
 def test_source_hash_stable_across_calls(tmp_path, monkeypatch, tui):
     monkeypatch.setattr(tui, "REPO_ROOT", tmp_path)
-    _seed_jvm_layout(tmp_path, "config-service/src")
+    _seed_jvm_layout(tmp_path)
     svc = tui.SERVICES_BY_NAME["config-service"]
     a = tui.source_hash(svc)
     b = tui.source_hash(svc)
@@ -137,7 +137,7 @@ def test_source_hash_stable_across_calls(tmp_path, monkeypatch, tui):
 
 def test_source_hash_changes_with_content(tmp_path, monkeypatch, tui):
     monkeypatch.setattr(tui, "REPO_ROOT", tmp_path)
-    _seed_jvm_layout(tmp_path, "config-service/src")
+    _seed_jvm_layout(tmp_path)
     svc = tui.SERVICES_BY_NAME["config-service"]
     before = tui.source_hash(svc)
     (tmp_path / "config-service/src/Main.scala").write_text("object Main { def x = 1 }\n")
@@ -154,7 +154,7 @@ def test_is_dirty_after_seed_then_edit(tmp_path, monkeypatch, tui):
     monkeypatch.setattr(tui, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(tui, "BUILD_STAMP_DIR", tmp_path / "stamps")
     (tmp_path / "stamps").mkdir()
-    _seed_jvm_layout(tmp_path, "config-service/src")
+    _seed_jvm_layout(tmp_path)
 
     # Drop in a "jar" so the lazy seed path kicks in (it just needs to exist;
     # the file's content isn't read by the dirty check, only the stamp's).
@@ -187,7 +187,7 @@ def test_is_dirty_when_edit_shares_the_stamp_mtime(tmp_path, monkeypatch, tui):
     monkeypatch.setattr(tui, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(tui, "BUILD_STAMP_DIR", tmp_path / "stamps")
     (tmp_path / "stamps").mkdir()
-    _seed_jvm_layout(tmp_path, "config-service/src")
+    _seed_jvm_layout(tmp_path)
 
     svc = tui.SERVICES_BY_NAME["config-service"]
     jar = tmp_path / svc.artifact_jar
@@ -215,7 +215,7 @@ def test_is_dirty_mtime_bump_without_content_change_stays_clean(tmp_path, monkey
     monkeypatch.setattr(tui, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(tui, "BUILD_STAMP_DIR", tmp_path / "stamps")
     (tmp_path / "stamps").mkdir()
-    _seed_jvm_layout(tmp_path, "config-service/src")
+    _seed_jvm_layout(tmp_path)
     svc = tui.SERVICES_BY_NAME["config-service"]
     jar = tmp_path / svc.artifact_jar
     jar.parent.mkdir(parents=True, exist_ok=True)

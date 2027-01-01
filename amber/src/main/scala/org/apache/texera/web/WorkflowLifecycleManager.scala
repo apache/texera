@@ -85,7 +85,6 @@ class WorkflowLifecycleManager(
         cleanUpExecution = Cancellable.alreadyCancelled
         refreshDeadline()
       } else {
-        cleanUpExecution.cancel()
         cleanUpCallback()
         logger.info(s"[$id] workflow state clean up completed.")
       }

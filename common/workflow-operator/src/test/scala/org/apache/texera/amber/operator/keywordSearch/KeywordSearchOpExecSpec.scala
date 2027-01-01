@@ -31,10 +31,7 @@ class KeywordSearchOpExecSpec extends AnyFlatSpec {
     .add(new Attribute("text", AttributeType.STRING))
 
   def createTuple(text: String): Tuple = {
-    Tuple
-      .builder(schema)
-      .add(new Attribute("text", AttributeType.STRING), text)
-      .build()
+    Tuple(schema, Array[Any](text))
   }
 
   val testData: List[Tuple] = List(

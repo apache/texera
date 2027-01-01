@@ -27,11 +27,8 @@ import jakarta.ws.rs.{
 }
 import org.apache.texera.auth.SessionUser
 import org.apache.texera.dao.DatabaseFlatSpec
-import org.apache.texera.dao.jooq.generated.enums.{
-  PrivilegeEnum,
-  UserRoleEnum,
-  WorkflowComputingUnitTypeEnum
-}
+import org.apache.texera.dao.TestRows.{newComputingUnit, newDataset, newDatasetVersion, newUser}
+import org.apache.texera.dao.jooq.generated.enums.PrivilegeEnum
 import org.apache.texera.dao.jooq.generated.tables.daos.{
   ComputingUnitUserAccessDao,
   DatasetDao,
@@ -42,11 +39,8 @@ import org.apache.texera.dao.jooq.generated.tables.daos.{
 }
 import org.apache.texera.dao.jooq.generated.tables.pojos.{
   ComputingUnitUserAccess,
-  Dataset,
   DatasetUserAccess,
-  DatasetVersion,
-  User,
-  WorkflowComputingUnit
+  User
 }
 import org.apache.texera.service.resource.ComputingUnitMountResource.MountRequest
 import org.apache.texera.service.util.{ComputingUnitNodeLocator, MounterClient}
@@ -56,61 +50,19 @@ import scala.reflect.ClassTag
 
 class ComputingUnitMountResourceSpec extends DatabaseFlatSpec() {
 
-  /** A regular user whose email is `name@test.com`. */
-  private def makeUser(uid: Int, name: String): User = {
-    val user = new User
-    user.setUid(uid)
-    user.setName(name)
-    user.setEmail(s"$name@test.com")
-    user.setRole(UserRoleEnum.REGULAR)
-    user
-  }
+  private val owner: User = newUser("owner", uid = 1)
+  private val reader: User = newUser("reader", uid = 2)
+  private val stranger: User = newUser("stranger", uid = 3)
 
-  /** A private dataset stored as repository `repo` and owned by `ownerUid`. */
-  private def makeDataset(did: Int, name: String, repo: String, ownerUid: Int): Dataset = {
-    val dataset = new Dataset
-    dataset.setDid(did)
-    dataset.setName(name)
-    dataset.setDescription("")
-    dataset.setRepositoryName(repo)
-    dataset.setOwnerUid(ownerUid)
-    dataset.setIsPublic(false)
-    dataset
-  }
-
-  /** Version `v1` of dataset `did`, created by `creatorUid`, at commit `hash`. */
-  private def makeVersion(dvid: Int, did: Int, creatorUid: Int, hash: String): DatasetVersion = {
-    val version = new DatasetVersion
-    version.setDvid(dvid)
-    version.setDid(did)
-    version.setName("v1")
-    version.setCreatorUid(creatorUid)
-    version.setVersionHash(hash)
-    version
-  }
-
-  private val owner: User = makeUser(1, "owner")
-  private val reader: User = makeUser(2, "reader")
-  private val stranger: User = makeUser(3, "stranger")
-
-  private val ownedDataset: Dataset = makeDataset(1, "owned", "dataset-1", owner.getUid)
-  private val ownedVersion: DatasetVersion =
-    makeVersion(1, ownedDataset.getDid, owner.getUid, "abc123")
+  private val ownedDataset = newDataset("owned", owner.getUid, did = 1, "dataset-1")
+  private val ownedVersion = newDatasetVersion(ownedDataset, "abc123", dvid = 1)
 
   // Another user's private dataset: the only fixture whose refusal comes from read access
   // rather than from the repository not existing.
-  private val strangersDataset: Dataset = makeDataset(2, "private", "dataset-2", stranger.getUid)
-  private val strangersVersion: DatasetVersion =
-    makeVersion(2, strangersDataset.getDid, stranger.getUid, "def456")
+  private val strangersDataset = newDataset("private", stranger.getUid, did = 2, "dataset-2")
+  private val strangersVersion = newDatasetVersion(strangersDataset, "def456", dvid = 2)
 
-  private val computingUnit: WorkflowComputingUnit = {
-    val unit = new WorkflowComputingUnit
-    unit.setCuid(7)
-    unit.setUid(owner.getUid)
-    unit.setName("test-cu")
-    unit.setType(WorkflowComputingUnitTypeEnum.kubernetes)
-    unit
-  }
+  private val computingUnit = newComputingUnit("test-cu", owner.getUid, cuid = 7)
 
   /** Records what the resource asked the node mounter to do, without any HTTP. */
   private class RecordingMounter extends MounterClient("/nonexistent-token") {
@@ -184,18 +136,12 @@ class ComputingUnitMountResourceSpec extends DatabaseFlatSpec() {
     val versionDao = new DatasetVersionDao(getDSLContext.configuration())
     versionDao.insert(ownedVersion)
     versionDao.insert(strangersVersion)
-    val access = new ComputingUnitUserAccess()
-    access.setCuid(computingUnit.getCuid)
-    access.setUid(reader.getUid)
-    access.setPrivilege(PrivilegeEnum.READ)
-    new ComputingUnitUserAccessDao(getDSLContext.configuration()).insert(access)
+    new ComputingUnitUserAccessDao(getDSLContext.configuration())
+      .insert(new ComputingUnitUserAccess(computingUnit.getCuid, reader.getUid, PrivilegeEnum.READ))
     // The reader may read the owned dataset, so only the unit's WRITE requirement can refuse
     // the reader's mount.
-    val datasetAccess = new DatasetUserAccess()
-    datasetAccess.setDid(ownedDataset.getDid)
-    datasetAccess.setUid(reader.getUid)
-    datasetAccess.setPrivilege(PrivilegeEnum.READ)
-    new DatasetUserAccessDao(getDSLContext.configuration()).insert(datasetAccess)
+    new DatasetUserAccessDao(getDSLContext.configuration())
+      .insert(new DatasetUserAccess(ownedDataset.getDid, reader.getUid, PrivilegeEnum.READ))
   }
 
   "mount" should "forward the request to the mounter on the unit's own node" in {

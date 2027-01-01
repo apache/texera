@@ -29,6 +29,8 @@ export function withBase(route: string): string {
 
 /** Renders the app at the given route (e.g. "/" for the start page). */
 export function openApp(route: string) {
+  // The router has a history of its own here, but api reads the window's address.
+  window.history.replaceState(null, "", withBase(route));
   const router = createAppRouter(createMemoryHistory({ initialEntries: [withBase(route)] }));
   return render(<RouterProvider router={router} />);
 }

@@ -34,7 +34,6 @@
             <textarea
               hidden="hidden"
               [attr.id]="'txarea' + item['creatorName'] + item.creationTime"
-              type="text"
               placeholder="edit comment"
               [(ngModel)]="editValue"
               nz-input
@@ -79,7 +78,6 @@
     nzSearch
     [nzAddOnAfter]="suffixIconButton">
     <textarea
-      type="text"
       placeholder="add new comment"
       [(ngModel)]="inputValue"
       nz-input

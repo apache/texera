@@ -563,9 +563,7 @@ describe("scopeSegmentationToSpan", () => {
   });
 
   it("warns for each UDF it drops, since the model was asked to stay inside the span", () => {
-    // spyOn reuses an existing spy, and this file has no restore hook, so clear it per test.
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    warn.mockClear();
 
     scopeSegmentationToSpan(segmentation, { startLine: 4, endLine: 5 });
 
@@ -575,9 +573,7 @@ describe("scopeSegmentationToSpan", () => {
   });
 
   it("warns when every surviving operator lands on one cell", () => {
-    // spyOn reuses an existing spy, and this file has no restore hook, so clear it per test.
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    warn.mockClear();
 
     // A thin launcher ("from app import run" then "run()") puts every operator on one line.
     scopeSegmentationToSpan(segmentation, { startLine: 4, endLine: 5 });
@@ -587,9 +583,7 @@ describe("scopeSegmentationToSpan", () => {
   });
 
   it("does not warn about a thin launcher when the operators land on different cells", () => {
-    // spyOn reuses an existing spy, and this file has no restore hook, so clear it per test.
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    warn.mockClear();
 
     scopeSegmentationToSpan(segmentation, { startLine: 1, endLine: 8 });
 

@@ -23,8 +23,7 @@ from pyiceberg.schema import Schema
 from pyiceberg.table import Table, FileScanTask
 from readerwriterlock import rwlock
 from threading import RLock
-from typing import Iterator, Optional, Callable, Iterable
-from typing import TypeVar
+from typing import Iterator, Optional, Callable, Iterable, TypeVar
 from urllib.parse import ParseResult, urlparse
 
 from core.storage.iceberg.iceberg_catalog_instance import IcebergCatalogInstance

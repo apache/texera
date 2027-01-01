@@ -129,7 +129,7 @@ class InputPortMaterializationReaderThreadSpec extends AnyFlatSpec {
     */
   private def materialize(
       operatorId: String,
-      tuples: Seq[Tuple] = Seq.empty,
+      tuples: Seq[Tuple],
       states: Seq[(State, Long, String)] = Seq.empty
   ): URI = {
     val base = baseURI(operatorId)

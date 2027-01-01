@@ -28,7 +28,7 @@ import com.kjetland.jackson.jsonSchema.annotations.{
   JsonSchemaTitle
 }
 import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.PythonTemplateBuilderStringContext
-import org.apache.texera.amber.pybuilder.PyStringTypes.EncodableString
+import org.apache.texera.amber.pybuilder.PyStringTypes.{EncodableString, PythonLiteral}
 import org.apache.texera.amber.operator.visualization.PythonVisualizationOpDesc
 import org.apache.texera.amber.operator.metadata.annotations.AutofillAttributeName
 import org.apache.texera.amber.operator.metadata.{OperatorGroupConstants, OperatorInfo}
@@ -88,7 +88,10 @@ class WordCloudOpDesc extends PythonVisualizationOpDesc {
        |"""
   }
 
-  def createWordCloudFigure(): PythonTemplateBuilder = {
+  def createWordCloudFigure(): PythonTemplateBuilder = wordCloudCode(topN.toString)
+
+  /** `maxWords` is text, so that a script can be written while the number is not set. */
+  private def wordCloudCode(maxWords: PythonLiteral): PythonTemplateBuilder =
     pyb"""
        |        text = ' '.join(table[$textColumn])
        |
@@ -96,14 +99,13 @@ class WordCloudOpDesc extends PythonVisualizationOpDesc {
        |        from wordcloud import WordCloud, STOPWORDS
        |        # random_state seeds the layout so the same text draws the same
        |        # picture every run; positions, angles and colours are random otherwise.
-       |        wordcloud = WordCloud(width=1920, height=1080, stopwords=set(STOPWORDS), max_words=$topN, background_color='white', include_numbers=True, random_state=0).generate(text)
+       |        wordcloud = WordCloud(width=1920, height=1080, stopwords=set(STOPWORDS), max_words=$maxWords, background_color='white', include_numbers=True, random_state=0).generate(text)
        |
        |        from io import BytesIO
        |        image_stream = BytesIO()
        |        wordcloud.to_image().save(image_stream, format='PNG')
        |        binary_image_data = image_stream.getvalue()
        |"""
-  }
 
   override def generatePythonCode(): String = {
     pyb"""
@@ -150,13 +152,7 @@ class WordCloudOpDesc extends PythonVisualizationOpDesc {
       handle = "f"
     )}
        |    else:
-       |        text = ' '.join(table[$textLit])
-       |        from wordcloud import WordCloud, STOPWORDS
-       |        wordcloud = WordCloud(width=1920, height=1080, stopwords=set(STOPWORDS), max_words=$topN, background_color='white', include_numbers=True, random_state=0).generate(text)
-       |        from io import BytesIO
-       |        image_stream = BytesIO()
-       |        wordcloud.to_image().save(image_stream, format='PNG')
-       |        binary_image_data = image_stream.getvalue()
+       |${standaloneBody(wordCloudCode(s"$topN"))}
        |        import base64
        |        encoded_image_str = base64.b64encode(binary_image_data).decode("utf-8")
        |        html = f'<img src="data:image;base64,{encoded_image_str}" alt="Image" style="max-width: 100vw; max-height: 90vh; width: auto; height: auto;">'

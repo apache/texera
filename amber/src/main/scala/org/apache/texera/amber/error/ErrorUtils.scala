@@ -72,10 +72,9 @@ object ErrorUtils {
     */
   def mkPrintConsoleMessage(
       actorId: ActorVirtualIdentity,
-      title: String,
-      source: String = ""
+      title: String
   ): ConsoleMessage =
-    ConsoleMessage(actorId.name, Timestamp(Instant.now), PRINT, source, title, message = title)
+    ConsoleMessage(actorId.name, Timestamp(Instant.now), PRINT, "", title, message = title)
 
   def mkControlError(err: Throwable): ControlError = {
     // Format each stack trace element with "at " prefix

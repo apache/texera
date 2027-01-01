@@ -17,7 +17,7 @@
  * under the License.
  */
 
-import { ChangeDetectorRef, Component, ComponentRef, OnDestroy, OnInit } from "@angular/core";
+import { ChangeDetectorRef, Component, ComponentRef, OnInit } from "@angular/core";
 import { UntilDestroy, untilDestroyed } from "@ngneat/until-destroy";
 import { FieldType, FieldTypeConfig } from "@ngx-formly/core";
 import { CodeEditorComponent } from "../code-editor-dialog/code-editor.component";
@@ -50,7 +50,7 @@ import { NgClass, NgIf } from "@angular/common";
     NgIf,
   ],
 })
-export class CodeareaCustomTemplateComponent extends FieldType<FieldTypeConfig> implements OnInit, OnDestroy {
+export class CodeareaCustomTemplateComponent extends FieldType<FieldTypeConfig> implements OnInit {
   componentRef: ComponentRef<CodeEditorComponent> | undefined;
   public isEditorOpen: boolean = false;
   private operatorID: string = "";
@@ -96,10 +96,6 @@ export class CodeareaCustomTemplateComponent extends FieldType<FieldTypeConfig> 
       this.codeEditorService.setEditorState(this.operatorID, false);
       this.changeDetectorRef.detectChanges();
     });
-  }
-
-  ngOnDestroy() {
-    this.codeEditorService.setEditorState(this.operatorID, this.isEditorOpen);
   }
 
   private getOperatorID(): string {

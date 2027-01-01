@@ -682,9 +682,8 @@ export class OperatorPropertyEditFrameComponent implements OnInit, OnChanges {
       this.formData.defaultEnv = true;
     }
 
-    const baseSchema = cloneDeep(this.currentOperatorSchema.jsonSchema);
-
     if (isPythonUdf) {
+      const baseSchema = this.currentOperatorSchema.jsonSchema;
       this.computingUnitStatusService
         .getSelectedComputingUnit()
         .pipe(
@@ -713,8 +712,6 @@ export class OperatorPropertyEditFrameComponent implements OnInit, OnChanges {
             this.hideEnvNameWhenDefaultEnvChecked();
           },
         });
-    } else {
-      this.setFormlyFormBinding(baseSchema);
     }
 
     // use ajv to initialize the default value to data according to schema, see https://ajv.js.org/#assigning-defaults
@@ -801,7 +798,6 @@ export class OperatorPropertyEditFrameComponent implements OnInit, OnChanges {
       .getOperatorPropertyChangeStream()
       .pipe(
         filter(_ => this.listeningToChange),
-        filter(_ => this.currentOperatorId !== undefined),
         filter(operatorChanged => operatorChanged.operator.operatorID === this.currentOperatorId)
       )
       .pipe(untilDestroyed(this))

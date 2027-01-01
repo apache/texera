@@ -31,12 +31,7 @@ class ProjectionOpExecSpec extends AnyFlatSpec with BeforeAndAfter {
     .add(new Attribute("field2", AttributeType.INTEGER))
     .add(new Attribute("field3", AttributeType.BOOLEAN))
 
-  val tuple: Tuple = Tuple
-    .builder(tupleSchema)
-    .add(new Attribute("field1", AttributeType.STRING), "hello")
-    .add(new Attribute("field2", AttributeType.INTEGER), 1)
-    .add(new Attribute("field3", AttributeType.BOOLEAN), true)
-    .build()
+  val tuple: Tuple = Tuple(tupleSchema, Array[Any]("hello", 1, true))
   val opDesc: ProjectionOpDesc = new ProjectionOpDesc()
 
   before {
@@ -62,12 +57,6 @@ class ProjectionOpExecSpec extends AnyFlatSpec with BeforeAndAfter {
 
   private def dropOutput(pairs: (String, String)*): MapTupleLike =
     execProjection(isDrop = true)(pairs: _*).asInstanceOf[MapTupleLike]
-
-  it should "open" in {
-    opDesc.attributes = units("field2" -> "f2", "field1" -> "f1")
-    val projectionOpExec = new ProjectionOpExec(objectMapper.writeValueAsString(opDesc))
-    projectionOpExec.open()
-  }
 
   it should "process Tuple" in {
     val outputSchema = Schema()
