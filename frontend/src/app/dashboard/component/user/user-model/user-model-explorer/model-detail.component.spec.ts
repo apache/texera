@@ -69,7 +69,6 @@ describe("ModelDetailComponent", () => {
   let modelService: Record<string, ReturnType<typeof vi.fn>>;
   let downloadService: Record<string, ReturnType<typeof vi.fn>>;
   let notificationService: Record<string, ReturnType<typeof vi.fn>>;
-  let multipartUploadService: Record<string, ReturnType<typeof vi.fn>>;
   let stagedFileService: Record<string, ReturnType<typeof vi.fn>>;
   let adminSettingsService: Record<string, ReturnType<typeof vi.fn>>;
   let hubService: Record<string, ReturnType<typeof vi.fn>>;
@@ -78,18 +77,14 @@ describe("ModelDetailComponent", () => {
     isOwner: true,
     ownerEmail: OWNER,
     accessPrivilege: "WRITE",
-    size: 0,
     ...overrides,
     model: {
       mid: MID,
-      ownerUid: 9,
       name: "resnet-50",
-      repositoryName: "model-5",
       isPublic: false,
       isDownloadable: true,
       description: "a description",
       creationTime: 1699000000000,
-      coverImage: undefined,
       framework: "pytorch",
       format: "torchscript",
       ...((overrides["model"] as object) ?? {}),
@@ -104,8 +99,6 @@ describe("ModelDetailComponent", () => {
   };
 
   beforeEach(() => {
-    TestBed.resetTestingModule();
-
     modelService = {
       getModel: vi.fn(() => of(dashboardModel())),
       retrieveModelVersionList: vi.fn(() => of([])),
@@ -118,16 +111,9 @@ describe("ModelDetailComponent", () => {
       downloadModelSingleFile: vi.fn(() => of("url")),
       downloadModelVersion: vi.fn(() => of(new Blob())),
     };
-    notificationService = { success: vi.fn(), error: vi.fn(), info: vi.fn() };
-    multipartUploadService = {
-      multipartUpload: vi.fn(() => of({ filePath: "f", percentage: 100, status: "finished", totalTime: 1 })),
-      listMultipartUploads: vi.fn(() => of([])),
-      findExistingUploadFiles: vi.fn(() => of([])),
-      finalizeMultipartUpload: vi.fn(() => of({})),
-    };
+    notificationService = { success: vi.fn(), error: vi.fn() };
     stagedFileService = {
       getDiff: vi.fn(() => of([])),
-      resetFileDiff: vi.fn(() => of({})),
       deleteFile: vi.fn(() => of({})),
     };
     // Every model upload key is absent in this stub, so the component keeps its own defaults.
@@ -149,7 +135,7 @@ describe("ModelDetailComponent", () => {
         { provide: UserService, useClass: StubUserService },
         { provide: MarkdownService, useValue: { parse: vi.fn(() => "") } },
         { provide: NzModalService, useValue: {} },
-        { provide: MultipartUploadService, useValue: multipartUploadService },
+        { provide: MultipartUploadService, useValue: {} },
         { provide: StagedFileService, useValue: stagedFileService },
         { provide: AdminSettingsService, useValue: adminSettingsService },
         { provide: HubService, useValue: hubService },
@@ -758,7 +744,6 @@ describe("ModelDetailComponent", () => {
       of({ fileNodes: [aFile("model.pt", `/model/${OWNER}/resnet-50/v1`)], size: 4 })
     );
     create();
-    modelService["retrieveModelVersionFileTree"].mockClear();
     // The renamed model's tree comes back under the new path.
     modelService["retrieveModelVersionFileTree"] = vi.fn(() =>
       of({ fileNodes: [aFile("model.pt", `/model/${OWNER}/resnet-101/v1`)], size: 4 })
@@ -860,7 +845,6 @@ describe("ModelDetailComponent", () => {
   it("skips the tree refresh for a model with no versions", () => {
     modelService["updateModelName"] = vi.fn(() => of({}));
     create();
-    modelService["retrieveModelVersionFileTree"].mockClear();
     component.editedModelName = "resnet-101";
 
     component.onSaveModelName();

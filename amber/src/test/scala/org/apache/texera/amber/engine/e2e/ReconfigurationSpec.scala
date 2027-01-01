@@ -20,43 +20,22 @@
 package org.apache.texera.amber.engine.e2e
 
 import com.typesafe.scalalogging.Logger
-import org.apache.texera.amber.core.executor.OpExecInitInfo
-import org.apache.texera.amber.core.tuple.Tuple
-import org.apache.texera.amber.core.virtualidentity.OperatorIdentity
-import org.apache.texera.amber.core.workflow.PortIdentity
-import org.apache.texera.amber.operator.{LogicalOp, TestOperators}
-import org.apache.texera.common.compiler.model.LogicalLink
+import org.apache.texera.amber.engine.e2e.TestUtils.shouldReconfigure
+import org.apache.texera.amber.engine.e2e.TestWorkflows.buildLinearWorkflow
+import org.apache.texera.amber.operator.TestOperators
 
 class ReconfigurationSpec extends RetryingDatabaseE2ESpec("ReconfigurationSpec", specId = 3) {
 
   val logger = Logger("ReconfigurationSpecLogger")
   val ctx = TestUtils.workflowContext(specId)
 
-  // Thin wrapper around the shared TestUtils helper so call sites below stay
-  // ctx/system-implicit. The actual workflow-driver logic lives in TestUtils
-  // and is reused by ReconfigurationIntegrationSpec.
-  def shouldReconfigure(
-      operators: List[LogicalOp],
-      links: List[LogicalLink],
-      targetOps: Seq[LogicalOp],
-      newOpExecInitInfo: OpExecInitInfo
-  ): Map[OperatorIdentity, List[Tuple]] =
-    TestUtils.shouldReconfigure(system, ctx, operators, links, targetOps, newOpExecInitInfo)
-
   "Engine" should "be able to modify a java operator in workflow" in {
     val sourceOpDesc = TestOperators.mediumCsvScanOpDesc()
     val keywordMatchNoneOpDesc = TestOperators.keywordSearchOpDesc("Region", "ShouldMatchNone")
     val keywordMatchManyOpDesc = TestOperators.keywordSearchOpDesc("Region", "Asia")
     val result = shouldReconfigure(
-      List(sourceOpDesc, keywordMatchNoneOpDesc),
-      List(
-        LogicalLink(
-          sourceOpDesc.operatorIdentifier,
-          PortIdentity(),
-          keywordMatchNoneOpDesc.operatorIdentifier,
-          PortIdentity()
-        )
-      ),
+      system,
+      buildLinearWorkflow(ctx, sourceOpDesc, keywordMatchNoneOpDesc),
       Seq(keywordMatchNoneOpDesc),
       keywordMatchManyOpDesc.getPhysicalOp(ctx.workflowId, ctx.executionId).opExecInitInfo
     )
@@ -69,15 +48,8 @@ class ReconfigurationSpec extends RetryingDatabaseE2ESpec("ReconfigurationSpec",
     val keywordMatchNoneOpDesc = TestOperators.keywordSearchOpDesc("Region", "ShouldMatchNone")
     val ex = intercept[Throwable] {
       shouldReconfigure(
-        List(sourceOpDesc, keywordMatchNoneOpDesc),
-        List(
-          LogicalLink(
-            sourceOpDesc.operatorIdentifier,
-            PortIdentity(),
-            keywordMatchNoneOpDesc.operatorIdentifier,
-            PortIdentity()
-          )
-        ),
+        system,
+        buildLinearWorkflow(ctx, sourceOpDesc, keywordMatchNoneOpDesc),
         Seq(sourceOpDesc),
         sourceOpDesc2.getPhysicalOp(ctx.workflowId, ctx.executionId).opExecInitInfo
       )

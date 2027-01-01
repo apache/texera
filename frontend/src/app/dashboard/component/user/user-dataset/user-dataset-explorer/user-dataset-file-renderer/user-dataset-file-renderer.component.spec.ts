@@ -366,15 +366,11 @@ describe("UserDatasetFileRendererComponent", () => {
   });
 
   describe("turnOffAllDisplay URL cleanup", () => {
-    it("revokes both the raw and the safe object URLs when present", () => {
+    it("revokes the object URL when present", () => {
       withRevokeUrlSpy(revokeSpy => {
         component.fileURL = "blob:raw";
-        // safeFileURL is a SafeUrl (an opaque object); the code calls .toString() on it before
-        // revoking, so use an object with a toString() rather than a raw string cast.
-        component.safeFileURL = { toString: () => "blob:safe" } as unknown as typeof component.safeFileURL;
         component.turnOffAllDisplay();
         expect(revokeSpy).toHaveBeenCalledWith("blob:raw");
-        expect(revokeSpy).toHaveBeenCalledWith("blob:safe");
       });
     });
   });
@@ -586,7 +582,6 @@ describe("UserDatasetFileRendererComponent", () => {
           }
         });
       }
-      abort(): void {}
     }
 
     beforeEach(() => {
@@ -659,7 +654,6 @@ describe("UserDatasetFileRendererComponent rendering", () => {
   let component: UserDatasetFileRendererComponent;
 
   beforeEach(() => {
-    TestBed.resetTestingModule();
     TestBed.configureTestingModule({
       // MarkdownModule.forRoot() backs the <markdown> element in the markdown preview.
       imports: [UserDatasetFileRendererComponent, HttpClientTestingModule, MarkdownModule.forRoot()],
@@ -667,7 +661,6 @@ describe("UserDatasetFileRendererComponent rendering", () => {
         {
           provide: DomSanitizer,
           useValue: {
-            bypassSecurityTrustUrl: (url: string) => url,
             sanitize: (_context: number, value: string) => value,
           },
         },

@@ -668,8 +668,6 @@ describe("WorkflowCompilingService compile pipeline", () => {
     expect(body.links.length).toBe(1);
     expect(body.opsToReuseResult).toEqual([]);
     expect(body.opsToViewResult).toEqual([]);
-
-    request.flush({ physicalPlan: { operators: [], links: [] }, operatorOutputSchemas: {}, operatorErrors: {} });
   }));
 
   it("records the physical plan and output schemas when the response carries a physical plan", fakeAsync(() => {
@@ -706,7 +704,7 @@ describe("WorkflowCompilingService compile pipeline", () => {
 
   it("pushes each compile outcome onto the compilation-state stream in order", fakeAsync(() => {
     const states: CompilationState[] = [];
-    const subscription = service.getCompilationStateInfoChangedStream().subscribe(state => states.push(state));
+    service.getCompilationStateInfoChangedStream().subscribe(state => states.push(state));
 
     buildWorkflowAndCompile().flush({
       physicalPlan: { operators: [], links: [] },
@@ -720,7 +718,6 @@ describe("WorkflowCompilingService compile pipeline", () => {
     httpTestingController.expectOne(compileUrl).flush({ operatorOutputSchemas: {}, operatorErrors: {} });
 
     expect(states).toEqual([CompilationState.Succeeded, CompilationState.Failed]);
-    subscription.unsubscribe();
   }));
 
   it("swallows a failing compile request and keeps compiling afterwards", fakeAsync(() => {
@@ -741,7 +738,6 @@ describe("WorkflowCompilingService compile pipeline", () => {
       .flush({ physicalPlan: { operators: [], links: [] }, operatorOutputSchemas: {}, operatorErrors: {} });
 
     expect(service.getWorkflowCompilationState()).toBe(CompilationState.Succeeded);
-    warn.mockRestore();
   }));
 
   it("leaves an invalid operator, and the links touching it, out of the logical plan", fakeAsync(() => {
@@ -755,8 +751,6 @@ describe("WorkflowCompilingService compile pipeline", () => {
     const body = JSON.parse(request.request.body);
     expect(body.operators.map((operator: any) => operator.operatorID)).toEqual([mockResultPredicate.operatorID]);
     expect(body.links).toEqual([]);
-
-    request.flush({ operatorOutputSchemas: {}, operatorErrors: {} });
   }));
 
   // Compiling used to plan a filtered copy of the graph: a new WorkflowGraph, whose SharedModel opened a
@@ -771,14 +765,10 @@ describe("WorkflowCompilingService compile pipeline", () => {
         }
       }
     );
-    try {
-      buildWorkflowAndCompile().flush({ operatorOutputSchemas: {}, operatorErrors: {} });
-      workflowActionService.setOperatorProperty(mockScanPredicate.operatorID, { tableName: "reddit" });
-      tick(WORKFLOW_COMPILATION_DEBOUNCE_TIME_MS);
-      httpTestingController.expectOne(compileUrl).flush({ operatorOutputSchemas: {}, operatorErrors: {} });
-    } finally {
-      vi.unstubAllGlobals();
-    }
+    buildWorkflowAndCompile().flush({ operatorOutputSchemas: {}, operatorErrors: {} });
+    workflowActionService.setOperatorProperty(mockScanPredicate.operatorID, { tableName: "reddit" });
+    tick(WORKFLOW_COMPILATION_DEBOUNCE_TIME_MS);
+    httpTestingController.expectOne(compileUrl).flush({ operatorOutputSchemas: {}, operatorErrors: {} });
 
     expect(openedUrls).toEqual([]);
   }));

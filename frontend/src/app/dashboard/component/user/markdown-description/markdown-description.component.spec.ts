@@ -115,7 +115,6 @@ describe("MarkdownDescriptionComponent", () => {
   it("ngOnChanges refreshes editingContent from a new description while in preview mode", async () => {
     const fixture = await render({ description: "old" });
     const component = fixture.componentInstance;
-    parse.mockClear();
 
     component.description = "new";
     component.ngOnChanges(descriptionChange("old", "new"));
@@ -258,7 +257,6 @@ describe("MarkdownDescriptionComponent", () => {
 
     it("re-renders the preview from the spliced content", async () => {
       const fixture = await editorWith("hi", [0, 2]);
-      parse.mockClear();
 
       fixture.componentInstance.insert(bold);
       // Not whenStable(): insert() schedules a requestAnimationFrame to refocus the textarea, which

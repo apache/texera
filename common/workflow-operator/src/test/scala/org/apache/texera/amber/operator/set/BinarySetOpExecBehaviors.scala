@@ -41,10 +41,7 @@ trait BinarySetOpExecBehaviors extends AnyFlatSpecLike with BeforeAndAfter {
 
   protected def tuple(): Tuple = {
     counter += 1
-    Tuple
-      .builder(schema)
-      .addSequentially(Array("hello", Int.box(counter), Boolean.box(true)))
-      .build()
+    Tuple(schema, Array[Any]("hello", counter, true))
   }
 
   before {

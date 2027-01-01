@@ -26,7 +26,6 @@ import { WorkflowVersionService } from "./workflow-version.service";
 import { WorkflowActionService } from "../../../../workspace/service/workflow-graph/model/workflow-action.service";
 import { WorkflowPersistService } from "../../../../common/service/workflow-persist/workflow-persist.service";
 import { UndoRedoService } from "../../../../workspace/service/undo-redo/undo-redo.service";
-import { AppSettings } from "../../../../common/app-setting";
 import { commonTestProviders } from "../../../../common/testing/test-utils";
 import { ExecutionMode, Workflow, WorkflowContent } from "../../../../common/type/workflow";
 import { CommentBox, OperatorLink, OperatorPredicate } from "../../../../workspace/types/workflow-common.interface";
@@ -102,7 +101,6 @@ describe("WorkflowVersionService", () => {
     enableWorkFlowModification: ReturnType<typeof vi.fn>;
     disableWorkFlowModification: ReturnType<typeof vi.fn>;
   };
-  let highlightedSpy: { getCurrentHighlights: ReturnType<typeof vi.fn>; unhighlightElements: ReturnType<typeof vi.fn> };
   let modelAttr: ReturnType<typeof vi.fn>;
   let paperGetModelById: ReturnType<typeof vi.fn>;
   let getMainJointPaper: ReturnType<typeof vi.fn>;
@@ -111,14 +109,8 @@ describe("WorkflowVersionService", () => {
     modelAttr = vi.fn();
     paperGetModelById = vi.fn().mockReturnValue({ attr: modelAttr });
     getMainJointPaper = vi.fn().mockReturnValue({ getModelById: paperGetModelById });
-    highlightedSpy = {
-      getCurrentHighlights: vi.fn().mockReturnValue(["a", "b"]),
-      unhighlightElements: vi.fn(),
-    };
     actionSpy = {
       getJointGraphWrapper: vi.fn().mockReturnValue({
-        getCurrentHighlights: highlightedSpy.getCurrentHighlights,
-        unhighlightElements: highlightedSpy.unhighlightElements,
         getMainJointPaper,
       }),
       getWorkflow: vi.fn().mockReturnValue(buildWorkflow()),
@@ -151,7 +143,6 @@ describe("WorkflowVersionService", () => {
     });
     service = TestBed.inject(WorkflowVersionService);
     http = TestBed.inject(HttpTestingController);
-    vi.spyOn(AppSettings, "getApiEndpoint").mockReturnValue(API);
   });
 
   afterEach(() => {
@@ -456,8 +447,6 @@ describe("WorkflowVersionService", () => {
     it("discardOpenVersionDisplay ends an open preview without reloading the graph", async () => {
       service.displayParticularVersion(buildWorkflow(), 3, 2);
       actionSpy.reloadWorkflow.mockClear();
-      actionSpy.enableWorkflowModification.mockClear();
-      persistSpy.setWorkflowPersistFlag.mockClear();
 
       service.discardOpenVersionDisplay();
 

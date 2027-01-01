@@ -101,7 +101,6 @@ export interface CoeditorState {
   isActive: boolean;
   userCursor: Point;
   highlighted?: readonly string[];
-  unhighlighted?: readonly string[];
   currentlyEditing?: string;
   changed?: string;
   editingCode?: boolean;

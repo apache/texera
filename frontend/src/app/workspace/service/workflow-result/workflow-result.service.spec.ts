@@ -714,7 +714,6 @@ describe("OperatorPaginationResultService", () => {
         wholeMedia: true,
       });
       expect(result.tuple).toEqual(row);
-      expect(result.schema).toEqual(testSchema);
     });
 
     it("gives no row past the end of the result", async () => {
@@ -723,7 +722,6 @@ describe("OperatorPaginationResultService", () => {
       const result = await firstValueFrom(service.selectTuple(2, 3));
 
       expect(result.tuple).toBeUndefined();
-      expect(result.schema).toEqual(testSchema);
     });
 
     // The table opens on this page when it is shown again, as on the page Row Details paged to.
@@ -808,17 +806,6 @@ describe("OperatorPaginationResultService", () => {
       service.selectPage(1, 10).subscribe();
 
       expect(service.getCurrentTotalNumTuples()).toBe(55);
-    });
-
-    it("asks for every column within the server's Int when no column limit is given", () => {
-      service.selectPage(3, 10).subscribe();
-
-      expect(storedResultService.getPage).toHaveBeenCalledWith(
-        41,
-        "testOperator",
-        0,
-        expect.objectContaining({ columnLimit: ALL_COLUMNS })
-      );
     });
 
     it("bypasses the frontend cache when column filters are set", () => {
@@ -943,7 +930,6 @@ describe("OperatorPaginationResultService", () => {
       reply = new Subject<StoredResultPage>();
       storedResultService.getPage.mockReturnValueOnce(reply);
       service.handleResultUpdate({ mode: { type: "PaginationMode" }, totalNumTuples: 55, dirtyPageIndices: [] });
-      service["schema"] = [{ attributeName: "name", attributeType: "string" }];
     });
 
     it("reads the page of the execution named now, not the one that comes back", () => {

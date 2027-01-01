@@ -156,7 +156,6 @@ function makeFakeEditor(): FakeEditor {
   const model = {
     getValue: () => "x = 1\ny = 2\n",
     getValueInRange: () => "x",
-    onDidChangeContent: () => ({ dispose: () => {} }),
     getOffsetAt: () => 0,
     getLineCount: () => 3,
     tokenization: { forceTokenization: vi.fn() },
@@ -224,12 +223,6 @@ describe("CodeEditorComponent (browser)", () => {
     }).compileComponents();
 
     workflowActionService = TestBed.inject(WorkflowActionService);
-  });
-
-  afterEach(() => {
-    // Restore the `ensureVscodeApiStarted` spy so the next test re-stubs from a
-    // clean slate (vitest is not configured to auto-restore mocks).
-    vi.restoreAllMocks();
   });
 
   // Builds a fixture for the highlighted operator, but defers the

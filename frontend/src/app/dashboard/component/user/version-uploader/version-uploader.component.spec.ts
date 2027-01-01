@@ -112,11 +112,9 @@ describe("VersionUploaderComponent", () => {
           useValue: {
             multipartUpload: multipartUploadSpy,
             finalizeMultipartUpload: finalize,
-            listMultipartUploads: vi.fn(() => of([])),
-            findExistingUploadFiles: vi.fn(() => of([])),
           },
         },
-        { provide: StagedFileService, useValue: { getDiff: vi.fn(() => of([])), resetFileDiff: vi.fn(() => of({})) } },
+        { provide: StagedFileService, useValue: { getDiff: vi.fn(() => of([])) } },
         { provide: NotificationService, useValue: { success: vi.fn(), error: vi.fn(), info: vi.fn() } },
         // maxConcurrentFiles becomes 3, the cap the queue tests below rely on.
         { provide: AdminSettingsService, useValue: { getPublicSetting: vi.fn(() => of("3")) } },
@@ -193,10 +191,6 @@ describe("VersionUploaderComponent", () => {
       vi.useFakeTimers();
     });
 
-    afterEach(() => {
-      vi.useRealTimers();
-    });
-
     it("ignores progress for a row that is no longer listed", () => {
       dropFiles("a.csv");
       component.uploadTasks = []; // dismissed while a chunk was still in flight
@@ -259,10 +253,6 @@ describe("VersionUploaderComponent", () => {
 
     beforeEach(() => {
       vi.useFakeTimers();
-    });
-
-    afterEach(() => {
-      vi.useRealTimers();
     });
 
     /** Starts an upload and reports progress, leaving one task in flight. */
@@ -863,22 +853,18 @@ describe("VersionUploaderComponent", () => {
 
   it("does not remove a re-uploaded file's active task when hiding its finished predecessor", () => {
     vi.useFakeTimers();
-    try {
-      dropFiles("a.txt");
-      finishUpload(0, "a.txt"); // schedules the finished row to hide in 5s
+    dropFiles("a.txt");
+    finishUpload(0, "a.txt"); // schedules the finished row to hide in 5s
 
-      dropFiles("a.txt"); // re-upload the same name within the 5s window
-      vi.advanceTimersByTime(5000);
+    dropFiles("a.txt"); // re-upload the same name within the 5s window
+    vi.advanceTimersByTime(5000);
 
-      expect(component.uploadTasks).toHaveLength(1);
-      expect(component.uploadTasks[0].status).not.toBe("finished");
-      expect(component.activeCount).toBe(1);
+    expect(component.uploadTasks).toHaveLength(1);
+    expect(component.uploadTasks[0].status).not.toBe("finished");
+    expect(component.activeCount).toBe(1);
 
-      finishUpload(1, "a.txt");
-      expect(component.activeCount).toBe(0);
-    } finally {
-      vi.useRealTimers();
-    }
+    finishUpload(1, "a.txt");
+    expect(component.activeCount).toBe(0);
   });
 
   it("renders the virtualized pending list and re-measures viewports on panel expand", async () => {

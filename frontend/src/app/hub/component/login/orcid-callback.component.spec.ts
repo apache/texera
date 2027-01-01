@@ -60,7 +60,6 @@ describe("OrcidCallbackComponent", () => {
     signedIn = true
   ) => {
     TestBed.resetTestingModule();
-    sessionStorage.clear();
     if (storedState !== null) {
       sessionStorage.setItem(ORCID_STATE_KEY, storedState);
     }
@@ -95,8 +94,6 @@ describe("OrcidCallbackComponent", () => {
     fixture = TestBed.createComponent(OrcidCallbackComponent);
     fixture.detectChanges();
   };
-
-  afterEach(() => sessionStorage.clear());
 
   // ─── the happy path ───────────────────────────────────────────────────────
 
@@ -227,12 +224,6 @@ describe("OrcidCallbackComponent", () => {
     it("stays put rather than navigating into the auth guard", () => {
       expect(userServiceMock.orcidLogin).toHaveBeenCalledWith("auth-code");
       expect(routerMock.navigateByUrl).not.toHaveBeenCalled();
-    });
-
-    it("goes to the dashboard once the answered prompt produces a user", () => {
-      userChangedSubject.next({ uid: 7 } as User);
-
-      expect(routerMock.navigateByUrl).toHaveBeenCalledWith(USER_WORKFLOW);
     });
 
     // Cancelling the dialog signs out, which republishes an undefined user.

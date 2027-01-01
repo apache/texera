@@ -3095,10 +3095,6 @@ describe("OperatorPropertyEditFrameComponent", () => {
       return getField(key)?.expressions as Record<string, Function>;
     }
 
-    afterEach(() => {
-      vi.restoreAllMocks();
-    });
-
     it("locks the dummyOperator field down", () => {
       component.setFormlyFormBinding({
         type: "object",
@@ -3439,7 +3435,7 @@ describe("OperatorPropertyEditFrameComponent", () => {
    * the Quill instance the component mounts on `#customName` and the keyboard bindings it configures
    * — is never built by anything above. This block renders the real template and drives that editor.
    * It comes last in the file deliberately: Quill 2 has no `destroy()`, so each instance leaves a
-   * MutationObserver and document listeners behind for `fixture.destroy()` to detach, and it must not
+   * MutationObserver and document listeners behind for TestBed's teardown to detach, and it must not
    * be combined with `fakeAsync` (zone.js patches MutationObserver).
    */
   describe("quill title editing", () => {
@@ -3473,11 +3469,6 @@ describe("OperatorPropertyEditFrameComponent", () => {
       // Downcast to the concrete graph: `getSharedOperatorType` is not on the readonly view.
       texeraGraph = TestBed.inject(WorkflowActionService).getTexeraGraph() as WorkflowGraph;
       quillFixture.detectChanges();
-    });
-
-    afterEach(() => {
-      vi.restoreAllMocks();
-      quillFixture.destroy();
     });
 
     /** Opens the editor the only way a user can — the title section's edit button. */

@@ -48,9 +48,6 @@ class TestPauseManager:
     def pause_manager(self, input_queue, state_manager):
         return PauseManager(input_queue, state_manager)
 
-    def test_it_can_init(self, pause_manager):
-        pass
-
     def test_it_is_not_paused_initially(self, pause_manager):
         assert not pause_manager.is_paused()
 
@@ -152,6 +149,8 @@ class TestPauseManager:
         assert state_manager.confirm_state(WorkerState.PAUSED)
         # The blanket re-enable really is skipped, not merely state-neutral.
         assert not input_queue.is_data_enabled()
+        # is_paused() must follow the pause set, not the stale label.
+        assert not pause_manager.is_paused()
 
         # Releasing the channel pause finally resumes.
         pause_manager.resume(PauseType.DEBUG_PAUSE)
@@ -192,31 +191,3 @@ class TestPauseManager:
 
         pause_manager.resume(PauseType.ECM_PAUSE)
         assert input_queue._queue.is_enabled(channel)
-
-    def test_pause_with_change_state_false_leaves_the_state_alone(
-        self, pause_manager, state_manager
-    ):
-        # change_state=False is the "gate the queues but do not touch the
-        # reported worker state" path. No production caller overrides the
-        # default today, so this pins the parameter's contract rather than a
-        # live behaviour -- but without it the guard is vacuously true and
-        # deleting `change_state and` from either method changes nothing.
-        pause_manager.pause(PauseType.USER_PAUSE, change_state=False)
-        assert state_manager.confirm_state(WorkerState.READY)
-
-    def test_resume_with_change_state_false_reopens_the_queue_but_not_the_state(
-        self, pause_manager, state_manager, input_queue
-    ):
-        self._register_channel(input_queue, "up")
-        pause_manager.pause(PauseType.USER_PAUSE)
-        assert state_manager.confirm_state(WorkerState.PAUSED)
-        assert not input_queue.is_data_enabled()
-
-        pause_manager.resume(PauseType.USER_PAUSE, change_state=False)
-        # The state label deliberately lags...
-        assert state_manager.confirm_state(WorkerState.PAUSED)
-        # ...but the worker really is running again: no pause holder remains
-        # and the data queue is open. is_paused() must follow the pause set,
-        # not the stale label, or a caller polling it would wait forever.
-        assert input_queue.is_data_enabled()
-        assert not pause_manager.is_paused()

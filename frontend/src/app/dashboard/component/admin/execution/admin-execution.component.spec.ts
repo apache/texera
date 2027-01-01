@@ -94,7 +94,6 @@ describe("AdminDashboardComponent", () => {
 
   it("renders the workflow link to /user/workflow/<id> when the admin has access", () => {
     component.listOfExecutions = [createExecution({ workflowId: 42, workflowName: "demo workflow" })];
-    component.isLoading = false;
     fixture.detectChanges();
 
     const anchor = fixture.debugElement.query(By.css('a[href="/user/workflow/42"]'));
@@ -141,10 +140,8 @@ describe("AdminExecutionComponent pagination (#3586)", () => {
   });
 
   it("does not refetch when neither page size nor page index changed (sort/filter handled elsewhere)", () => {
-    component.totalWorkflows = 65;
     component.pageSize = 5;
     component.currentPageIndex = 4; // page 5
-    vi.mocked(service.getExecutionList).mockClear();
 
     changeParams(5, 5); // page 5 again, same size -> no-op for pagination
 
@@ -155,7 +152,6 @@ describe("AdminExecutionComponent pagination (#3586)", () => {
     component.totalWorkflows = 65;
     component.pageSize = 5;
     component.currentPageIndex = 0;
-    vi.mocked(service.getExecutionList).mockClear();
 
     changeParams(5, 5);
 
@@ -165,7 +161,6 @@ describe("AdminExecutionComponent pagination (#3586)", () => {
 
 describe("AdminExecutionComponent methods (#6550)", () => {
   let component: AdminExecutionComponent;
-  let fixture: ComponentFixture<AdminExecutionComponent>;
   let service: AdminExecutionService;
 
   const NOW = DEFAULT_NOW; // fixed clock (ms) for Date.now()-based logic
@@ -173,13 +168,7 @@ describe("AdminExecutionComponent methods (#6550)", () => {
 
   beforeEach(async () => {
     // Keep data fetches inert and install fake timers so Date.now()-based methods and intervals are deterministic.
-    ({ fixture, component, service } = await setupAdminExecution({ fakeTimers: true }));
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
-    vi.restoreAllMocks();
-    fixture.destroy();
+    ({ component, service } = await setupAdminExecution({ fakeTimers: true }));
   });
 
   describe("pure helpers", () => {
@@ -282,8 +271,6 @@ describe("AdminExecutionComponent methods (#6550)", () => {
     });
 
     it("onFilterChange stringifies the filter and refetches with it", () => {
-      vi.mocked(service.getExecutionList).mockClear();
-
       component.onFilterChange(["RUNNING", "COMPLETED"]);
 
       expect(component.filter).toEqual(["RUNNING", "COMPLETED"]);
@@ -291,8 +278,6 @@ describe("AdminExecutionComponent methods (#6550)", () => {
     });
 
     it("onSortChange sets the field/direction and refetches", () => {
-      vi.mocked(service.getExecutionList).mockClear();
-
       component.onSortChange("executionName", "ascend");
 
       expect(component.sortField).toBe("executionName");
@@ -311,8 +296,6 @@ describe("AdminExecutionComponent methods (#6550)", () => {
     });
 
     it("onSortChange maps a descend order to the 'desc' direction", () => {
-      vi.mocked(service.getExecutionList).mockClear();
-
       component.onSortChange("workflowName", "descend");
 
       expect(component.sortField).toBe("workflowName");
@@ -323,7 +306,6 @@ describe("AdminExecutionComponent methods (#6550)", () => {
     it("onSortChange is a no-op when a non-active field is cleared", () => {
       component.sortField = "executionName";
       component.sortDirection = "asc";
-      vi.mocked(service.getExecutionList).mockClear();
 
       // Clearing (sortOrder null) a field that is not the active sort field neither
       // resets the sort nor refetches.
@@ -345,8 +327,6 @@ describe("AdminExecutionComponent methods (#6550)", () => {
     });
 
     it("killExecution opens the socket for the workflow, sends a kill request and refreshes", () => {
-      vi.mocked(service.getExecutionList).mockClear();
-
       component.killExecution(42);
 
       expect(openWebsocket).toHaveBeenCalledWith(42);
@@ -693,15 +673,11 @@ describe("AdminExecutionComponent template rendering", () => {
     const now = 1_700_000_000_000;
     vi.useFakeTimers();
     vi.setSystemTime(now);
-    try {
-      renderRows([makeExecution({ executionStatus: "RUNNING", startTime: now - 5_000, endTime: 0 })]);
+    renderRows([makeExecution({ executionStatus: "RUNNING", startTime: now - 5_000, endTime: 0 })]);
 
-      const cells = cellsOf(0);
-      expect(cells[4]).toBe("00:00:05");
-      expect(cells[5]).toBe("Not Available");
-    } finally {
-      vi.useRealTimers();
-    }
+    const cells = cellsOf(0);
+    expect(cells[4]).toBe("00:00:05");
+    expect(cells[5]).toBe("Not Available");
   });
 
   it("reads Not Available in the duration cell while still showing a negative-duration run's end time", () => {

@@ -94,12 +94,7 @@ export class FiltersComponent implements OnInit, OnChanges {
     this.setMasterFilterList(value, true);
   }
   private setMasterFilterList(value: ReadonlyArray<string>, updateDropdown: boolean) {
-    if (
-      !this._masterFilterList ||
-      !value ||
-      this._masterFilterList.length !== value.length ||
-      this._masterFilterList.some((v, i) => v !== value[i])
-    ) {
+    if (this._masterFilterList.length !== value.length || this._masterFilterList.some((v, i) => v !== value[i])) {
       // Only update when there is a change to prevent unnecessary calls to search.
       this._masterFilterList = value;
       if (updateDropdown) {
@@ -123,19 +118,13 @@ export class FiltersComponent implements OnInit, OnChanges {
   public searchCriteria: string[] = ["owner", "id", "ctime", "mtime", "operator"];
 
   public readonly dateDropdowns = [
-    { field: "mtime", cssClass: "modification-time-button", id: "mtimeSort", title: "Modification Time", icon: "form" },
-    {
-      field: "ctime",
-      cssClass: "search-creation-time-button",
-      id: "ctimeSort",
-      title: "Creation Time",
-      icon: "calendar",
-    },
+    { field: "mtime", cssClass: "modification-time-button", title: "Modification Time", icon: "form" },
+    { field: "ctime", cssClass: "search-creation-time-button", title: "Creation Time", icon: "calendar" },
   ] as const;
 
   public readonly facetDropdowns = [
-    { field: "owner", cssClass: "search-owners-button", id: "sortOwner", title: "Owner", icon: "user" },
-    { field: "id", cssClass: "search-wids-button", id: "sortID", title: "Workflow ID", icon: "ordered-list" },
+    { field: "owner", cssClass: "search-owners-button", title: "Owner", icon: "user" },
+    { field: "id", cssClass: "search-wids-button", title: "Workflow ID", icon: "ordered-list" },
   ] as const;
 
   public facetEntryLabel(entry: (typeof this.owners)[number] | (typeof this.wids)[number]): string {

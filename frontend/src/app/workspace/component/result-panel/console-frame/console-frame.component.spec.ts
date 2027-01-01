@@ -203,7 +203,6 @@ describe("ConsoleFrameComponent", () => {
     it("renderConsole shows every operator's messages without an operator id, and no workers", () => {
       component.operatorId = undefined;
       component.workerIds = ["w-stale"];
-      getWorkerIds.mockClear();
       getAllConsoleMessages.mockReturnValue([
         { operatorId: "opA", message: { ...consoleMessage("PRINT"), title: "from A" } },
         { operatorId: "opB", message: { ...consoleMessage("PRINT"), title: "from B" } },
@@ -577,7 +576,6 @@ describe("ConsoleFrameComponent", () => {
 
     it("keeps the filter when the bound operator changes", () => {
       component.setTypeVisibility("PRINT", false);
-      getWorkerIds.mockReturnValue([]);
       getConsoleMessages.mockReturnValue([withBody, noBody]);
 
       component.ngOnChanges({ operatorId: { currentValue: "op2" } } as any);
@@ -655,7 +653,6 @@ describe("ConsoleFrameComponent", () => {
       fixture.detectChanges();
 
       expect(scrolled()).toBe(false);
-      flush();
     }));
 
     // Every compile sends a new error object with a new timestamp, though the error is the same.
@@ -687,7 +684,6 @@ describe("ConsoleFrameComponent", () => {
 
       expect(component.consoleMessages[0]).toBe(shown);
       expect(scrolled()).toBe(false);
-      flush();
     }));
 
     it("does not render the debug input group when console input is disabled", () => {
@@ -699,7 +695,6 @@ describe("ConsoleFrameComponent", () => {
     it("renders the debug input group and wires its buttons and command input when enabled", () => {
       component.operatorId = "op1";
       component.workerIds = ["w-0", "w-1"];
-      component.targetWorker = component.ALL_WORKERS;
       component.consoleInputEnabled = true;
       fixture.detectChanges();
 
@@ -788,7 +783,6 @@ describe("ConsoleFrameComponent", () => {
       // exactly one send, to w-8 only — not broadcast, and not to w-7
       expect(send).toHaveBeenCalledTimes(1);
       expect(send).toHaveBeenCalledWith("DebugCommandRequest", { operatorId: "op1", workerId: "w-8", cmd: "where" });
-      flush();
     }));
   });
 });

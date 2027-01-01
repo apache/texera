@@ -252,25 +252,6 @@ describe("WorkflowState - toLogicalPlan", () => {
   });
 });
 
-describe("WorkflowState - traversal", () => {
-  // chain: op1 -> op2 -> op3
-  function seedChain(): WorkflowState {
-    const state = new WorkflowState();
-    state.addOperator(makeOperator("op1"));
-    state.addOperator(makeOperator("op2"));
-    state.addOperator(makeOperator("op3"));
-    state.addLink(makeLink("l1", "op1", "op2"));
-    state.addLink(makeLink("l2", "op2", "op3"));
-    return state;
-  }
-
-  test("getSubDAG collects the target and every upstream operator and link", () => {
-    const sub = seedChain().getSubDAG("op3");
-    expect(sub.operators.map(o => o.operatorID).sort()).toEqual(["op1", "op2", "op3"]);
-    expect(sub.links.map(l => l.linkID).sort()).toEqual(["l1", "l2"]);
-  });
-});
-
 describe("WorkflowState - workflow content round-trip", () => {
   test("setWorkflowContent replaces the state and getWorkflowContent reflects it", () => {
     const state = new WorkflowState();

@@ -35,9 +35,8 @@ class JoinUtilsSpec extends AnyFlatSpec with Matchers {
     attrs.foldLeft(Schema())((s, a) => s.add(new Attribute(a._1, a._2)))
 
   private def tupleOf(schema: Schema, values: (String, Any)*): Tuple = {
-    val b = Tuple.builder(schema)
-    values.foreach { case (name, v) => b.add(schema.getAttribute(name), v) }
-    b.build()
+    val valueMap = values.toMap
+    Tuple(schema, schema.getAttributeNames.map(valueMap).toArray)
   }
 
   "JoinUtils.joinTuples" should "concatenate the left and right tuple fields" in {

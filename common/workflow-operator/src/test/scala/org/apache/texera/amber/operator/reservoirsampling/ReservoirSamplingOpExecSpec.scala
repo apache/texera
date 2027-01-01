@@ -23,18 +23,13 @@ import com.fasterxml.jackson.databind.node.ObjectNode
 import org.apache.texera.amber.core.executor.ExecFactory
 import org.apache.texera.amber.core.state.{State, StateReferencing}
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema, Tuple}
+import org.apache.texera.amber.testsupport.IntTuples
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.scalatest.flatspec.AnyFlatSpec
 
 import scala.util.Random
 
-class ReservoirSamplingOpExecSpec extends AnyFlatSpec {
-
-  private val schema: Schema =
-    Schema().add(new Attribute("v", AttributeType.INTEGER))
-
-  private def tuple(v: Int): Tuple =
-    Tuple.builder(schema).add(new Attribute("v", AttributeType.INTEGER), Integer.valueOf(v)).build()
+class ReservoirSamplingOpExecSpec extends AnyFlatSpec with IntTuples {
 
   // A wider schema mixing every primitive attribute type, to prove sampling treats
   // tuples opaquely and preserves all fields regardless of arity or type.
@@ -47,14 +42,7 @@ class ReservoirSamplingOpExecSpec extends AnyFlatSpec {
       .add(new Attribute("big", AttributeType.LONG))
 
   private def complexTuple(i: Int): Tuple =
-    Tuple
-      .builder(complexSchema)
-      .add(new Attribute("id", AttributeType.INTEGER), Integer.valueOf(i))
-      .add(new Attribute("label", AttributeType.STRING), s"row-$i")
-      .add(new Attribute("score", AttributeType.DOUBLE), java.lang.Double.valueOf(i * 1.5))
-      .add(new Attribute("flag", AttributeType.BOOLEAN), java.lang.Boolean.valueOf(i % 2 == 0))
-      .add(new Attribute("big", AttributeType.LONG), java.lang.Long.valueOf(i.toLong))
-      .build()
+    Tuple(complexSchema, Array[Any](i, s"row-$i", i * 1.5, i % 2 == 0, i.toLong))
 
   // LogicalOp is registered for polymorphic Jackson deserialization via the
   // `operatorType` discriminator, so a hand-rolled `{"k":N}` string would fail

@@ -52,12 +52,7 @@ describe("ComputingUnitStatusService", () => {
   };
   const withFakePolling = (run: () => void): void => {
     vi.useFakeTimers();
-    try {
-      run();
-    } finally {
-      (service as any).stopPollingSelectedUnit();
-      vi.useRealTimers();
-    }
+    run();
   };
 
   beforeEach(() => {
@@ -248,34 +243,30 @@ describe("ComputingUnitStatusService", () => {
 
   it("logs a non-HTTP list failure and keeps refreshing, but stays silent for an HTTP failure", () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-    try {
-      const managing = TestBed.inject(WorkflowComputingUnitManagingService);
-      const goodUnits = [mockUnit(42)];
-      const bug = new TypeError("cannot read resource");
-      const listSpy = vi
-        .spyOn(managing, "listComputingUnits")
-        .mockReturnValueOnce(throwError(() => bug))
-        .mockReturnValueOnce(httpFailure())
-        .mockReturnValue(of(goodUnits));
+    const managing = TestBed.inject(WorkflowComputingUnitManagingService);
+    const goodUnits = [mockUnit(42)];
+    const bug = new TypeError("cannot read resource");
+    const listSpy = vi
+      .spyOn(managing, "listComputingUnits")
+      .mockReturnValueOnce(throwError(() => bug))
+      .mockReturnValueOnce(httpFailure())
+      .mockReturnValue(of(goodUnits));
 
-      let latest: DashboardWorkflowComputingUnit[] = [];
-      service.getAllComputingUnits().subscribe(units => (latest = units));
+    let latest: DashboardWorkflowComputingUnit[] = [];
+    service.getAllComputingUnits().subscribe(units => (latest = units));
 
-      service.refreshComputingUnitList();
-      // A failure outside HTTP, such as in the response mapping, is a bug and must stay visible.
-      expect(errorSpy).toHaveBeenCalledTimes(1);
-      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining("list refresh"), bug);
+    service.refreshComputingUnitList();
+    // A failure outside HTTP, such as in the response mapping, is a bug and must stay visible.
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining("list refresh"), bug);
 
-      service.refreshComputingUnitList();
-      // An HTTP failure is expected while the backend restarts and is not logged.
-      expect(errorSpy).toHaveBeenCalledTimes(1);
+    service.refreshComputingUnitList();
+    // An HTTP failure is expected while the backend restarts and is not logged.
+    expect(errorSpy).toHaveBeenCalledTimes(1);
 
-      service.refreshComputingUnitList();
-      expect(listSpy).toHaveBeenCalledTimes(3);
-      expect(latest).toEqual(goodUnits);
-    } finally {
-      errorSpy.mockRestore();
-    }
+    service.refreshComputingUnitList();
+    expect(listSpy).toHaveBeenCalledTimes(3);
+    expect(latest).toEqual(goodUnits);
   });
 
   it("updateUnitInList replaces the matching unit and leaves the others untouched", () => {
@@ -370,35 +361,31 @@ describe("ComputingUnitStatusService", () => {
 
   it("logs a non-HTTP poll failure and keeps polling, but stays silent for an HTTP failure", () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
-    try {
-      withFakePolling(() => {
-        const managing = TestBed.inject(WorkflowComputingUnitManagingService);
-        const polled = mockUnit(3, "Running");
-        const bug = new TypeError("cannot read resource");
-        const getSpy = vi
-          .spyOn(managing, "getComputingUnit")
-          .mockReturnValueOnce(throwError(() => bug))
-          .mockReturnValueOnce(httpFailure())
-          .mockReturnValue(of(polled));
-        seedUnits([mockUnit(3)], mockUnit(3));
+    withFakePolling(() => {
+      const managing = TestBed.inject(WorkflowComputingUnitManagingService);
+      const polled = mockUnit(3, "Running");
+      const bug = new TypeError("cannot read resource");
+      const getSpy = vi
+        .spyOn(managing, "getComputingUnit")
+        .mockReturnValueOnce(throwError(() => bug))
+        .mockReturnValueOnce(httpFailure())
+        .mockReturnValue(of(polled));
+      seedUnits([mockUnit(3)], mockUnit(3));
 
-        (service as any).startPollingSelectedUnit(3);
-        vi.advanceTimersByTime((service as any).REFRESH_INTERVAL_MS);
-        // A failure outside HTTP is a bug and must stay visible.
-        expect(errorSpy).toHaveBeenCalledTimes(1);
-        expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining("status poll"), bug);
+      (service as any).startPollingSelectedUnit(3);
+      vi.advanceTimersByTime((service as any).REFRESH_INTERVAL_MS);
+      // A failure outside HTTP is a bug and must stay visible.
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining("status poll"), bug);
 
-        vi.advanceTimersByTime((service as any).REFRESH_INTERVAL_MS);
-        // An HTTP failure is not logged.
-        expect(errorSpy).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime((service as any).REFRESH_INTERVAL_MS);
+      // An HTTP failure is not logged.
+      expect(errorSpy).toHaveBeenCalledTimes(1);
 
-        vi.advanceTimersByTime((service as any).REFRESH_INTERVAL_MS);
-        expect(getSpy).toHaveBeenCalledTimes(3);
-        expect(service.getSelectedComputingUnitValue()).toBe(polled);
-      });
-    } finally {
-      errorSpy.mockRestore();
-    }
+      vi.advanceTimersByTime((service as any).REFRESH_INTERVAL_MS);
+      expect(getSpy).toHaveBeenCalledTimes(3);
+      expect(service.getSelectedComputingUnitValue()).toBe(polled);
+    });
   });
 
   describe("selectComputingUnit() cache-miss and guard branches", () => {

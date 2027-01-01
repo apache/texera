@@ -107,15 +107,10 @@ class IcebergDocumentSpec extends AnyFlatSpec with Matchers with BeforeAndAfterA
     doc
   }
 
-  private def tuple(id: Int): Tuple =
-    Tuple
-      .builder(amberSchema)
-      .add("id", AttributeType.INTEGER, Int.box(id))
-      .add("amount", AttributeType.LONG, Long.box(id.toLong * 100L))
-      .add("score", AttributeType.DOUBLE, Double.box(id.toDouble + 0.5))
-      .add("name", AttributeType.STRING, s"name-$id")
-      .add("ts", AttributeType.TIMESTAMP, new Timestamp(1_600_000_000_000L + id))
-      .build()
+  private def tuple(id: Int): Tuple = {
+    val time = new Timestamp(1_600_000_000_000L + id)
+    Tuple(amberSchema, Array[Any](id, id * 100L, id + 0.5, s"name-$id", time))
+  }
 
   /**
     * An [[IcebergDocument]] that counts the Parquet readers it opens and every
@@ -241,12 +236,7 @@ class IcebergDocumentSpec extends AnyFlatSpec with Matchers with BeforeAndAfterA
     val doc = newDocument(schema = IcebergUtil.toIcebergSchema(schema))
     write(
       doc,
-      ids.map(id =>
-        Tuple
-          .builder(schema)
-          .addSequentially(Array(Int.box(id), new LargeBinary(s"s3://bucket/image-$id.png")))
-          .build()
-      )
+      ids.map(id => Tuple(schema, Array[Any](id, new LargeBinary(s"s3://bucket/image-$id.png"))))
     )
     doc
   }
@@ -372,18 +362,8 @@ class IcebergDocumentSpec extends AnyFlatSpec with Matchers with BeforeAndAfterA
     write(
       doc,
       (1 to 3).map { id =>
-        Tuple
-          .builder(amberSchema)
-          .addSequentially(
-            Array(
-              Int.box(id),
-              Long.box(id * 100L),
-              null,
-              s"name-$id",
-              new Timestamp(1_600_000_000_000L + id)
-            )
-          )
-          .build()
+        val time = new Timestamp(1_600_000_000_000L + id)
+        Tuple(amberSchema, Array[Any](id, id * 100L, null, s"name-$id", time))
       }
     )
     doc.getTableStatistics("score") shouldBe Map("not_null_count" -> 0L)

@@ -337,7 +337,6 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
       .expects(loopState, 0)
       .throwing(error)
     dp.processDataPayload(senderChannel, StateFrame(loopState, 1L, "loop"))
-    dp.outputManager.flush()
 
     assert(statesSent(emitted).isEmpty)
     assert(consoleTitles(emitted) == List(error.toString))
@@ -376,7 +375,6 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
     )
       .expects(tuples.head, 0)
       .throwing(new RuntimeException("boom on tuple"))
-    (adaptiveBatchingMonitor.startAdaptiveBatching _).expects().anyNumberOfTimes()
     noException should be thrownBy {
       dp.processDataPayload(senderChannel, DataFrame(Array(tuples.head)))
     }
@@ -607,7 +605,6 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
       .expects(loopState, 0)
       .returning(Some(State(Map("n" -> 3L))))
     dp.processDataPayload(senderChannel, StateFrame(loopState, 0L, "loop"))
-    dp.outputManager.flush()
 
     assert(statesSent(sent).isEmpty)
     assert(
@@ -817,7 +814,6 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
     toIf.foreach(branching.processDataPayload(dataChannel, _))
     branching.processDataPayload(dataChannel, DataFrame(tuples.take(2)))
     drain(branching)
-    branching.outputManager.flush()
 
     assert(consoleTitles(ifSent).isEmpty)
     assert(!branching.pauseManager.isPaused)
@@ -842,7 +838,6 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
     dp.processDataPayload(dataChannel, DataFrame(tuples.take(2)))
     drain(dp)
     dp.processDataPayload(dataChannel, loopState)
-    dp.outputManager.flush()
 
     assert(consoleTitles(ifSent).isEmpty)
     assert(!dp.pauseManager.isPaused)
@@ -869,7 +864,6 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
     dp.processDataPayload(dataChannel, loopState)
     dp.processDataPayload(dataChannel, DataFrame(tuples.take(2)))
     drain(dp)
-    dp.outputManager.flush()
 
     assert(consoleTitles(ifSent).isEmpty)
     assert(!dp.pauseManager.isPaused)
@@ -899,7 +893,6 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
     dp.outputManager.addPort(outputPortId, schema, None)
     linkOutput(dp, outputPortId, senderWorkerId)
     dp.processDataPayload(dataChannel, StateFrame(loopState, 0L, "loop"))
-    dp.outputManager.flush()
 
     assert(consoleTitles(sent).isEmpty)
     assert(!dp.pauseManager.isPaused)
@@ -917,7 +910,6 @@ class DataProcessorSpec extends AnyFlatSpec with MockFactory with Matchers {
     addIfOutputPorts(dp)
     dp.processDataPayload(dataChannel, DataFrame(tuples.take(3)))
     drain(dp)
-    dp.outputManager.flush()
 
     assert(consoleTitles(ifSent).isEmpty)
     assert(!dp.pauseManager.isPaused)

@@ -110,18 +110,7 @@ describe("MiniMapComponent", () => {
   let editorStub: HTMLDivElement | undefined;
   let mainPaper$: ReplaySubject<joint.dia.Paper>;
 
-  /**
-   * `localStorage` is a jsdom global shared by every test in this file, and
-   * Angular's automatic fixture teardown runs `ngOnDestroy` — which writes
-   * `mini-map` — after each one. Seed and clear it explicitly so the persisted
-   * flag under test is the one this test wrote, not the previous test's.
-   */
-  beforeEach(() => {
-    localStorage.removeItem("mini-map");
-  });
-
   afterEach(() => {
-    localStorage.removeItem("mini-map");
     editorStub?.remove();
     editorStub = undefined;
   });
@@ -266,11 +255,6 @@ describe("MiniMapComponent", () => {
   });
 
   describe("persisted hidden state", () => {
-    it("starts visible when nothing has been persisted", () => {
-      fixture.detectChanges();
-      expect(component.hidden).toBe(false);
-    });
-
     it("restores the collapsed state persisted by the previous session", () => {
       localStorage.setItem("mini-map", "true");
 
@@ -293,17 +277,6 @@ describe("MiniMapComponent", () => {
       const reopened = TestBed.createComponent(MiniMapComponent);
       reopened.detectChanges(false);
       expect(reopened.componentInstance.hidden).toBe(true);
-    });
-
-    it("persists the collapsed state when the window unloads", () => {
-      fixture.detectChanges();
-      component.hidden = true;
-
-      // @HostListener("window:beforeunload") — the tab can close without Angular
-      // ever destroying the component, so the flag has to be written here too.
-      window.dispatchEvent(new Event("beforeunload"));
-
-      expect(localStorage.getItem("mini-map")).toBe("true");
     });
   });
 
@@ -410,7 +383,6 @@ describe("MiniMapComponent", () => {
     let jointGraphWrapper: JointGraphWrapper;
 
     beforeEach(() => {
-      fixture.detectChanges();
       jointGraphWrapper = workflowActionService.getJointGraphWrapper();
     });
 

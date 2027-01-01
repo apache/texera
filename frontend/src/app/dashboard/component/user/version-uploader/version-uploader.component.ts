@@ -200,11 +200,7 @@ export class VersionUploaderComponent implements OnInit {
                 if (taskIndex === -1) {
                   return;
                 }
-                this.uploadTasks[taskIndex] = {
-                  ...this.uploadTasks[taskIndex],
-                  ...progress,
-                  percentage: progress.percentage ?? this.uploadTasks[taskIndex].percentage ?? 0,
-                };
+                this.uploadTasks[taskIndex] = { ...this.uploadTasks[taskIndex], ...progress };
                 // totalTime may be exactly 0 (resumed upload with no missing parts); a truthiness
                 // check would leak the concurrency slot.
                 if (progress.status === "finished" && progress.totalTime !== undefined) {
@@ -226,11 +222,7 @@ export class VersionUploaderComponent implements OnInit {
                 }
                 const taskIndex = this.uploadTasks.findIndex(t => t.filePath === file.name);
                 if (taskIndex !== -1) {
-                  this.uploadTasks[taskIndex] = {
-                    ...this.uploadTasks[taskIndex],
-                    percentage: this.uploadTasks[taskIndex].percentage ?? 0,
-                    status: "failed",
-                  };
+                  this.uploadTasks[taskIndex] = { ...this.uploadTasks[taskIndex], status: "failed" };
                   this.scheduleHide(taskIndex);
                 }
                 this.onUploadComplete();
@@ -454,7 +446,7 @@ export class VersionUploaderComponent implements OnInit {
       return;
     }
     this.isCreatingVersion = true;
-    this.createVersion(this.versionName?.trim() || "")
+    this.createVersion(this.versionName.trim())
       .pipe(untilDestroyed(this))
       .subscribe({
         next: () => {

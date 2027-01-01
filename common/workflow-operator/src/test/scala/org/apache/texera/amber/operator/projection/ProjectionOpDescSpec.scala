@@ -51,11 +51,6 @@ class ProjectionOpDescSpec extends AnyFlatSpec with BeforeAndAfter {
     projectionOpDesc.getExternalOutputSchemas(Map(PortIdentity() -> schema)).values.head
   }
 
-  it should "take in attribute names" in {
-    projectionOpDesc.attributes ++= units("field1" -> "f1", "fields2" -> "f2")
-    assert(projectionOpDesc.attributes.length == 2)
-  }
-
   it should "filter schema correctly" in {
     val outputSchema = deriveSchema()("field1" -> "f1", "field2" -> "f2")
     assert(outputSchema.getAttributes.length == 2)

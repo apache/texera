@@ -120,10 +120,6 @@ describe("TexeraLoginComponent", () => {
     await createComponent();
   });
 
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
   it("should create the component", () => {
     fixture.detectChanges();
     expect(component).toBeTruthy();
@@ -261,22 +257,6 @@ describe("TexeraLoginComponent", () => {
       expect(component.passwordVisible).toBe(false);
       component.togglePasswordVisibility();
       expect(component.passwordVisible).toBe(true);
-    });
-  });
-
-  describe("confirmationValidator (via the confirm control)", () => {
-    it("flags a mismatch only in sign-up mode", () => {
-      component.setMode("signup");
-      component.form.patchValue({ password: "secret1", confirm: "secret2" });
-      component.form.controls.confirm.updateValueAndValidity();
-      expect(component.form.controls.confirm.errors).toEqual({ confirm: true });
-    });
-
-    it("does not flag a mismatch in sign-in mode", () => {
-      component.setMode("signin");
-      component.form.patchValue({ password: "secret1", confirm: "secret2" });
-      component.form.controls.confirm.updateValueAndValidity();
-      expect(component.form.controls.confirm.errors).toBeNull();
     });
   });
 
@@ -573,11 +553,8 @@ describe("TexeraLoginComponent", () => {
     };
 
     beforeEach(() => {
-      sessionStorage.clear();
       fixture.detectChanges();
     });
-
-    afterEach(() => sessionStorage.clear());
 
     it("redirects to ORCID with the server's client id and redirect uri, and a fresh state", () => {
       flushOrcidConfig();

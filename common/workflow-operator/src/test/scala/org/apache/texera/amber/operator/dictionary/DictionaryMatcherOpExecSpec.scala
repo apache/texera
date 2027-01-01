@@ -31,12 +31,7 @@ class DictionaryMatcherOpExecSpec extends AnyFlatSpec with BeforeAndAfter {
     .add(new Attribute("field2", AttributeType.INTEGER))
     .add(new Attribute("field3", AttributeType.BOOLEAN))
 
-  val tuple: Tuple = Tuple
-    .builder(tupleSchema)
-    .add(new Attribute("field1", AttributeType.STRING), "nice a a person")
-    .add(new Attribute("field2", AttributeType.INTEGER), 1)
-    .add(new Attribute("field3", AttributeType.BOOLEAN), true)
-    .build()
+  val tuple: Tuple = Tuple(tupleSchema, Array[Any]("nice a a person", 1, true))
 
   var opExec: DictionaryMatcherOpExec = _
   val opDesc: DictionaryMatcherOpDesc = new DictionaryMatcherOpDesc()
@@ -66,12 +61,7 @@ class DictionaryMatcherOpExecSpec extends AnyFlatSpec with BeforeAndAfter {
   }
 
   private def tupleWith(field1: String): Tuple =
-    Tuple
-      .builder(tupleSchema)
-      .add(new Attribute("field1", AttributeType.STRING), field1)
-      .add(new Attribute("field2", AttributeType.INTEGER), 1)
-      .add(new Attribute("field3", AttributeType.BOOLEAN), true)
-      .build()
+    Tuple(tupleSchema, Array[Any](field1, 1, true))
 
   private def isMatched(inputTuple: Tuple): Boolean =
     opExec

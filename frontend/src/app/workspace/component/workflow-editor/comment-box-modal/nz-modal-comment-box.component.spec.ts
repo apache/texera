@@ -18,7 +18,6 @@
  */
 
 import { ComponentFixture, TestBed } from "@angular/core/testing";
-import { BrowserAnimationsModule } from "@angular/platform-browser/animations";
 import { NZ_MODAL_DATA, NzModalRef } from "ng-zorro-antd/modal";
 import { of } from "rxjs";
 import { NzModalCommentBoxComponent } from "./nz-modal-comment-box.component";
@@ -80,7 +79,7 @@ describe("NzModalCommentBoxComponent", () => {
     };
 
     await TestBed.configureTestingModule({
-      imports: [NzModalCommentBoxComponent, BrowserAnimationsModule],
+      imports: [NzModalCommentBoxComponent],
       providers: [
         { provide: NZ_MODAL_DATA, useValue: { commentBox } },
         { provide: WorkflowActionService, useValue: { addComment, deleteComment, editComment } },
@@ -273,7 +272,6 @@ describe("NzModalCommentBoxComponent", () => {
 
   it("the window:keydown host binding submits the comment on Ctrl+Enter", async () => {
     const fixture = await createFixture({ user: makeUser() });
-    fixture.detectChanges(); // register the @HostListener("window:keydown") binding
     fixture.componentInstance.inputValue = "via host listener";
 
     const event = new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, cancelable: true });
@@ -373,7 +371,6 @@ describe("NzModalCommentBoxComponent", () => {
       const fixture = await renderWithOneComment();
       const component = fixture.componentInstance;
       component.inputValue = "sent with the enter key";
-      fixture.detectChanges();
 
       const event = new KeyboardEvent("keydown", { key: "Enter", cancelable: true, bubbles: true });
       footerTextarea(fixture).dispatchEvent(event);
@@ -393,7 +390,6 @@ describe("NzModalCommentBoxComponent", () => {
       const fixture = await renderWithOneComment();
       const component = fixture.componentInstance;
       component.inputValue = "half typed";
-      fixture.detectChanges();
 
       const event = new KeyboardEvent("keydown", { key: "a", cancelable: true, bubbles: true });
       footerTextarea(fixture).dispatchEvent(event);
@@ -450,7 +446,6 @@ describe("NzModalCommentBoxComponent", () => {
       // this binding passes can be observed through.
       actionLinks(fixture)[1].click();
       fixture.componentInstance.editValue = "edited with the enter key";
-      fixture.detectChanges();
       expect(textarea.hasAttribute("hidden")).toBe(false);
 
       const event = new KeyboardEvent("keydown", { key: "Enter", cancelable: true, bubbles: true });
@@ -467,7 +462,6 @@ describe("NzModalCommentBoxComponent", () => {
       // character typed into the edit box would commit the edit.
       const fixture = await renderWithOneComment();
       fixture.componentInstance.editValue = "half edited";
-      fixture.detectChanges();
 
       const textarea = byId<HTMLTextAreaElement>(fixture, `txarea${COMMENT.creatorName}${CREATION_TIME}`);
       const event = new KeyboardEvent("keydown", { key: "a", cancelable: true, bubbles: true });

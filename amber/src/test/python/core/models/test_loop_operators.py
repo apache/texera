@@ -134,7 +134,6 @@ class TestLoopStartProcessState:
         # nothing flows downstream of LoopStart until the table is in.
         op = _StubLoopStart()
         op.open()
-        op.state["i"] = 0  # simulate the user's initialization
 
         result = op.process_state(State({"upstream_key": "v"}), port=0)
 

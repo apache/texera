@@ -34,11 +34,10 @@ describe("VersionsFilesBrowserComponent", () => {
   let notification: {
     success: ReturnType<typeof vi.fn>;
     error: ReturnType<typeof vi.fn>;
-    info: ReturnType<typeof vi.fn>;
   };
 
   beforeEach(() => {
-    notification = { success: vi.fn(), error: vi.fn(), info: vi.fn() };
+    notification = { success: vi.fn(), error: vi.fn() };
     TestBed.configureTestingModule({
       imports: [VersionsFilesBrowserComponent, NoopAnimationsModule, ...commonTestImports],
       providers: [
@@ -93,19 +92,14 @@ describe("VersionsFilesBrowserComponent", () => {
   });
 
   it("cancels the frame the previous resize scheduled", () => {
-    const request = vi.spyOn(globalThis, "requestAnimationFrame").mockReturnValue(100);
+    vi.spyOn(globalThis, "requestAnimationFrame").mockReturnValue(100);
     const cancel = vi.spyOn(globalThis, "cancelAnimationFrame");
-    try {
-      component.onSideResize({ width: 100 } as NzResizeEvent);
-      cancel.mockClear(); // drop the initial cancel of the sentinel id
+    component.onSideResize({ width: 100 } as NzResizeEvent);
+    cancel.mockClear(); // drop the initial cancel of the sentinel id
 
-      component.onSideResize({ width: 200 } as NzResizeEvent);
+    component.onSideResize({ width: 200 } as NzResizeEvent);
 
-      expect(cancel).toHaveBeenCalledWith(100);
-    } finally {
-      cancel.mockRestore();
-      request.mockRestore();
-    }
+    expect(cancel).toHaveBeenCalledWith(100);
   });
 
   describe("copyCurrentFilePath", () => {

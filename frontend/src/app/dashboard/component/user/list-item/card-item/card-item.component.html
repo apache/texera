@@ -52,7 +52,7 @@
           nzType="camera"></i>
       </button>
       <button
-        *ngIf="canEditCover && hasCustomImage"
+        *ngIf="hasCustomImage"
         nz-button
         nzType="text"
         class="image-control-btn"
@@ -113,7 +113,6 @@
         *ngIf="isPrivateSearch"
         nz-button
         nzType="text"
-        size="small"
         class="edit-btn"
         (click)="onEditName(); $event.stopPropagation()">
         <i

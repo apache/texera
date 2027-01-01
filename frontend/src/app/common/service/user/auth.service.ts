@@ -433,7 +433,7 @@ export class AuthService {
   private openRegistrationModal(uid: number, email: string, defaultName: string): void {
     const modalRef = this.modal.create<RegistrationRequestModalComponent>({
       nzContent: RegistrationRequestModalComponent,
-      nzData: { uid, email, name: defaultName },
+      nzData: { email, name: defaultName },
       nzOkText: "Send request to Admin",
       nzCancelText: "Cancel",
       nzMaskClosable: false,

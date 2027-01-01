@@ -1053,7 +1053,6 @@ describe("JointGraphWrapperService", () => {
         expect(clearIntervalSpy).toHaveBeenCalledWith(intervalId);
       } finally {
         clearInterval(intervalId);
-        clearIntervalSpy.mockRestore();
       }
     });
 
@@ -1392,46 +1391,36 @@ describe("JointGraphWrapperService", () => {
     it("setCurrentEditing writes the coeditor banner and animates its trailing dots", () => {
       addScanOperator();
       vi.useFakeTimers();
-      const intervalId = jointGraphWrapper.setCurrentEditing(alice, mockScanPredicate.operatorID);
-      try {
-        expect(editingBanner()).toMatchObject({
-          text: "Alice is viewing/editing...",
-          fill: alice.color,
-          visibility: "visible",
-        });
+      jointGraphWrapper.setCurrentEditing(alice, mockScanPredicate.operatorID);
+      expect(editingBanner()).toMatchObject({
+        text: "Alice is viewing/editing...",
+        fill: alice.color,
+        visibility: "visible",
+      });
 
-        // the trailing dots cycle ... -> . -> .. -> ... on every tick
-        vi.advanceTimersByTime(300);
-        expect(editingBanner().text).toBe("Alice is viewing/editing.");
-        vi.advanceTimersByTime(300);
-        expect(editingBanner().text).toBe("Alice is viewing/editing..");
-        vi.advanceTimersByTime(300);
-        expect(editingBanner().text).toBe("Alice is viewing/editing...");
+      // the trailing dots cycle ... -> . -> .. -> ... on every tick
+      vi.advanceTimersByTime(300);
+      expect(editingBanner().text).toBe("Alice is viewing/editing.");
+      vi.advanceTimersByTime(300);
+      expect(editingBanner().text).toBe("Alice is viewing/editing..");
+      vi.advanceTimersByTime(300);
+      expect(editingBanner().text).toBe("Alice is viewing/editing...");
 
-        // a banner that belongs to somebody else must not be overwritten by Alice's animation
-        paper
-          .getModelById(mockScanPredicate.operatorID)
-          .attr({ [`.${operatorCoeditorEditingClass}`]: { text: "Bob is viewing/editing..." } });
-        vi.advanceTimersByTime(300);
-        expect(editingBanner().text).toBe("Bob is viewing/editing...");
-      } finally {
-        clearInterval(intervalId);
-        vi.useRealTimers();
-      }
+      // a banner that belongs to somebody else must not be overwritten by Alice's animation
+      paper
+        .getModelById(mockScanPredicate.operatorID)
+        .attr({ [`.${operatorCoeditorEditingClass}`]: { text: "Bob is viewing/editing..." } });
+      vi.advanceTimersByTime(300);
+      expect(editingBanner().text).toBe("Bob is viewing/editing...");
     });
 
     it("removeCurrentEditing hides the banner", () => {
       addScanOperator();
       vi.useFakeTimers();
       const intervalId = jointGraphWrapper.setCurrentEditing(alice, mockScanPredicate.operatorID);
-      try {
-        jointGraphWrapper.removeCurrentEditing(mockScanPredicate.operatorID, intervalId);
+      jointGraphWrapper.removeCurrentEditing(mockScanPredicate.operatorID, intervalId);
 
-        expect(editingBanner()).toMatchObject({ text: "", visibility: "hidden" });
-      } finally {
-        clearInterval(intervalId);
-        vi.useRealTimers();
-      }
+      expect(editingBanner()).toMatchObject({ text: "", visibility: "hidden" });
     });
 
     it("set/removePropertyChanged show and hide the property-changed banner", () => {

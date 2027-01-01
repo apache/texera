@@ -64,3 +64,4 @@ The full testing reference (Vitest stack, recipes, anti-patterns, coverage troub
 | `src/app/workspace/service/operator-metadata/` | Operator metadata service + the `Stub…Service` test doubles other specs reuse.                              |
 | `vitest.config.ts`, `vitest.browser.config.ts` | Test-runner configs (jsdom default; Playwright Chromium for SVG/pointer-heavy specs).                       |
 | `src/test-zone-setup.ts`                       | Vitest setup file — wraps `it`/`test` in an Angular ProxyZone so `fakeAsync` works.                         |
+| `src/test-cleanup-setup.ts`                    | Vitest setup file — undoes each test's spies, fake timers, stubbed globals and browser storage.             |

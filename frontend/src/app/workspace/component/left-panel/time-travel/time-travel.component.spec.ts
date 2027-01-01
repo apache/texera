@@ -84,7 +84,6 @@ describe("TimeTravelComponent", () => {
     // poller; otherwise it keeps ticking in real time and could fire a stray request
     // in a later test once the metadata stub is restored.
     fixture.destroy();
-    vi.restoreAllMocks();
   });
 
   it("should create", () => {

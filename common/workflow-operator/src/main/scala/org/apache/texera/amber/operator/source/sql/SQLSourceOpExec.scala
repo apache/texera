@@ -214,8 +214,13 @@ abstract class SQLSourceOpExec(descString: String) extends SourceOperatorExecuto
           break()
         }
 
-        // otherwise, transform the type of the value
-        tupleBuilder.add(attr, parseField(value, columnType))
+        // JDBC NUMERIC values arrive as BigDecimal, but use the catalog's DOUBLE schema.
+        val jdbcValue = value match {
+          case decimal: java.math.BigDecimal if columnType == AttributeType.DOUBLE =>
+            Double.box(decimal.doubleValue())
+          case _ => value
+        }
+        tupleBuilder.add(attr, parseField(jdbcValue, columnType))
 
       }
     }

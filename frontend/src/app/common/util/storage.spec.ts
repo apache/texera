@@ -48,10 +48,6 @@ describe("storage util", () => {
     vi.stubGlobal("sessionStorage", sessionMock);
   });
 
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
   describe("jsonCast", () => {
     it("parses a JSON string back into its original value", () => {
       expect(jsonCast<{ a: number }>('{"a":1}')).toEqual({ a: 1 });

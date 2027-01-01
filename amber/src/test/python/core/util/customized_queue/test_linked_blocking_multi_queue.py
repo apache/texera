@@ -231,16 +231,12 @@ class TestLinkedBlockingMultiQueue:
             queue.enable("data")
             queue.enable("data")
             t = queue.get()
-            queue.is_empty("control")
 
             if isinstance(t, int):
                 total += t
             else:
                 assert t == "s"
-            queue.is_empty()
             queue.disable("data")
-            queue.disable("data")
-            queue.is_empty()
             queue.disable("data")
             if t == 10:
                 break

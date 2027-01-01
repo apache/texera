@@ -22,12 +22,6 @@ package org.apache.texera.service
 import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.classic.{Level, Logger => LogbackLogger}
 import ch.qos.logback.core.read.ListAppender
-import io.dropwizard.configuration.ConfigurationSourceProvider
-import io.dropwizard.core.setup.{Bootstrap, Environment}
-import io.dropwizard.jersey.DropwizardResourceConfig
-import io.dropwizard.jersey.setup.JerseyEnvironment
-import io.dropwizard.jetty.MutableServletContextHandler
-import io.dropwizard.jetty.setup.ServletEnvironment
 import jakarta.servlet.{DispatcherType, Filter, FilterChain}
 import jakarta.servlet.http.{HttpServletRequest, HttpServletResponse}
 import org.apache.texera.amber.operator.LogicalOp
@@ -47,55 +41,36 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 import org.slf4j.LoggerFactory
 
-import java.io.{ByteArrayInputStream, FileNotFoundException, InputStream}
-import java.nio.charset.StandardCharsets.UTF_8
 import scala.jdk.CollectionConverters._
-import scala.util.Using
 
-class WorkflowCompilingServiceRunSpec extends AnyFlatSpec with Matchers {
+class WorkflowCompilingServiceRunSpec extends AnyFlatSpec with Matchers with ServiceRunBehaviors {
 
-  // Mirrors AccessControlServiceRunSpec: run() is driven against a mocked Dropwizard
-  // environment so the wiring it installs can be asserted without starting a server.
   // run() starts an operator-metadata warmup thread and swaps the global SqlServer
   // instance, so it is executed once for the whole suite and the resulting mocks are
   // shared; the assertions below only read recorded interactions.
-  private lazy val ranService: (JerseyEnvironment, MutableServletContextHandler) = {
-    val jersey = mock(classOf[JerseyEnvironment])
-    val servlets = mock(classOf[ServletEnvironment])
-    val context = mock(classOf[MutableServletContextHandler])
-    val env = mock(classOf[Environment])
-    when(env.jersey).thenReturn(jersey)
-    when(env.servlets).thenReturn(servlets)
-    when(env.getApplicationContext).thenReturn(context)
-    when(jersey.getResourceConfig).thenReturn(DropwizardResourceConfig.forTesting())
-
-    val service = new WorkflowCompilingService
-    service.run(mock(classOf[WorkflowCompilingServiceConfiguration]), env)
-
-    (jersey, context)
-  }
+  private lazy val ranService: Wiring = runMocked(new WorkflowCompilingService)
 
   "WorkflowCompilingService.run" should "serve the API under /api/*" in {
-    val (jersey, _) = ranService
+    val Wiring(jersey, _, _) = ranService
     verify(jersey).setUrlPattern("/api/*")
   }
 
   it should "register the health check, compilation and export endpoints" in {
-    val (jersey, _) = ranService
+    val Wiring(jersey, _, _) = ranService
     verify(jersey).register(classOf[HealthCheckResource])
     verify(jersey).register(classOf[WorkflowCompilationResource])
     verify(jersey).register(classOf[WorkflowToPythonResource])
   }
 
   it should "install the auth stack" in {
-    val (jersey, _) = ranService
+    val Wiring(jersey, _, _) = ranService
     // AuthFeatures.register: without RolesAllowedDynamicFeature Jersey ignores @RolesAllowed
     verify(jersey).register(classOf[RolesAllowedDynamicFeature])
     verify(jersey).register(classOf[UnauthorizedExceptionMapper])
   }
 
   it should "add the request-logging filter to the application context" in {
-    val (_, context) = ranService
+    val Wiring(_, _, context) = ranService
     // Every path and every dispatcher type: a narrower EnumSet registers the filter but leaves
     // forwarded, included, async and error dispatches unlogged.
     verify(context).addFilter(
@@ -116,7 +91,7 @@ class WorkflowCompilingServiceRunSpec extends AnyFlatSpec with Matchers {
     * instead of binding a server. `wrap` reads the holder's ServletHandler, hence the bare one.
     */
   private lazy val requestLogFilter: Filter = {
-    val (_, context) = ranService
+    val Wiring(_, _, context) = ranService
     val holder = ArgumentCaptor.forClass(classOf[FilterHolder])
     verify(context).addFilter(holder.capture(), any[String](), any())
     val captured = holder.getValue
@@ -203,75 +178,18 @@ class WorkflowCompilingServiceRunSpec extends AnyFlatSpec with Matchers {
   // registry, a file-reading configuration source provider), so initialize() can be driven
   // against a real one without binding a port or opening a connection.
 
-  private val seededConfigPath = "workflow-compiling-service-spec.yml"
-
-  // The `:-` default form is the only substitution shape this service actually ships: both
-  // `${...}` in workflow-compiling-service-config.yaml (lines 28 and 30) carry a default.
-  private val seededConfig =
-    "defined: ${PATH}\ndefaulted: ${TEXERA_WORKFLOW_COMPILING_SERVICE_SPEC_UNSET:-fallback}\n"
-
-  private val unsetConfigPath = "workflow-compiling-service-spec-unset.yml"
-  private val unsetConfig = "unset: ${TEXERA_WORKFLOW_COMPILING_SERVICE_SPEC_UNSET}\n"
-
-  /**
-    * Runs initialize() over a bootstrap that already carries a recognisable in-memory
-    * configuration source. Seeding it is what makes the wrapping observable: initialize() is
-    * required to wrap the provider that is already installed, and a version that instead built a
-    * fresh file-reading provider would fail to find these paths at all.
-    */
-  private def initializedBootstrap(): Bootstrap[WorkflowCompilingServiceConfiguration] = {
-    val application = new WorkflowCompilingService
-    val bootstrap = new Bootstrap[WorkflowCompilingServiceConfiguration](application)
-    bootstrap.setConfigurationSourceProvider(new ConfigurationSourceProvider {
-      override def open(path: String): InputStream =
-        path match {
-          case `seededConfigPath` => new ByteArrayInputStream(seededConfig.getBytes(UTF_8))
-          case `unsetConfigPath`  => new ByteArrayInputStream(unsetConfig.getBytes(UTF_8))
-          case other              => throw new FileNotFoundException(other)
-        }
-    })
-    application.initialize(bootstrap)
-    bootstrap
-  }
-
-  private def resolve(path: String): String =
-    Using.resource(initializedBootstrap().getConfigurationSourceProvider.open(path)) { stream =>
-      new String(stream.readAllBytes(), UTF_8)
-    }
-
-  "WorkflowCompilingService.initialize" should "substitute environment variables into the configuration source it was handed" in {
-    // Whole-string rather than a pair of `include`s, so a substitutor that also mangled the rest
-    // of the document could not pass. The second line is the shape the service's own YAML uses:
-    // it only resolves while the substitutor keeps commons-text's `:-` value delimiter, and a
-    // deployment that lost it would hand logback the literal "${TEXERA_SERVICE_LOG_LEVEL:-INFO}"
-    // as a level.
-    resolve(seededConfigPath) shouldBe s"defined: ${System.getenv("PATH")}\ndefaulted: fallback\n"
-  }
-
-  it should "leave a variable with neither a value nor a default as a literal" in {
-    // The substitutor is built non-strict. A strict one raises UndefinedEnvironmentVariableException
-    // out of open(), i.e. refuses to boot a deployment whose config names a variable it does not
-    // set; asserting the resolved text here makes that a stated claim rather than an incidental
-    // error thrown from the middle of the test above.
-    resolve(unsetConfigPath) shouldBe "unset: ${TEXERA_WORKFLOW_COMPILING_SERVICE_SPEC_UNSET}\n"
-  }
+  "WorkflowCompilingService.initialize" should behave like substitutingInitialize(
+    initializedBootstrap(new WorkflowCompilingService)
+  )
 
   it should "register the Scala and loop-variable modules on Dropwizard's object mapper" in {
-    val mapper = initializedBootstrap().getObjectMapper
-    // The whole module, not only the Option support that `Some("x")` alone would prove: this is
-    // the mapper Dropwizard hands to Jersey, so every payload the API returns goes through it —
-    // including WorkflowCompilationSuccess's Map of Option-valued output schemas.
-    mapper.getRegisteredModuleIds should contain(
-      "com.fasterxml.jackson.module.scala.DefaultScalaModule$"
+    val mapper = initializedBootstrap(new WorkflowCompilingService).getObjectMapper
+    // SpecPayload is shaped like WorkflowCompilationSuccess's Map of Option-valued output schemas.
+    assertScalaModule(
+      mapper,
+      SpecPayload("op-1", Map("port0" -> Some(Seq(1, 2)), "port1" -> None)),
+      """{"operatorId":"op-1","outputSchemas":{"port0":[1,2],"port1":null}}"""
     )
-
-    val payload = SpecPayload("op-1", Map("port0" -> Some(Seq(1, 2)), "port1" -> None))
-    // Option unwrapped, Map and Seq emitted as JSON, and the camelCase property names left alone
-    // (Dropwizard's own naming strategy is annotation-sensitive; a global one would rename them).
-    val json = mapper.writeValueAsString(payload)
-    json shouldBe """{"operatorId":"op-1","outputSchemas":{"port0":[1,2],"port1":null}}"""
-    // Reading, too: this is also the mapper Dropwizard parses the YAML configuration with.
-    mapper.readValue(json, classOf[SpecPayload]) shouldBe payload
     // Jersey parses the editor's POST /compile body, a typed '$n' included, with this mapper.
     mapper
       .readValue("""{"limit":"$n","operatorType":"Limit"}""", classOf[LogicalOp])

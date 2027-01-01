@@ -19,10 +19,11 @@
 
 package org.apache.texera.amber.operator.filter
 
-import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema, Tuple}
+import org.apache.texera.amber.core.tuple.Tuple
+import org.apache.texera.amber.testsupport.IntTuples
 import org.scalatest.flatspec.AnyFlatSpec
 
-class FilterOpExecSpec extends AnyFlatSpec {
+class FilterOpExecSpec extends AnyFlatSpec with IntTuples {
 
   // ---------------------------------------------------------------------------
   // Test harness — FilterOpExec is abstract. The existing
@@ -33,12 +34,6 @@ class FilterOpExecSpec extends AnyFlatSpec {
   // ---------------------------------------------------------------------------
 
   private class BareFilterOpExec extends FilterOpExec
-
-  // A one-attribute tuple is enough to drive predicate evaluation.
-  private val attr = new Attribute("v", AttributeType.INTEGER)
-  private val schema: Schema = Schema().add(attr)
-  private def tuple(v: Int): Tuple =
-    Tuple.builder(schema).add(attr, Integer.valueOf(v)).build()
 
   // ---------------------------------------------------------------------------
   // processTuple — pass-through when predicate matches

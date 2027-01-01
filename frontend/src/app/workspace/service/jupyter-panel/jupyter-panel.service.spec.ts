@@ -112,9 +112,6 @@ describe("JupyterPanelService", () => {
 
   afterEach(() => {
     httpMock.verify();
-    // Several specs below silence console.error/warn to keep the failure paths
-    // quiet; console is a shared global, so put the originals back.
-    vi.restoreAllMocks();
   });
 
   // Panel visibility
@@ -463,7 +460,6 @@ describe("JupyterPanelService", () => {
   it("precomputes component mappings even when the graph has no links", () => {
     mockWorkflow.getTexeraGraph.mockReturnValue({
       getAllLinks: () => [],
-      getAllOperators: () => [{ operatorID: "A" }, { operatorID: "B" }],
     });
     mockNotebook.getMapping.mockReturnValue({
       cell_to_operator: { cell1: ["A", "B"] },
@@ -482,7 +478,6 @@ describe("JupyterPanelService", () => {
   it("resets the highlight mapping on each precompute", () => {
     mockWorkflow.getTexeraGraph.mockReturnValue({
       getAllLinks: () => [],
-      getAllOperators: () => [],
     });
 
     mockNotebook.getMapping.mockReturnValue({

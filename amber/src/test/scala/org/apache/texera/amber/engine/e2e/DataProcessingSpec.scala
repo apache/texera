@@ -33,9 +33,9 @@ import org.apache.texera.amber.engine.e2e.TestUtils.{
   buildWorkflow,
   runWorkflowAndReadTerminalResults
 }
+import org.apache.texera.amber.engine.e2e.TestWorkflows._
 import org.apache.texera.amber.operator.TestOperators
 import org.apache.texera.amber.operator.udf.java.JavaUDFOpDesc
-import org.apache.texera.amber.operator.aggregate.AggregationFunction
 import org.apache.texera.common.compiler.model.LogicalLink
 
 class DataProcessingSpec extends RetryingDatabaseE2ESpec("DataProcessingSpec", specId = 1) {
@@ -55,11 +55,7 @@ class DataProcessingSpec extends RetryingDatabaseE2ESpec("DataProcessingSpec", s
 
   "Engine" should "execute headerlessCsv workflow normally" in {
     val headerlessCsvOpDesc = TestOperators.headerlessSmallCsvScanOpDesc()
-    val workflow = buildWorkflow(
-      List(headerlessCsvOpDesc),
-      List(),
-      workflowContext
-    )
+    val workflow = buildLinearWorkflow(workflowContext, headerlessCsvOpDesc)
     val results = executeWorkflow(workflow)(headerlessCsvOpDesc.operatorIdentifier)
 
     assert(results.size == 100)
@@ -67,11 +63,7 @@ class DataProcessingSpec extends RetryingDatabaseE2ESpec("DataProcessingSpec", s
 
   "Engine" should "execute headerlessMultiLineDataCsv workflow normally" in {
     val headerlessCsvOpDesc = TestOperators.headerlessSmallMultiLineDataCsvScanOpDesc()
-    val workflow = buildWorkflow(
-      List(headerlessCsvOpDesc),
-      List(),
-      workflowContext
-    )
+    val workflow = buildLinearWorkflow(workflowContext, headerlessCsvOpDesc)
     val results = executeWorkflow(workflow)(headerlessCsvOpDesc.operatorIdentifier)
 
     assert(results.size == 100)
@@ -79,11 +71,7 @@ class DataProcessingSpec extends RetryingDatabaseE2ESpec("DataProcessingSpec", s
 
   "Engine" should "execute jsonl workflow normally" in {
     val jsonlOp = TestOperators.smallJSONLScanOpDesc()
-    val workflow = buildWorkflow(
-      List(jsonlOp),
-      List(),
-      workflowContext
-    )
+    val workflow = buildLinearWorkflow(workflowContext, jsonlOp)
     val results = executeWorkflow(workflow)(jsonlOp.operatorIdentifier)
 
     assert(results.size == 100)
@@ -102,11 +90,7 @@ class DataProcessingSpec extends RetryingDatabaseE2ESpec("DataProcessingSpec", s
 
   "Engine" should "execute mediumFlattenJsonl workflow normally" in {
     val jsonlOp = TestOperators.mediumFlattenJSONLScanOpDesc()
-    val workflow = buildWorkflow(
-      List(jsonlOp),
-      List(),
-      workflowContext
-    )
+    val workflow = buildLinearWorkflow(workflowContext, jsonlOp)
     val results = executeWorkflow(workflow)(jsonlOp.operatorIdentifier)
 
     assert(results.size == 1000)
@@ -124,134 +108,27 @@ class DataProcessingSpec extends RetryingDatabaseE2ESpec("DataProcessingSpec", s
   }
 
   "Engine" should "execute headerlessCsv->keyword workflow normally" in {
-    val headerlessCsvOpDesc = TestOperators.headerlessSmallCsvScanOpDesc()
-    val keywordOpDesc = TestOperators.keywordSearchOpDesc("column-1", "Asia")
-    val workflow = buildWorkflow(
-      List(headerlessCsvOpDesc, keywordOpDesc),
-      List(
-        LogicalLink(
-          headerlessCsvOpDesc.operatorIdentifier,
-          PortIdentity(),
-          keywordOpDesc.operatorIdentifier,
-          PortIdentity()
-        )
-      ),
-      workflowContext
-    )
-    executeWorkflow(workflow)
+    executeWorkflow(buildHeaderlessCsvKeywordWorkflow(workflowContext))
   }
 
   "Engine" should "execute csv workflow normally" in {
-    val csvOpDesc = TestOperators.smallCsvScanOpDesc()
-    val workflow = buildWorkflow(
-      List(csvOpDesc),
-      List(),
-      workflowContext
-    )
-    executeWorkflow(workflow)
+    executeWorkflow(buildLinearWorkflow(workflowContext, TestOperators.smallCsvScanOpDesc()))
   }
 
   "Engine" should "execute csv->keyword workflow normally" in {
-    val csvOpDesc = TestOperators.smallCsvScanOpDesc()
-    val keywordOpDesc = TestOperators.keywordSearchOpDesc("Region", "Asia")
-    val workflow = buildWorkflow(
-      List(csvOpDesc, keywordOpDesc),
-      List(
-        LogicalLink(
-          csvOpDesc.operatorIdentifier,
-          PortIdentity(),
-          keywordOpDesc.operatorIdentifier,
-          PortIdentity()
-        )
-      ),
-      workflowContext
-    )
-    executeWorkflow(workflow)
+    executeWorkflow(buildCsvKeywordWorkflow(workflowContext))
   }
 
   "Engine" should "execute csv->keyword->count workflow normally" in {
-    val csvOpDesc = TestOperators.smallCsvScanOpDesc()
-    val keywordOpDesc = TestOperators.keywordSearchOpDesc("Region", "Asia")
-    val countOpDesc =
-      TestOperators.aggregateAndGroupByDesc("Region", AggregationFunction.COUNT, List[String]())
-    val workflow = buildWorkflow(
-      List(csvOpDesc, keywordOpDesc, countOpDesc),
-      List(
-        LogicalLink(
-          csvOpDesc.operatorIdentifier,
-          PortIdentity(),
-          keywordOpDesc.operatorIdentifier,
-          PortIdentity()
-        ),
-        LogicalLink(
-          keywordOpDesc.operatorIdentifier,
-          PortIdentity(),
-          countOpDesc.operatorIdentifier,
-          PortIdentity()
-        )
-      ),
-      workflowContext
-    )
-    executeWorkflow(workflow)
+    executeWorkflow(buildCsvKeywordCountWorkflow(workflowContext))
   }
 
   "Engine" should "execute csv->keyword->averageAndGroupBy workflow normally" in {
-    val csvOpDesc = TestOperators.smallCsvScanOpDesc()
-    val keywordOpDesc = TestOperators.keywordSearchOpDesc("Region", "Asia")
-    val averageAndGroupByOpDesc =
-      TestOperators.aggregateAndGroupByDesc(
-        "Units Sold",
-        AggregationFunction.AVERAGE,
-        List[String]("Country")
-      )
-    val workflow = buildWorkflow(
-      List(csvOpDesc, keywordOpDesc, averageAndGroupByOpDesc),
-      List(
-        LogicalLink(
-          csvOpDesc.operatorIdentifier,
-          PortIdentity(),
-          keywordOpDesc.operatorIdentifier,
-          PortIdentity()
-        ),
-        LogicalLink(
-          keywordOpDesc.operatorIdentifier,
-          PortIdentity(),
-          averageAndGroupByOpDesc.operatorIdentifier,
-          PortIdentity()
-        )
-      ),
-      workflowContext
-    )
-    executeWorkflow(workflow)
+    executeWorkflow(buildCsvKeywordAverageWorkflow(workflowContext))
   }
 
   "Engine" should "execute csv->(csv->)->join workflow normally" in {
-    val headerlessCsvOpDesc1 = TestOperators.headerlessSmallCsvScanOpDesc()
-    val headerlessCsvOpDesc2 = TestOperators.headerlessSmallCsvScanOpDesc()
-    val joinOpDesc = TestOperators.joinOpDesc("column-1", "column-1")
-    val workflow = buildWorkflow(
-      List(
-        headerlessCsvOpDesc1,
-        headerlessCsvOpDesc2,
-        joinOpDesc
-      ),
-      List(
-        LogicalLink(
-          headerlessCsvOpDesc1.operatorIdentifier,
-          PortIdentity(),
-          joinOpDesc.operatorIdentifier,
-          PortIdentity()
-        ),
-        LogicalLink(
-          headerlessCsvOpDesc2.operatorIdentifier,
-          PortIdentity(),
-          joinOpDesc.operatorIdentifier,
-          PortIdentity(1)
-        )
-      ),
-      workflowContext
-    )
-    executeWorkflow(workflow)
+    executeWorkflow(buildJoinWorkflow(workflowContext))
   }
 
   /**
@@ -306,133 +183,28 @@ class DataProcessingSpec extends RetryingDatabaseE2ESpec("DataProcessingSpec", s
   }
 
   "Engine" should "execute headerlessCsv->keyword workflow with MATERIALIZED mode" in {
-    val headerlessCsvOpDesc = TestOperators.headerlessSmallCsvScanOpDesc()
-    val keywordOpDesc = TestOperators.keywordSearchOpDesc("column-1", "Asia")
-    val workflow = buildWorkflow(
-      List(headerlessCsvOpDesc, keywordOpDesc),
-      List(
-        LogicalLink(
-          headerlessCsvOpDesc.operatorIdentifier,
-          PortIdentity(),
-          keywordOpDesc.operatorIdentifier,
-          PortIdentity()
-        )
-      ),
-      materializedWorkflowContext
-    )
-    executeWorkflow(workflow)
+    executeWorkflow(buildHeaderlessCsvKeywordWorkflow(materializedWorkflowContext))
   }
 
   "Engine" should "execute csv workflow with MATERIALIZED mode" in {
-    val csvOpDesc = TestOperators.smallCsvScanOpDesc()
-    val workflow = buildWorkflow(
-      List(csvOpDesc),
-      List(),
-      materializedWorkflowContext
+    executeWorkflow(
+      buildLinearWorkflow(materializedWorkflowContext, TestOperators.smallCsvScanOpDesc())
     )
-    executeWorkflow(workflow)
   }
 
   "Engine" should "execute csv->keyword workflow with MATERIALIZED mode" in {
-    val csvOpDesc = TestOperators.smallCsvScanOpDesc()
-    val keywordOpDesc = TestOperators.keywordSearchOpDesc("Region", "Asia")
-    val workflow = buildWorkflow(
-      List(csvOpDesc, keywordOpDesc),
-      List(
-        LogicalLink(
-          csvOpDesc.operatorIdentifier,
-          PortIdentity(),
-          keywordOpDesc.operatorIdentifier,
-          PortIdentity()
-        )
-      ),
-      materializedWorkflowContext
-    )
-    executeWorkflow(workflow)
+    executeWorkflow(buildCsvKeywordWorkflow(materializedWorkflowContext))
   }
 
   "Engine" should "execute csv->keyword->count workflow with MATERIALIZED mode" in {
-    val csvOpDesc = TestOperators.smallCsvScanOpDesc()
-    val keywordOpDesc = TestOperators.keywordSearchOpDesc("Region", "Asia")
-    val countOpDesc =
-      TestOperators.aggregateAndGroupByDesc("Region", AggregationFunction.COUNT, List[String]())
-    val workflow = buildWorkflow(
-      List(csvOpDesc, keywordOpDesc, countOpDesc),
-      List(
-        LogicalLink(
-          csvOpDesc.operatorIdentifier,
-          PortIdentity(),
-          keywordOpDesc.operatorIdentifier,
-          PortIdentity()
-        ),
-        LogicalLink(
-          keywordOpDesc.operatorIdentifier,
-          PortIdentity(),
-          countOpDesc.operatorIdentifier,
-          PortIdentity()
-        )
-      ),
-      materializedWorkflowContext
-    )
-    executeWorkflow(workflow)
+    executeWorkflow(buildCsvKeywordCountWorkflow(materializedWorkflowContext))
   }
 
   "Engine" should "execute csv->keyword->averageAndGroupBy workflow with MATERIALIZED mode" in {
-    val csvOpDesc = TestOperators.smallCsvScanOpDesc()
-    val keywordOpDesc = TestOperators.keywordSearchOpDesc("Region", "Asia")
-    val averageAndGroupByOpDesc =
-      TestOperators.aggregateAndGroupByDesc(
-        "Units Sold",
-        AggregationFunction.AVERAGE,
-        List[String]("Country")
-      )
-    val workflow = buildWorkflow(
-      List(csvOpDesc, keywordOpDesc, averageAndGroupByOpDesc),
-      List(
-        LogicalLink(
-          csvOpDesc.operatorIdentifier,
-          PortIdentity(),
-          keywordOpDesc.operatorIdentifier,
-          PortIdentity()
-        ),
-        LogicalLink(
-          keywordOpDesc.operatorIdentifier,
-          PortIdentity(),
-          averageAndGroupByOpDesc.operatorIdentifier,
-          PortIdentity()
-        )
-      ),
-      materializedWorkflowContext
-    )
-    executeWorkflow(workflow)
+    executeWorkflow(buildCsvKeywordAverageWorkflow(materializedWorkflowContext))
   }
 
   "Engine" should "execute csv->(csv->)->join workflow with MATERIALIZED mode" in {
-    val headerlessCsvOpDesc1 = TestOperators.headerlessSmallCsvScanOpDesc()
-    val headerlessCsvOpDesc2 = TestOperators.headerlessSmallCsvScanOpDesc()
-    val joinOpDesc = TestOperators.joinOpDesc("column-1", "column-1")
-    val workflow = buildWorkflow(
-      List(
-        headerlessCsvOpDesc1,
-        headerlessCsvOpDesc2,
-        joinOpDesc
-      ),
-      List(
-        LogicalLink(
-          headerlessCsvOpDesc1.operatorIdentifier,
-          PortIdentity(),
-          joinOpDesc.operatorIdentifier,
-          PortIdentity()
-        ),
-        LogicalLink(
-          headerlessCsvOpDesc2.operatorIdentifier,
-          PortIdentity(),
-          joinOpDesc.operatorIdentifier,
-          PortIdentity(1)
-        )
-      ),
-      materializedWorkflowContext
-    )
-    executeWorkflow(workflow)
+    executeWorkflow(buildJoinWorkflow(materializedWorkflowContext))
   }
 }

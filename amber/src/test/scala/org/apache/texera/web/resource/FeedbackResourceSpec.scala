@@ -21,13 +21,11 @@ package org.apache.texera.web.resource
 
 import org.apache.texera.auth.SessionUser
 import org.apache.texera.dao.DatabaseFlatSpec
+import org.apache.texera.dao.TestRows.newUser
 import org.apache.texera.dao.jooq.generated.Tables.FEEDBACK
-import org.apache.texera.dao.jooq.generated.enums.UserRoleEnum
 import org.apache.texera.dao.jooq.generated.tables.daos.UserDao
-import org.apache.texera.dao.jooq.generated.tables.pojos.User
 import org.apache.texera.web.resource.FeedbackResource.SubmitFeedbackRequest
 
-import java.util.UUID
 import javax.ws.rs.BadRequestException
 
 class FeedbackResourceSpec extends DatabaseFlatSpec() {
@@ -38,21 +36,10 @@ class FeedbackResourceSpec extends DatabaseFlatSpec() {
   private var otherSessionUser: SessionUser = _
   private val resource = new FeedbackResource
 
-  private def makeUser(uid: Int, name: String): User = {
-    val user = new User
-    user.setUid(uid)
-    user.setName(name)
-    user.setEmail(s"user_${UUID.randomUUID()}@example.com")
-    user.setRole(UserRoleEnum.REGULAR)
-    user
-  }
-
   override protected def onBeforeAll(): Unit = {
-    val userDao = new UserDao(getDSLContext.configuration())
-    val testUser = makeUser(testUid, "feedback_spec_user")
-    val otherUser = makeUser(otherUid, "feedback_spec_other_user")
-    userDao.insert(testUser)
-    userDao.insert(otherUser)
+    val testUser = newUser("feedback_spec_user", testUid)
+    val otherUser = newUser("feedback_spec_other_user", otherUid)
+    new UserDao(getDSLContext.configuration()).insert(testUser, otherUser)
     sessionUser = new SessionUser(testUser)
     otherSessionUser = new SessionUser(otherUser)
   }

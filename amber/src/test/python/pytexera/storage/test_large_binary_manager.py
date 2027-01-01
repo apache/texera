@@ -78,26 +78,17 @@ class TestLargeBinaryManager:
     def test_get_s3_client_without_boto3_raises_error(self, empty_s3_cache):
         """Test that missing boto3 raises RuntimeError."""
 
-        import sys
+        # Mock the import to raise ImportError
+        original_import = __import__
 
-        # Temporarily remove boto3 from sys.modules to simulate it not being installed
-        boto3_backup = sys.modules.pop("boto3", None)
-        try:
-            # Mock the import to raise ImportError
-            original_import = __import__
+        def mock_import(name, *args, **kwargs):
+            if name == "boto3":
+                raise ImportError("No module named boto3")
+            return original_import(name, *args, **kwargs)
 
-            def mock_import(name, *args, **kwargs):
-                if name == "boto3":
-                    raise ImportError("No module named boto3")
-                return original_import(name, *args, **kwargs)
-
-            with patch("builtins.__import__", side_effect=mock_import):
-                with pytest.raises(RuntimeError, match="boto3 required"):
-                    large_binary_manager._get_s3_client()
-        finally:
-            # Restore boto3 if it was there
-            if boto3_backup is not None:
-                sys.modules["boto3"] = boto3_backup
+        with patch("builtins.__import__", side_effect=mock_import):
+            with pytest.raises(RuntimeError, match="boto3 required"):
+                large_binary_manager._get_s3_client()
 
     def test_ensure_bucket_exists_when_bucket_exists(self, s3_factory):
         """Test that existing bucket doesn't trigger creation."""

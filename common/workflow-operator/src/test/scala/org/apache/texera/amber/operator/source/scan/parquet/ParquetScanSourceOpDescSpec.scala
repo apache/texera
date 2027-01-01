@@ -478,7 +478,6 @@ class ParquetScanSourceOpDescSpec extends AnyFlatSpec with Matchers {
   // with the floats the executor reads the same column as.
   it should "cast the columns pandas reads as decimals" in {
     val d = new ParquetScanSourceOpDesc
-    d.fileName = Some("file:///tmp/data.parquet")
     d.standaloneImports() should contain("from decimal import Decimal")
     d.generateStandaloneCode() should include("""_values.astype("Float64")""")
   }
@@ -489,7 +488,6 @@ class ParquetScanSourceOpDescSpec extends AnyFlatSpec with Matchers {
   // long off the same file.
   it should "read into the nullable dtypes, which keep a holed integer integral" in {
     val d = new ParquetScanSourceOpDesc
-    d.fileName = Some("file:///tmp/data.parquet")
     d.generateStandaloneCode() should include("""dtype_backend="numpy_nullable"""")
   }
 
@@ -499,7 +497,6 @@ class ParquetScanSourceOpDescSpec extends AnyFlatSpec with Matchers {
   // stripped before the reader is handed the schema.
   it should "read every column the footer states, index or not" in {
     val d = new ParquetScanSourceOpDesc
-    d.fileName = Some("file:///tmp/data.parquet")
     d.standaloneImports() should contain("import pyarrow.parquet as pq")
     d.generateStandaloneCode() should include(".schema_arrow.remove_metadata()")
   }
@@ -509,7 +506,6 @@ class ParquetScanSourceOpDescSpec extends AnyFlatSpec with Matchers {
   // microseconds as well as the rows, since a schema stating nanoseconds wins.
   it should "read a twelve-byte timestamp in microseconds" in {
     val d = new ParquetScanSourceOpDesc
-    d.fileName = Some("file:///tmp/data.parquet")
     val code = d.generateStandaloneCode()
     code should include("""sourceFile, coerce_int96_timestamp_unit="us"""")
     code should include("""    coerce_int96_timestamp_unit="us",
@@ -522,7 +518,6 @@ class ParquetScanSourceOpDescSpec extends AnyFlatSpec with Matchers {
   // the footer alone does not state.
   it should "put back the columns pandas reads as something else" in {
     val d = new ParquetScanSourceOpDesc
-    d.fileName = Some("file:///tmp/data.parquet")
     val code = d.generateStandaloneCode()
     code should include("""_values.dt.tz_convert("UTC").dt.tz_localize(None)""")
     code should include("""elif _values.dtype.kind in "um":""")
@@ -536,7 +531,6 @@ class ParquetScanSourceOpDescSpec extends AnyFlatSpec with Matchers {
   // to land on the same rows.
   it should "take the same window the executor takes" in {
     val d = new ParquetScanSourceOpDesc
-    d.fileName = Some("file:///tmp/data.parquet")
     d.offset = Some(2)
     d.limit = Some(3)
     d.generateStandaloneCode() should include("out1df.iloc[2:5]")

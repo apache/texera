@@ -55,21 +55,16 @@ describe("JupyterNotebookPanelComponent", () => {
     fixture.detectChanges();
   });
 
-  // Destroy the component so its subscriptions complete, and restore spies so a
-  // shared spy's call history (e.g. console.error) does not accumulate across
-  // tests. Mocks are not auto-reset by the Vitest config.
+  // Destroy the component so its subscriptions complete.
   afterEach(() => {
     fixture.destroy();
-    vi.restoreAllMocks();
   });
 
   it("should create", () => {
-    vi.spyOn(component, "checkIframeRef").mockImplementation(() => {});
     expect(component).toBeTruthy();
   });
 
   it("should be hidden by default", () => {
-    vi.spyOn(component, "checkIframeRef").mockImplementation(() => {});
     expect(component.isVisible).toBe(false);
   });
 
@@ -92,7 +87,6 @@ describe("JupyterNotebookPanelComponent", () => {
   });
 
   it("should not render the iframe while visible without a URL", () => {
-    vi.spyOn(component, "checkIframeRef").mockImplementation(() => {});
     component.isVisible = true;
 
     // Rendering with an unset jupyterUrl must not throw NG0904 (unsafe resource
@@ -130,7 +124,6 @@ describe("JupyterNotebookPanelComponent", () => {
   });
 
   it("should not update jupyterUrl when the iframe URL fetch rejects", async () => {
-    vi.spyOn(component, "checkIframeRef").mockImplementation(() => {});
     vi.spyOn(console, "error").mockImplementation(() => {});
     mockJupyterPanelService.getJupyterIframeURLForWorkflow.mockRejectedValueOnce(new Error("network error"));
 
@@ -208,13 +201,11 @@ describe("JupyterNotebookPanelComponent", () => {
   }));
 
   it("should delete notebook via service", () => {
-    vi.spyOn(component, "checkIframeRef").mockImplementation(() => {});
     component.deletePanel();
     expect(mockJupyterPanelService.deleteJupyterNotebook).toHaveBeenCalled();
   });
 
   it("should minimize panel and update visibility", () => {
-    vi.spyOn(component, "checkIframeRef").mockImplementation(() => {});
     // The real service emits false on minimize; visibility is observable-driven,
     // so the mock must emit for isVisible to update.
     mockJupyterPanelService.minimizeJupyterNotebookPanel = vi.fn(() =>
@@ -229,7 +220,6 @@ describe("JupyterNotebookPanelComponent", () => {
   });
 
   it("should minimize via the header minimize button click", () => {
-    vi.spyOn(component, "checkIframeRef").mockImplementation(() => {});
     component.isVisible = true;
     fixture.detectChanges();
 
@@ -241,7 +231,6 @@ describe("JupyterNotebookPanelComponent", () => {
   });
 
   it("should delete via the header delete button popconfirm", () => {
-    vi.spyOn(component, "checkIframeRef").mockImplementation(() => {});
     component.isVisible = true;
     fixture.detectChanges();
 
@@ -254,7 +243,6 @@ describe("JupyterNotebookPanelComponent", () => {
   });
 
   it("should clean up on destroy", () => {
-    vi.spyOn(component, "checkIframeRef").mockImplementation(() => {});
     const nextSpy = vi.spyOn(component["destroy$"] as any, "next");
     const completeSpy = vi.spyOn(component["destroy$"] as any, "complete");
 

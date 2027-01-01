@@ -36,7 +36,7 @@ import {
   mockSentimentPredicate,
   mockSentimentResultLink,
 } from "../workflow-graph/model/mock-workflow-data";
-import { CommentBox } from "../../types/workflow-common.interface";
+import { CommentBox, OperatorLink, OperatorPredicate } from "../../types/workflow-common.interface";
 import { NotificationService } from "../../../common/service/notification/notification.service";
 import { ExecuteWorkflowService } from "../execute-workflow/execute-workflow.service";
 import { Subscription } from "rxjs";
@@ -47,6 +47,10 @@ describe("OperatorMenuService", () => {
   let opsLatest: readonly string[] = [];
   let boxesLatest: readonly string[] = [];
   let subs: Subscription;
+  let notificationService: NotificationService;
+  let executeWorkflowService: ExecuteWorkflowService;
+  let writeText: ReturnType<typeof vi.fn>;
+  let readText: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
     TestBed.configureTestingModule({
@@ -59,7 +63,7 @@ describe("OperatorMenuService", () => {
         { provide: ExecuteWorkflowService, useValue: { executeWorkflow: vi.fn() } },
         {
           provide: NotificationService,
-          useValue: { error: vi.fn(), info: vi.fn(), success: vi.fn(), warning: vi.fn() },
+          useValue: { error: vi.fn(), info: vi.fn() },
         },
         ...commonTestProviders,
       ],
@@ -67,17 +71,50 @@ describe("OperatorMenuService", () => {
     });
     workflowActionService = TestBed.inject(WorkflowActionService);
     service = TestBed.inject(OperatorMenuService);
+    notificationService = TestBed.inject(NotificationService);
+    executeWorkflowService = TestBed.inject(ExecuteWorkflowService);
 
     subs = new Subscription();
     subs.add(service.highlightedOperators$.subscribe(ids => (opsLatest = ids)));
     subs.add(service.highlightedCommentBoxes$.subscribe(ids => (boxesLatest = ids)));
+
+    writeText = vi.fn().mockResolvedValue(undefined);
+    readText = vi.fn();
+    vi.stubGlobal("navigator", { clipboard: { writeText, readText } });
   });
 
   afterEach(() => subs.unsubscribe());
 
+  /** Adds the scan operator and highlights it. */
+  function addHighlightedScan(): void {
+    workflowActionService.addOperator(mockScanPredicate, mockPoint);
+    workflowActionService.getJointGraphWrapper().highlightOperators(mockScanPredicate.operatorID);
+  }
+
+  /** Adds the elements, clears the highlights that this sets, and turns multi-select on so that highlights add up. */
+  function seedGraph(operators: OperatorPredicate[], links: OperatorLink[] = [], commentBoxes: CommentBox[] = []) {
+    const wrapper = workflowActionService.getJointGraphWrapper();
+    workflowActionService.addOperatorsAndLinks(
+      operators.map(op => ({ op, pos: mockPoint })),
+      links,
+      commentBoxes
+    );
+    wrapper.unhighlightElements(wrapper.getCurrentHighlights());
+    wrapper.setMultiSelectMode(true);
+    return wrapper;
+  }
+
   // drains both the microtask queue (Promise .then/.catch) and the macrotask queue so the
   // clipboard-driven flows (writeText/readText promises) settle before assertions run.
   const flushAsync = () => new Promise<void>(resolve => setTimeout(resolve, 0));
+
+  /** Pastes a clipboard that holds `copied` and nothing else, and waits until the paste has settled. */
+  async function paste(copied: object): Promise<void> {
+    const empty = { operators: [], operatorPositions: {}, links: [], commentBoxes: [] };
+    readText.mockResolvedValue(JSON.stringify({ ...empty, ...copied }));
+    service.performPasteOperation();
+    await flushAsync();
+  }
 
   it("should be created", () => {
     expect(service).toBeTruthy();
@@ -95,8 +132,7 @@ describe("OperatorMenuService", () => {
   });
 
   it("emits the new highlighted operator IDs on highlightedOperators$", () => {
-    workflowActionService.addOperator(mockScanPredicate, mockPoint);
-    workflowActionService.getJointGraphWrapper().highlightOperators(mockScanPredicate.operatorID);
+    addHighlightedScan();
 
     expect(opsLatest).toEqual([mockScanPredicate.operatorID]);
   });
@@ -114,8 +150,7 @@ describe("OperatorMenuService", () => {
     // BehaviorSubject seed
     expect(emissions.length).toBe(1);
 
-    workflowActionService.addOperator(mockScanPredicate, mockPoint);
-    workflowActionService.getJointGraphWrapper().highlightOperators(mockScanPredicate.operatorID);
+    addHighlightedScan();
 
     // a single highlight event must produce a single emission, not 4 (one per dependent handler).
     expect(emissions.length).toBe(2);
@@ -130,16 +165,14 @@ describe("OperatorMenuService", () => {
 
   describe("button state recomputation", () => {
     it("makes disable button clickable when an operator is highlighted and modification is enabled", () => {
-      workflowActionService.addOperator(mockScanPredicate, mockPoint);
-      workflowActionService.getJointGraphWrapper().highlightOperators(mockScanPredicate.operatorID);
+      addHighlightedScan();
 
       expect(service.isDisableOperatorClickable).toBe(true);
       expect(service.isDisableOperator).toBe(true);
     });
 
     it("flips isDisableOperator to enable after the operator is disabled", () => {
-      workflowActionService.addOperator(mockScanPredicate, mockPoint);
-      workflowActionService.getJointGraphWrapper().highlightOperators(mockScanPredicate.operatorID);
+      addHighlightedScan();
       workflowActionService.disableOperators([mockScanPredicate.operatorID]);
 
       // all highlighted operators are now disabled, so clicking should re-enable them.
@@ -147,16 +180,7 @@ describe("OperatorMenuService", () => {
     });
 
     it("excludes sinks from view-result targets", () => {
-      workflowActionService.addOperatorsAndLinks(
-        [
-          { op: mockScanPredicate, pos: mockPoint },
-          { op: mockResultPredicate, pos: mockPoint },
-        ],
-        []
-      );
-      const wrapper = workflowActionService.getJointGraphWrapper();
-      // start from a clean highlight state — addOperator may auto-highlight new operators.
-      wrapper.unhighlightOperators(...wrapper.getCurrentHighlightedOperatorIDs());
+      const wrapper = seedGraph([mockScanPredicate, mockResultPredicate]);
 
       // highlighting only a sink: view-result should not be clickable.
       wrapper.highlightOperators(mockResultPredicate.operatorID);
@@ -171,8 +195,7 @@ describe("OperatorMenuService", () => {
     });
 
     it("recomputes when modification-enabled stream fires without a highlight change", () => {
-      workflowActionService.addOperator(mockScanPredicate, mockPoint);
-      workflowActionService.getJointGraphWrapper().highlightOperators(mockScanPredicate.operatorID);
+      addHighlightedScan();
       expect(service.isDisableOperatorClickable).toBe(true);
 
       workflowActionService.disableWorkflowModification();
@@ -183,16 +206,8 @@ describe("OperatorMenuService", () => {
     });
 
     it("recomputes when view-result state of a highlighted non-sink operator changes", () => {
-      workflowActionService.addOperatorsAndLinks(
-        [
-          { op: mockScanPredicate, pos: mockPoint },
-          { op: mockSentimentPredicate, pos: mockPoint },
-        ],
-        []
-      );
-      workflowActionService
-        .getJointGraphWrapper()
-        .highlightOperators(mockScanPredicate.operatorID, mockSentimentPredicate.operatorID);
+      const wrapper = seedGraph([mockScanPredicate, mockSentimentPredicate]);
+      wrapper.highlightOperators(mockScanPredicate.operatorID, mockSentimentPredicate.operatorID);
 
       expect(service.isToViewResult).toBe(true);
 
@@ -203,10 +218,7 @@ describe("OperatorMenuService", () => {
   });
 
   describe("operator action callbacks", () => {
-    beforeEach(() => {
-      workflowActionService.addOperator(mockScanPredicate, mockPoint);
-      workflowActionService.getJointGraphWrapper().highlightOperators(mockScanPredicate.operatorID);
-    });
+    beforeEach(addHighlightedScan);
 
     it("disables then re-enables the highlighted operators based on isDisableOperator", () => {
       const texeraGraph = workflowActionService.getTexeraGraph();
@@ -249,86 +261,37 @@ describe("OperatorMenuService", () => {
 
   describe("executeUpToOperator", () => {
     it("errors and does not execute when zero operators are highlighted", () => {
-      const notificationService = TestBed.inject(NotificationService);
-      const executeWorkflowService = TestBed.inject(ExecuteWorkflowService);
-      const errorSpy = vi.spyOn(notificationService, "error").mockImplementation(() => {});
-      const executeSpy = vi.spyOn(executeWorkflowService, "executeWorkflow").mockImplementation(() => true);
-
       service.executeUpToOperator();
 
-      expect(errorSpy).toHaveBeenCalledWith("Can only execute to exactly one target operator.");
-      expect(executeSpy).not.toHaveBeenCalled();
+      expect(notificationService.error).toHaveBeenCalledWith("Can only execute to exactly one target operator.");
+      expect(executeWorkflowService.executeWorkflow).not.toHaveBeenCalled();
     });
 
     it("errors and does not execute when more than one operator is highlighted", () => {
-      const notificationService = TestBed.inject(NotificationService);
-      const executeWorkflowService = TestBed.inject(ExecuteWorkflowService);
-      const errorSpy = vi.spyOn(notificationService, "error").mockImplementation(() => {});
-      const executeSpy = vi.spyOn(executeWorkflowService, "executeWorkflow").mockImplementation(() => true);
-      workflowActionService.addOperatorsAndLinks(
-        [
-          { op: mockScanPredicate, pos: mockPoint },
-          { op: mockSentimentPredicate, pos: mockPoint },
-        ],
-        []
-      );
-      const wrapper = workflowActionService.getJointGraphWrapper();
-      wrapper.unhighlightOperators(...wrapper.getCurrentHighlightedOperatorIDs());
-      wrapper.setMultiSelectMode(true);
+      const wrapper = seedGraph([mockScanPredicate, mockSentimentPredicate]);
       wrapper.highlightOperators(mockScanPredicate.operatorID, mockSentimentPredicate.operatorID);
 
       service.executeUpToOperator();
 
-      expect(errorSpy).toHaveBeenCalledWith("Can only execute to exactly one target operator.");
-      expect(executeSpy).not.toHaveBeenCalled();
+      expect(notificationService.error).toHaveBeenCalledWith("Can only execute to exactly one target operator.");
+      expect(executeWorkflowService.executeWorkflow).not.toHaveBeenCalled();
     });
 
     it("executes the workflow up to the single highlighted operator", () => {
-      const executeWorkflowService = TestBed.inject(ExecuteWorkflowService);
-      const executeSpy = vi.spyOn(executeWorkflowService, "executeWorkflow").mockImplementation(() => true);
-      workflowActionService.addOperator(mockScanPredicate, mockPoint);
-      workflowActionService.getJointGraphWrapper().highlightOperators(mockScanPredicate.operatorID);
+      addHighlightedScan();
 
       service.executeUpToOperator();
 
-      expect(executeSpy).toHaveBeenCalledWith("", mockScanPredicate.operatorID);
+      expect(executeWorkflowService.executeWorkflow).toHaveBeenCalledWith("", mockScanPredicate.operatorID);
     });
   });
 
   describe("saveHighlightedElements", () => {
-    let originalClipboard: PropertyDescriptor | undefined;
-    let writeText: ReturnType<typeof vi.fn>;
-
-    beforeEach(() => {
-      originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
-      writeText = vi.fn().mockResolvedValue(undefined);
-      Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
-    });
-
-    afterEach(() => {
-      if (originalClipboard) {
-        Object.defineProperty(navigator, "clipboard", originalClipboard);
-      } else {
-        delete (navigator as any).clipboard;
-      }
-    });
-
     it("serializes the highlighted operators, links, and comment boxes to the clipboard", () => {
       // give the comment box a distinct ID: operators and comment boxes share the joint-graph
       // cell namespace, and mockCommentBox reuses operator ID "1".
       const commentBox = { ...mockCommentBox, commentBoxID: "comment-box-a" };
-      workflowActionService.addOperatorsAndLinks(
-        [
-          { op: mockScanPredicate, pos: mockPoint },
-          { op: mockSentimentPredicate, pos: mockPoint },
-        ],
-        [mockScanSentimentLink]
-      );
-      workflowActionService.addCommentBox(commentBox);
-      const wrapper = workflowActionService.getJointGraphWrapper();
-      // start from a clean highlight state, then multi-select every element we want copied.
-      wrapper.unhighlightOperators(...wrapper.getCurrentHighlightedOperatorIDs());
-      wrapper.setMultiSelectMode(true);
+      const wrapper = seedGraph([mockScanPredicate, mockSentimentPredicate], [mockScanSentimentLink], [commentBox]);
       wrapper.highlightOperators(mockScanPredicate.operatorID, mockSentimentPredicate.operatorID);
       wrapper.highlightLinks(mockScanSentimentLink.linkID);
       wrapper.highlightCommentBoxes(commentBox.commentBoxID);
@@ -350,36 +313,18 @@ describe("OperatorMenuService", () => {
 
     it("notifies the user when writing to the clipboard is rejected", async () => {
       writeText.mockRejectedValue(new Error("no permission"));
-      const notificationService = TestBed.inject(NotificationService);
-      const errorSpy = vi.spyOn(notificationService, "error").mockImplementation(() => {});
-      workflowActionService.addOperator(mockScanPredicate, mockPoint);
-      workflowActionService.getJointGraphWrapper().highlightOperators(mockScanPredicate.operatorID);
+      addHighlightedScan();
 
       service.saveHighlightedElements();
       await flushAsync();
 
-      expect(errorSpy).toHaveBeenCalledWith("Copy failed. You don't have the permission to write to the clipboard.");
+      expect(notificationService.error).toHaveBeenCalledWith(
+        "Copy failed. You don't have the permission to write to the clipboard."
+      );
     });
   });
 
   describe("performPasteOperation", () => {
-    let originalClipboard: PropertyDescriptor | undefined;
-    let readText: ReturnType<typeof vi.fn>;
-
-    beforeEach(() => {
-      originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
-      readText = vi.fn();
-      Object.defineProperty(navigator, "clipboard", { value: { readText }, configurable: true });
-    });
-
-    afterEach(() => {
-      if (originalClipboard) {
-        Object.defineProperty(navigator, "clipboard", originalClipboard);
-      } else {
-        delete (navigator as any).clipboard;
-      }
-    });
-
     it("pastes operators, links, and comment boxes with fresh IDs and non-overlapping positions", async () => {
       // both operators share the same clipboard position, so pasting the second one must be
       // shifted by the getNonOverlappingPosition loop to avoid landing on the first.
@@ -392,11 +337,9 @@ describe("OperatorMenuService", () => {
         links: [mockScanSentimentLink],
         commentBoxes: [mockCommentBox],
       };
-      readText.mockResolvedValue(JSON.stringify(clipboard));
       const texeraGraph = workflowActionService.getTexeraGraph();
 
-      service.performPasteOperation();
-      await flushAsync();
+      await paste(clipboard);
 
       const pastedOperators = texeraGraph.getAllOperators();
       expect(pastedOperators.length).toBe(2);
@@ -418,7 +361,6 @@ describe("OperatorMenuService", () => {
       const clipboard = {
         operators: [mockScanPredicate],
         operatorPositions: { [mockScanPredicate.operatorID]: { x: 100, y: 100 } },
-        links: [],
         commentBoxes: [
           {
             ...mockCommentBox,
@@ -427,12 +369,10 @@ describe("OperatorMenuService", () => {
           },
         ],
       };
-      readText.mockResolvedValue(JSON.stringify(clipboard));
       const texeraGraph = workflowActionService.getTexeraGraph();
       const wrapper = workflowActionService.getJointGraphWrapper();
 
-      service.performPasteOperation();
-      await flushAsync();
+      await paste(clipboard);
 
       const [pastedOperator] = texeraGraph.getAllOperators();
       const [pastedCommentBox] = texeraGraph.getAllCommentBoxes();
@@ -447,17 +387,9 @@ describe("OperatorMenuService", () => {
     it("pastes a comment box as floating when its operator was not copied with it", async () => {
       // The operator is on the canvas, but only the comment box was copied.
       workflowActionService.addOperator(mockScanPredicate, { x: 100, y: 100 });
-      const clipboard = {
-        operators: [],
-        operatorPositions: {},
-        links: [],
-        commentBoxes: [{ ...mockCommentBox, anchoredOperatorID: mockScanPredicate.operatorID }],
-      };
-      readText.mockResolvedValue(JSON.stringify(clipboard));
       const texeraGraph = workflowActionService.getTexeraGraph();
 
-      service.performPasteOperation();
-      await flushAsync();
+      await paste({ commentBoxes: [{ ...mockCommentBox, anchoredOperatorID: mockScanPredicate.operatorID }] });
 
       const [pastedCommentBox] = texeraGraph.getAllCommentBoxes();
       expect(pastedCommentBox.anchoredOperatorID).toBeUndefined();
@@ -465,45 +397,36 @@ describe("OperatorMenuService", () => {
 
     it("notifies the user when the clipboard holds no pasteable elements", async () => {
       readText.mockResolvedValue("{}");
-      const notificationService = TestBed.inject(NotificationService);
-      const errorSpy = vi.spyOn(notificationService, "error").mockImplementation(() => {});
 
       service.performPasteOperation();
       await flushAsync();
 
-      expect(errorSpy).toHaveBeenCalledWith("You haven't copied any element yet.");
+      expect(notificationService.error).toHaveBeenCalledWith("You haven't copied any element yet.");
       expect(workflowActionService.getTexeraGraph().getAllOperators().length).toBe(0);
     });
 
     it("notifies the user when reading the clipboard is rejected", async () => {
       readText.mockRejectedValue(new Error("blocked"));
-      const notificationService = TestBed.inject(NotificationService);
-      const errorSpy = vi.spyOn(notificationService, "error").mockImplementation(() => {});
 
       service.performPasteOperation();
       await flushAsync();
 
-      expect(errorSpy).toHaveBeenCalledWith("Paste failed. This site has been blocked from reading the clipboard.");
+      expect(notificationService.error).toHaveBeenCalledWith(
+        "Paste failed. This site has been blocked from reading the clipboard."
+      );
     });
 
     it("warns when adding the pasted operators and links fails", async () => {
-      const clipboard = {
-        operators: [mockScanPredicate],
-        operatorPositions: { [mockScanPredicate.operatorID]: { x: 100, y: 100 } },
-        links: [],
-        commentBoxes: [],
-      };
-      readText.mockResolvedValue(JSON.stringify(clipboard));
-      const notificationService = TestBed.inject(NotificationService);
-      const infoSpy = vi.spyOn(notificationService, "info").mockImplementation(() => {});
       vi.spyOn(workflowActionService, "addOperatorsAndLinks").mockImplementation(() => {
         throw new Error("dangling link");
       });
 
-      service.performPasteOperation();
-      await flushAsync();
+      await paste({
+        operators: [mockScanPredicate],
+        operatorPositions: { [mockScanPredicate.operatorID]: { x: 100, y: 100 } },
+      });
 
-      expect(infoSpy).toHaveBeenCalledWith(
+      expect(notificationService.info).toHaveBeenCalledWith(
         "Some of the links that you selected don't have operators attached to both ends of them. " +
           "These links won't be pasted, since links can't exist without operators."
       );
@@ -517,46 +440,11 @@ describe("OperatorMenuService", () => {
    * the collision check against elements already on the canvas both went unexercised.
    */
   describe("ordering and collision across multiple elements", () => {
-    let originalClipboard: PropertyDescriptor | undefined;
-    let writeText: ReturnType<typeof vi.fn>;
-    let readText: ReturnType<typeof vi.fn>;
-
-    beforeEach(() => {
-      originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
-      writeText = vi.fn().mockResolvedValue(undefined);
-      readText = vi.fn();
-      Object.defineProperty(navigator, "clipboard", { value: { writeText, readText }, configurable: true });
-    });
-
-    afterEach(() => {
-      if (originalClipboard) {
-        Object.defineProperty(navigator, "clipboard", originalClipboard);
-      } else {
-        delete (navigator as any).clipboard;
-      }
-    });
-
-    /**
-     * Adds the three mock operators and the two links between them. Multi-select is deliberately
-     * left off: adding an element turns it back off, so each test enables it once everything it
-     * needs is on the canvas.
-     */
-    function buildChain() {
-      workflowActionService.addOperatorsAndLinks(
-        [
-          { op: mockScanPredicate, pos: mockPoint },
-          { op: mockSentimentPredicate, pos: mockPoint },
-          { op: mockResultPredicate, pos: mockPoint },
-        ],
+    it("serializes the copied links by joint layer rather than by highlight order", () => {
+      const wrapper = seedGraph(
+        [mockScanPredicate, mockSentimentPredicate, mockResultPredicate],
         [mockScanSentimentLink, mockSentimentResultLink]
       );
-      return workflowActionService.getJointGraphWrapper();
-    }
-
-    it("serializes the copied links by joint layer rather than by highlight order", () => {
-      const wrapper = buildChain();
-      wrapper.unhighlightOperators(...wrapper.getCurrentHighlightedOperatorIDs());
-      wrapper.setMultiSelectMode(true);
       wrapper.highlightLinks(mockScanSentimentLink.linkID, mockSentimentResultLink.linkID);
 
       // Send the link highlighted *second* to the back, so layer order is the reverse of highlight
@@ -580,14 +468,13 @@ describe("OperatorMenuService", () => {
     });
 
     it("serializes the copied comment boxes by joint layer rather than by highlight order", () => {
-      const wrapper = buildChain();
       const boxA = { ...mockCommentBox, commentBoxID: "comment-box-a" };
       const boxB = { ...mockCommentBox, commentBoxID: "comment-box-b" };
-      workflowActionService.addCommentBox(boxA);
-      workflowActionService.addCommentBox(boxB);
-      wrapper.unhighlightOperators(...wrapper.getCurrentHighlightedOperatorIDs());
-      wrapper.unhighlightCommentBoxes(...wrapper.getCurrentHighlightedCommentBoxIDs());
-      wrapper.setMultiSelectMode(true);
+      const wrapper = seedGraph(
+        [mockScanPredicate, mockSentimentPredicate, mockResultPredicate],
+        [mockScanSentimentLink, mockSentimentResultLink],
+        [boxA, boxB]
+      );
       wrapper.highlightCommentBoxes(boxA.commentBoxID, boxB.commentBoxID);
 
       workflowActionService.getJointGraph().getCell(boxB.commentBoxID).toBack();
@@ -613,17 +500,10 @@ describe("OperatorMenuService", () => {
         commentBoxPosition: { x: 320, y: 420 },
       };
       workflowActionService.addCommentBox(existingBox);
-      readText.mockResolvedValue(
-        JSON.stringify({
-          operators: [],
-          operatorPositions: {},
-          links: [],
-          commentBoxes: [{ commentBoxID: "clipboard-box", comments: [], commentBoxPosition: { x: 300, y: 400 } }],
-        })
-      );
 
-      service.performPasteOperation();
-      await flushAsync();
+      await paste({
+        commentBoxes: [{ commentBoxID: "clipboard-box", comments: [], commentBoxPosition: { x: 300, y: 400 } }],
+      });
 
       const pasted = workflowActionService
         .getTexeraGraph()
@@ -635,18 +515,13 @@ describe("OperatorMenuService", () => {
 
     it("leaves both ends of a pasted link blank when neither of its operators was copied", async () => {
       const addSpy = vi.spyOn(workflowActionService, "addOperatorsAndLinks").mockImplementation(() => {});
-      readText.mockResolvedValue(
-        JSON.stringify({
-          operators: [mockScanPredicate],
-          operatorPositions: { [mockScanPredicate.operatorID]: { x: 100, y: 100 } },
-          // the first link starts at the copied operator; the second joins two operators that were not
-          links: [mockScanSentimentLink, mockSentimentResultLink],
-          commentBoxes: [],
-        })
-      );
 
-      service.performPasteOperation();
-      await flushAsync();
+      await paste({
+        operators: [mockScanPredicate],
+        operatorPositions: { [mockScanPredicate.operatorID]: { x: 100, y: 100 } },
+        // the first link starts at the copied operator; the second joins two operators that were not
+        links: [mockScanSentimentLink, mockSentimentResultLink],
+      });
 
       const [operatorsAndPositions, maybeLinks] = addSpy.mock.calls[0];
       const pastedOperatorID = operatorsAndPositions[0].op.operatorID;

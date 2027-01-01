@@ -148,7 +148,6 @@ describe("ResultTableFrameComponent", () => {
   afterEach(() => {
     fixture?.destroy();
     document.querySelectorAll(".cdk-overlay-container").forEach(container => (container.innerHTML = ""));
-    vi.restoreAllMocks();
   });
 
   it("should create", () => {
@@ -304,7 +303,6 @@ describe("ResultTableFrameComponent", () => {
         selectPage: vi.fn().mockReturnValue(of(makePageEvent(9))),
       });
       component.operatorId = "op1";
-      component.currentResult = [];
 
       component.changePaginatedResultData();
 
@@ -600,8 +598,6 @@ describe("ResultTableFrameComponent", () => {
         component.portIndex = 1;
       });
 
-      afterEach(() => vi.useRealTimers());
-
       it("asks for its page again on its operator's update, as the update counts the first port only", () => {
         component.totalNumTuples = 3;
 
@@ -729,7 +725,6 @@ describe("ResultTableFrameComponent", () => {
     });
 
     it("drops the statistics shown, which a push with none for this operator would leave", () => {
-      makePaginatedResultService();
       recreateComponent("op1");
       component.tableStats = { city: { distinct: 2 } };
       component.prevTableStats = { city: { distinct: 1 } };
@@ -871,7 +866,6 @@ describe("ResultTableFrameComponent", () => {
     it("formats large numeric stats with locale group separators", () => {
       const bypassSpy = vi.spyOn(TestBed.inject(DomSanitizer), "bypassSecurityTrustHtml");
       const toLocaleSpy = vi.spyOn(Number.prototype, "toLocaleString");
-      component.isOperatorFinished = false;
       component.tableStats = { col: { count: 1234567 } };
       component.prevTableStats = { col: {} };
 
@@ -889,7 +883,6 @@ describe("ResultTableFrameComponent", () => {
 
     it("falls back to plain formatting when the previous stat is missing", () => {
       const bypassSpy = vi.spyOn(TestBed.inject(DomSanitizer), "bypassSecurityTrustHtml");
-      component.isOperatorFinished = false;
       component.tableStats = { col: { min: 7 } };
       component.prevTableStats = { col: {} };
 
@@ -901,8 +894,6 @@ describe("ResultTableFrameComponent", () => {
 
   describe("panel resizing", () => {
     it("recomputes the page size from the available height", () => {
-      component.totalNumTuples = 3;
-
       resizeService.changePanelSize(800, 700);
 
       expect(component.pageSize).toBe(11);
@@ -923,7 +914,6 @@ describe("ResultTableFrameComponent", () => {
 
     // A table in a pinned window fills that window instead of the result panel.
     it("falls back to the panel's rule for the height it is given while no row is drawn", () => {
-      component.totalNumTuples = 30;
       const paginated = makePaginatedResultService();
       component.operatorId = "op1";
       component.containerHeight = 700;
@@ -940,7 +930,6 @@ describe("ResultTableFrameComponent", () => {
     });
 
     it("fits as many rows as the height leaves under what it measures around the drawn rows", () => {
-      component.totalNumTuples = 30;
       component.operatorId = "op1";
       // the server pages the rows, so both rows given are drawn
       component.isFrontPagination = false;
@@ -1171,7 +1160,6 @@ describe("ResultTableFrameComponent", () => {
       component.setupResultTable([SAMPLE_ROW], 1);
       component.isFrontPagination = false;
       component.tableStats = {};
-      component.prevTableStats = {};
       fixture.detectChanges();
 
       expect(fixture.nativeElement.querySelector(".result-table").hidden).toBe(false);
@@ -1291,7 +1279,6 @@ describe("ResultTableFrameComponent", () => {
 
   describe("getCellMediaType", () => {
     it("returns the media type precomputed for that exact row and column", () => {
-      component.cellMediaTypes = new Map();
       expect(component.getCellMediaType({ media: "https://example.com/clip.mp4" }, 0)).toBe("text");
 
       component.operatorId = "op1";

@@ -403,7 +403,6 @@ describe("ListItemComponent", () => {
 
     it("onEditDescription opens the edit modal and applies the change, then closes it", () => {
       component.editable = true;
-      component.entry = { id: 1, description: "old", type: "workflow" } as unknown as DashboardEntry;
       const descriptionChange = new Subject<string>();
       const modalRef = { componentInstance: { descriptionChange }, destroy: vi.fn() };
       const createSpy = vi.spyOn(modalService, "create").mockReturnValue(modalRef as any);
@@ -515,10 +514,6 @@ describe("ListItemComponent", () => {
       component.entry = entry;
       component.ngOnChanges({ entry: {} as any });
     }
-
-    afterEach(() => {
-      vi.restoreAllMocks();
-    });
 
     it("refuses to be read before an entry is supplied", () => {
       const bare = TestBed.createComponent(ListItemComponent).componentInstance;
@@ -642,7 +637,6 @@ describe("ListItemComponent", () => {
 
     describe("editing", () => {
       it("focuses the name box once it exists, and copes when it does not", () => {
-        vi.useRealTimers();
         feed(entryOf({ type: "workflow", workflow: { isOwner: true }, name: "before" }));
 
         // No view child yet: entering edit mode must not throw.
@@ -653,7 +647,6 @@ describe("ListItemComponent", () => {
 
         const input = { value: "before", focus: vi.fn(), setSelectionRange: vi.fn() };
         (component as any).nameInput = { nativeElement: input };
-        component.onEditName();
 
         // The focus is scheduled on a task the component owns; run it directly rather than
         // waiting on a timer.
@@ -801,7 +794,6 @@ describe("ListItemComponent", () => {
 
     afterEach(() => {
       fixture.destroy();
-      vi.restoreAllMocks();
     });
 
     it("renames through the inline input, confirming on blur and on enter", () => {
@@ -861,7 +853,6 @@ describe("ListItemComponent", () => {
     });
 
     it("tracks hover over the row", () => {
-      render();
       const row = q("div[nz-row]");
 
       row.triggerEventHandler("mouseenter", null);

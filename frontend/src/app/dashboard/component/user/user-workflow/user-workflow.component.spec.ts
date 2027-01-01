@@ -137,9 +137,6 @@ describe("SavedWorkflowSectionComponent", () => {
     fixture = TestBed.createComponent(UserWorkflowComponent);
     component = fixture.componentInstance;
     component.filters = TestBed.createComponent(FiltersComponent).componentInstance;
-    component.filters.masterFilterList = [];
-    component.filters.selectedMtime = [];
-    component.filters.selectedMtime = [];
     component.searchResultsComponent = TestBed.createComponent(SearchResultsComponent).componentInstance;
     fixture.detectChanges();
   });
@@ -156,7 +153,6 @@ describe("SavedWorkflowSectionComponent", () => {
     expect(component.searchResultsComponent.loading).toBe(false);
     const SortedCase = component.searchResultsComponent.entries.map(workflow => workflow.name);
     expect(SortedCase).toEqual(["workflow 1", "workflow 2", "workflow 3", "workflow 4", "workflow 5"]);
-    console.log("Master Filter List:", component.filters.masterFilterList);
 
     expect(component.filters.masterFilterList).toEqual([]);
   });
@@ -1228,11 +1224,6 @@ describe("SavedWorkflowSectionComponent", () => {
       component.searchResultsComponent.entries = entries;
     };
 
-    afterEach(() => {
-      vi.restoreAllMocks();
-      localStorage.removeItem(VIEW_MODE_KEY);
-    });
-
     describe("deleteWorkflow", () => {
       it("deletes an entry with a wid, removes it from the results, and cleans up its pod notebook", () => {
         const persist = TestBed.inject(WorkflowPersistService) as any;
@@ -1420,7 +1411,6 @@ describe("SavedWorkflowSectionComponent", () => {
           .mockImplementation(() => undefined as any);
         const content = testWorkflowContent([]);
         const file = new File([JSON.stringify(content)], "wf.json");
-        setEntries([]);
 
         const result = await firstValueFrom(component.onClickUploadExistingWorkflowFromLocal(file as any));
 
@@ -1438,7 +1428,6 @@ describe("SavedWorkflowSectionComponent", () => {
         vi.spyOn(TestBed.inject(NotificationService), "success").mockImplementation(() => undefined as any);
         const content = testWorkflowContent([]);
         const file = new File([JSON.stringify({ ...content, defaultView: "FORM" })], "form-wf.json");
-        setEntries([]);
 
         await firstValueFrom(component.onClickUploadExistingWorkflowFromLocal(file as any));
 
@@ -1568,12 +1557,6 @@ describe("SavedWorkflowSectionComponent", () => {
         }
       }
 
-      afterEach(() => {
-        vi.unstubAllGlobals();
-        vi.restoreAllMocks();
-        localStorage.removeItem(VIEW_MODE_KEY);
-      });
-
       describe("view-child getters", () => {
         it("searchResultsComponent getter throws before the view is initialized", () => {
           (component as any)._searchResultsComponent = undefined;
@@ -1628,17 +1611,6 @@ describe("SavedWorkflowSectionComponent", () => {
       });
 
       describe("onClickCreateNewWorkflowFromDashboard", () => {
-        it("navigates to the created workflow", () => {
-          const router = TestBed.inject(Router);
-          const navigateSpy = vi.spyOn(router, "navigate").mockResolvedValue(true);
-          const persist = TestBed.inject(WorkflowPersistService) as any;
-          persist.createWorkflow = vi.fn().mockReturnValue(of({ workflow: { wid: 55 } }));
-
-          component.onClickCreateNewWorkflowFromDashboard();
-
-          expect(navigateSpy).toHaveBeenCalledWith([USER_WORKSPACE, 55]);
-        });
-
         it("notifies an error and does not navigate when creation returns no wid", () => {
           const persist = TestBed.inject(WorkflowPersistService) as any;
           persist.createWorkflow = vi.fn().mockReturnValue(of({ workflow: { wid: undefined } }));
@@ -1680,7 +1652,6 @@ describe("SavedWorkflowSectionComponent", () => {
           const persist = TestBed.inject(WorkflowPersistService) as any;
           persist.duplicateWorkflow = vi.fn().mockReturnValue(of([makeDashboardWorkflow(201, "dup")]));
           persist.getSizes = vi.fn().mockReturnValue(of({ 201: 4096 }));
-          setEntries([]);
 
           await component.onClickDuplicateWorkflow(makeEntry(5, "orig"));
 
@@ -1697,7 +1668,6 @@ describe("SavedWorkflowSectionComponent", () => {
           const searchService = TestBed.inject(SearchService) as any;
           const getUserInfoSpy = vi.spyOn(searchService, "getUserInfo");
           component.currentUid = undefined;
-          setEntries([]);
 
           await component.onClickDuplicateWorkflow(makeEntry(5, "orig"));
 
@@ -1714,7 +1684,6 @@ describe("SavedWorkflowSectionComponent", () => {
             .mockReturnValue(of([{ ...makeDashboardWorkflow(205, "na"), ownerId: 2 }]));
           const searchService = TestBed.inject(SearchService) as any;
           searchService.getUserInfo = vi.fn().mockReturnValue(of({ 2: { userName: "NoAvatar" } }));
-          setEntries([]);
 
           await component.onClickDuplicateWorkflow(makeEntry(5, "orig"));
 
@@ -1737,7 +1706,6 @@ describe("SavedWorkflowSectionComponent", () => {
           persist.duplicateWorkflow = vi.fn().mockReturnValue(throwError(() => ({ error: "dup error" })));
           const alertSpy = vi.spyOn(window, "alert").mockImplementation(() => {});
           vi.spyOn(console, "log").mockImplementation(() => {});
-          setEntries([]);
 
           await component.onClickDuplicateWorkflow(makeEntry(5, "orig"));
 
@@ -1824,13 +1792,8 @@ describe("SavedWorkflowSectionComponent", () => {
     });
 
     describe("template rendering", () => {
-      const VIEW_MODE_KEY = "texera.userWorkflow.viewMode";
       const q = (selector: string) => fixture.debugElement.query(By.css(selector));
 
-      afterEach(() => {
-        vi.restoreAllMocks();
-        localStorage.removeItem(VIEW_MODE_KEY);
-      });
       // The multi-select toolbar only renders when at least one entry is checked.
       // Clone a real fixture entry (preserving its prototype) so the rendered
       // search-results can display it, and flip `checked` on the copy so the shared

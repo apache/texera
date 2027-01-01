@@ -590,11 +590,10 @@ describe("HubWorkflowDetailComponent", () => {
 describe("HubWorkflowDetailComponent rendered with its real children", () => {
   let fixture: ComponentFixture<HubWorkflowDetailComponent>;
   // goBack() chains .catch() onto the navigation result, so this has to be a real promise.
-  let renderedRouter: { navigateByUrl: ReturnType<typeof vi.fn>; navigate: ReturnType<typeof vi.fn> };
+  let renderedRouter: { navigateByUrl: ReturnType<typeof vi.fn> };
 
   function render(opts: { isHub: boolean; viewCount?: number; likeCount?: number }): void {
-    renderedRouter = { navigateByUrl: vi.fn().mockResolvedValue(true), navigate: vi.fn().mockResolvedValue(true) };
-    TestBed.resetTestingModule();
+    renderedRouter = { navigateByUrl: vi.fn().mockResolvedValue(true) };
     TestBed.configureTestingModule({
       imports: [
         HubWorkflowDetailComponent,
@@ -620,9 +619,6 @@ describe("HubWorkflowDetailComponent rendered with its real children", () => {
             getCounts: () => of([{ entityId: 5, entityType: EntityType.Workflow, counts: { like: opts.likeCount } }]),
             postView: () => of(opts.viewCount ?? 7),
             isLiked: () => of([]),
-            postLike: () => of(true),
-            postUnlike: () => of(true),
-            cloneWorkflow: () => of(99),
           },
         },
         {
@@ -635,7 +631,7 @@ describe("HubWorkflowDetailComponent rendered with its real children", () => {
             getWorkflowDescription: () => of("desc"),
           },
         },
-        { provide: NotificationService, useValue: { error: vi.fn(), success: vi.fn() } },
+        { provide: NotificationService, useValue: {} },
         { provide: UserService, useClass: StubUserService },
         ...commonTestProviders,
       ],

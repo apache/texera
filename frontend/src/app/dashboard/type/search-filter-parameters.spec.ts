@@ -63,7 +63,6 @@ describe("toQueryStrings", () => {
     filter.modifiedDateEnd = new Date(2024, 3, 10);
 
     const query = toQueryStrings([], filter);
-    vi.unstubAllEnvs();
 
     expect(query).toBe(
       "createDateStart=2024-01-15&createDateEnd=2024-02-20&modifiedDateStart=2024-03-05&modifiedDateEnd=2024-04-10"

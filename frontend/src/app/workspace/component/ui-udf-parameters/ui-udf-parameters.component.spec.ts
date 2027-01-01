@@ -743,13 +743,11 @@ describe("UiUdfParametersComponent", () => {
     // different reason, so the card asks the execute service (meng). The check sits in the method,
     // not only on the button, and the draft stays open.
     it("adds nothing on a card that is not editable, whoever calls: a reader's, or a writer's while a run is in flight", () => {
-      const control = new FormGroup({});
-      control.disable();
       (component as any).field = {
         model: [],
         fieldGroup: [],
         props: { operatorID: "op-form", disabled: true },
-        formControl: control,
+        formControl: new FormGroup({}),
       };
       fixture.detectChanges();
       expect(component.editable).toBe(false);
@@ -796,7 +794,6 @@ describe("UiUdfParametersComponent", () => {
 
   it("adds to the highlighted operator as well before formly has handed the widget its field", () => {
     (component as any).field = undefined;
-    component.draftVisible = true;
 
     component.addParameter({ value: "threshold" } as HTMLInputElement, "double");
 
@@ -950,7 +947,6 @@ describe("UiUdfParametersComponent", () => {
     });
 
     it("adds the parameter with the type chosen in the draft select when the confirm button is clicked", () => {
-      setField({ model: [], fieldGroup: [] });
       component.draftVisible = true;
       fixture.detectChanges();
 
@@ -968,7 +964,6 @@ describe("UiUdfParametersComponent", () => {
     });
 
     it("closes the draft row without adding anything when the cancel button is clicked", () => {
-      setField({ model: [], fieldGroup: [] });
       component.draftVisible = true;
       fixture.detectChanges();
 
@@ -985,7 +980,6 @@ describe("UiUdfParametersComponent", () => {
     });
 
     it("adds the parameter on Enter and closes the draft row on Escape", () => {
-      setField({ model: [], fieldGroup: [] });
       component.draftVisible = true;
       fixture.detectChanges();
 
@@ -1089,7 +1083,6 @@ describe("UiUdfParametersComponent", () => {
 
     it("hides the add-parameter button while the workflow may not be modified", () => {
       workflowActionServiceMock.checkWorkflowModificationEnabled.mockReturnValue(false);
-      setField({ model: [], fieldGroup: [] });
 
       fixture.detectChanges();
 

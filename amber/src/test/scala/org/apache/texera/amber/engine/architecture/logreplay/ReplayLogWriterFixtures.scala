@@ -154,7 +154,7 @@ object ReplayLogWriterFixtures {
   /**
     * `AsyncReplayLogWriter.terminate()` blocks on an untimed
     * `CompletableFuture.get()` that is only completed at the very end of
-    * `run()`. amber suites are strictly serial (`Tags.limit(Tags.Test, 1)`), so
+    * `run()`. amber suites are strictly serial (`Test / parallelExecution := false`), so
     * a writer that never finishes would hang the whole module build rather than
     * fail one test. Run the shutdown on a daemon thread and bound the wait, so a
     * wedge surfaces as an ordinary failed assertion instead.

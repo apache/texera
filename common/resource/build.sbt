@@ -22,27 +22,6 @@ name := "resource"
 
 enablePlugins(JavaAppPackaging)
 
-// Enable semanticdb for Scalafix
-ThisBuild / semanticdbEnabled := true
-ThisBuild / semanticdbVersion := scalafixSemanticdb.revision
-
-// Manage dependency conflicts by always using the latest revision
-ThisBuild / conflictManager := ConflictManager.latestRevision
-
-// Restrict parallel execution of tests to avoid conflicts
-Global / concurrentRestrictions += Tags.limit(Tags.Test, 1)
-
-/////////////////////////////////////////////////////////////////////////////
-// Compiler Options
-/////////////////////////////////////////////////////////////////////////////
-
-// Scala compiler options
-Compile / scalacOptions ++= Seq(
-  "-feature",                       // Check feature warnings
-  "-deprecation",                   // Check deprecation warnings
-  "-Ywarn-unused:imports"           // Check for unused imports
-)
-
 /////////////////////////////////////////////////////////////////////////////
 // Dependencies
 /////////////////////////////////////////////////////////////////////////////
@@ -53,4 +32,11 @@ libraryDependencies ++= Seq(
   "jakarta.annotation" % "jakarta.annotation-api" % "2.1.1", // @PermitAll on shared REST resources
   "org.scalatest" %% "scalatest" % "3.2.15" % Test,          // ScalaTest (for unit tests)
   "org.glassfish.jersey.core" % "jersey-common" % "3.0.12" % Test // JAX-RS runtime, so tests can build a ForbiddenException
+)
+
+// For ServiceRunBehaviors, which the tests of the services reuse
+libraryDependencies ++= Seq(
+  // The Environment and Bootstrap of a service. Without Logback, which logs at DEBUG by default.
+  "io.dropwizard" % "dropwizard-core" % "4.0.7" % Test exclude("ch.qos.logback", "logback-classic"),
+  "org.mockito" % "mockito-core" % "5.4.0" % Test            // for mocking the Environment
 )

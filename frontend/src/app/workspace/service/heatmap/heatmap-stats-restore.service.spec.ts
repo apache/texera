@@ -37,14 +37,12 @@ function makeExecution(overrides: Partial<WorkflowExecutionsEntry>): WorkflowExe
     vId: 1,
     cuId: 7,
     whId: null,
-    sId: 0,
     userName: "user",
     avatar: "",
     name: "run",
     startingTime: 1_000,
     completionTime: 2_000,
     status: 3, // Completed
-    result: "",
     bookmarked: false,
     logLocation: "",
     ...overrides,
@@ -77,7 +75,6 @@ describe("HeatmapStatsRestoreService", () => {
   let statisticsUpdates: Subject<Record<string, never>>;
 
   beforeEach(() => {
-    localStorage.clear();
     // Default arrangement: overlay persisted on, a saved workflow, no live run.
     savePersistedHeatmapView(HeatmapView.Runtime);
 
@@ -110,8 +107,6 @@ describe("HeatmapStatsRestoreService", () => {
     });
     service = TestBed.inject(HeatmapStatsRestoreService);
   });
-
-  afterEach(() => localStorage.clear());
 
   it("fetches the latest run and feeds the mapped statistics into WorkflowStatusService", () => {
     service.restoreLatestRunStatistics().subscribe();

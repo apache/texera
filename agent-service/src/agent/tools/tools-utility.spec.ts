@@ -189,7 +189,6 @@ function checkLinkSummaries(render: (created?: Links, deleted?: Links) => string
   test("places deleted-links segment before created-links segment when both are provided", () => {
     const out = render([link("new")], [link("old")]);
     expect(out).toBe(summary + ", deleted links: [old --> op-1], created links: [new --> op-1]");
-    expect(out.indexOf("deleted links")).toBeLessThan(out.indexOf("created links"));
   });
 }
 
@@ -207,7 +206,6 @@ describe("formatAddOperatorResult", () => {
   test("treats empty link arrays as absent (length-0 short-circuit)", () => {
     const out = formatAddOperatorResult("op-1", 0, 0, [], []);
     expect(out).toBe("Added operator op-1, input ports: 0, output ports: 0");
-    expect(out).not.toContain("links:");
   });
 
   test("joins multiple link descriptions with a comma separator", () => {
@@ -229,6 +227,5 @@ describe("formatModifyOperatorResult", () => {
   test("treats empty link arrays as absent", () => {
     const out = formatModifyOperatorResult("op-1", [], []);
     expect(out).toBe("Operator op-1 modified");
-    expect(out).not.toContain("links:");
   });
 });

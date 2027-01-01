@@ -36,7 +36,6 @@ describe("UserService", () => {
   let config: GuiConfigService;
 
   beforeEach(() => {
-    AuthService.removeAccessToken();
     TestBed.configureTestingModule({
       imports: [HttpClientTestingModule],
       providers: [UserService, { provide: AuthService, useClass: StubAuthService }, ...commonTestProviders],
