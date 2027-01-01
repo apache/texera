@@ -32,8 +32,7 @@ export interface ApiRequest {
   body: unknown;
 }
 
-// What a new Texera answers to the request that every page sends. The setting is the one that the app reads, with its
-// default in common/config/src/main/resources/default.conf.
+// The answer to the request that every page sends, with the default favicon from default.conf.
 const defaultAnswers: Record<string, unknown> = {
   "GET /config/settings/public": { favicon: "assets/logos/favicon-32x32.png" },
 };

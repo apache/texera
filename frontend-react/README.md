@@ -115,6 +115,7 @@ const datasets = await api.get<DashboardDataset[]>("/dataset/list");
 await api.post("/dataset/update/name", { did: 1, name: "Iris" });
 ```
 
+- **Loading data for a page.** A page that shows data loads it with a query, as [Load backend state](#load-backend-state) shows.
 - **Requests.** The methods are `api.get(path)`, `api.post(path, body)`, `api.put(path, body)` and `api.delete(path)`. Each sends the request to `/api` followed by `path`, with the token of the signed-in user, as the Angular frontend does. Query parameters are part of `path`, with their values encoded by `encodeURIComponent()`. The `body` is an object, which goes out as JSON.
 - **Only JSON.** Some endpoints answer in plain text, such as `/gmail/sender/email`. `api` cannot read those: it throws a `SyntaxError`, not an `HttpError`.
 - **Errors.** An error answer throws an `HttpError`, which has the HTTP `status` and the backend's `message`.
@@ -130,17 +131,23 @@ Backend state is the data that a page loads from the backend, such as the datase
 
    ```ts
    // src/lib/datasets.ts
+   import { queryOptions } from "@tanstack/react-query";
+   import { api } from "@/lib/api";
+
    export const datasetsQuery = queryOptions({
      queryKey: ["dataset", "list"],
      queryFn: () => api.get<DashboardDataset[]>("/dataset/list"),
    });
    ```
 
-   `queryFn` loads the data, and `queryKey` is the name under which TanStack Query keeps it.
+   `queryFn` loads the data, and `queryKey` is the name under which TanStack Query keeps it. `DashboardDataset` is a type that you write in the same file, with the fields that the page reads.
 
 2. **Read it in a component.** `useQuery` gives the component the kept data. The first component that asks for the data starts the request:
 
    ```tsx
+   import { useQuery } from "@tanstack/react-query";
+   import { datasetsQuery } from "@/lib/datasets";
+
    function DatasetsPage() {
      const { data: datasets, error } = useQuery(datasetsQuery);
      if (datasets) return <h1>{datasets.length} datasets</h1>;
@@ -149,20 +156,24 @@ Backend state is the data that a page loads from the backend, such as the datase
    }
    ```
 
-3. **Load it again after a change.** `useMutation` sends the change. Once it succeeds, `invalidateQueries` loads the datasets again, and every component shows the new ones:
+3. **Load it again after a change.** `useMutation` sends the change. Once it succeeds, `invalidateQueries` marks every query whose key starts with `"dataset"` as out of date: the list, and each single dataset. Those on the page load again, and every component shows the new name:
 
    ```tsx
+   import { useMutation, useQueryClient } from "@tanstack/react-query";
+   import { Button } from "@/components/ui/button";
+   import { api } from "@/lib/api";
+
    function RenameButton() {
      const queryClient = useQueryClient();
      const rename = useMutation({
        mutationFn: (name: string) => api.post("/dataset/update/name", { did: 1, name }),
-       onSuccess: () => queryClient.invalidateQueries(datasetsQuery),
+       onSuccess: () => queryClient.invalidateQueries({ queryKey: ["dataset"] }),
      });
      return <Button onClick={() => rename.mutate("Iris")}>Rename</Button>;
    }
    ```
 
-- **One dataset.** A query that needs a parameter is a function, and `queryKey` holds the parameter. Without it, all datasets share one copy, and a page shows the wrong one:
+- **One dataset.** A query that needs a parameter is a function. Its `queryKey` holds the parameter, because datasets with the same key would share one copy:
 
   ```ts
   export const datasetQuery = (did: number) =>
@@ -172,9 +183,9 @@ Backend state is the data that a page loads from the backend, such as the datase
     });
   ```
 
-- **No second copy.** Do not put `data` into `useState`. That copy would stay old after a change.
-- **Failed requests.** A failed request is not repeated, and `error` says why it failed. A change has its own, here `rename.error`. When a later load fails, `data` still holds the last answer, so check `data` before `error`.
-- **Later loads.** TanStack Query also loads the data again when another component starts to show it, and when the user comes back to the browser tab. A query with `staleTime: Infinity`, such as `publicSettingsQuery` in `src/lib/settings.ts`, does so only after a change.
+- **No second copy.** Do not put `data` into `useState`: that copy stays old after a change. The only exception is a form, which keeps the draft that the user is editing.
+- **Failed requests.** A failed request is not repeated. `error` says why a load failed, and `rename.error` why the change failed. When a later load fails, `data` still holds the last answer, so check `data` before `error`.
+- **Later loads.** TanStack Query also loads the data again when another component starts to show it, and when the network comes back. A query with `staleTime: Infinity`, such as `publicSettingsQuery` in `src/lib/settings.ts`, does neither while it has the data. Coming back to the browser tab does not load the data again, as in Angular, unless the query sets `refetchOnWindowFocus: true`.
 - **Other state.** State that belongs in the address, such as a search or a page number, is a search parameter of the route. The rest, such as whether a dialog is open, is React state in the component. There is no global store.
 
 ## Add a test
@@ -197,7 +208,7 @@ describe("DatasetsPage", () => {
 
 - **Open a page.** `openApp("/datasets")` opens the whole app at that page, as a browser would.
 - **Sign in.** `signIn()` from `@/testing/sign-in` signs a test user in. Call it before `openApp`. `signIn({ sub: "Grace Hopper" })` sets the user's name, and `signIn({ role: "ADMIN" })` signs in an admin.
-- **Backend.** No test reaches a server: a fake backend in `@/testing/fake-api` answers the requests to `/api`. It has an answer for the site settings, which every page loads. Give it the other answers with `fakeApi()` before `openApp`, and read what the app sent with `apiRequests()`. A request that it has no answer for fails the test.
+- **Backend.** No test reaches a server: a fake backend in `@/testing/fake-api` answers the requests to `/api`. It has an answer for the site settings, which every page loads. Give it the other answers with `fakeApi()` before `openApp`, and read what the app sent with `apiRequests()`, which also lists the request for the settings. A request that it has no answer for fails the test.
 
   ```tsx
   fakeApi({

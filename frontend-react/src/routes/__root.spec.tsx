@@ -17,7 +17,7 @@
  * under the License.
  */
 
-import { screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { fakeApi } from "@/testing/fake-api";
 import { openApp, withBase } from "@/testing/open-app";
@@ -26,17 +26,22 @@ const favicon = () => document.querySelector("link[rel=icon]");
 
 describe("the root route", () => {
   it("gives every page the favicon that an admin sets", async () => {
-    fakeApi({ "GET /config/settings/public": { favicon: "data:image/png;base64,iVBORw0KGgo=" } });
-    openApp("/");
+    fakeApi({ "GET /config/settings/public": { favicon: "assets/logos/logo.png" } });
+    openApp("/no/such/page");
 
-    await waitFor(() => expect(favicon()).toHaveAttribute("href", "data:image/png;base64,iVBORw0KGgo="));
+    const address = `${window.location.origin}/assets/logos/logo.png`;
+    await waitFor(() => expect(favicon()).toHaveAttribute("href", address));
   });
 
   it("shows a page without a favicon when the settings cannot be loaded", async () => {
     fakeApi({ "GET /config/settings/public": new Response(null, { status: 500 }) });
     openApp("/");
 
-    expect(await screen.findByText("Welcome to the experimental React UI.")).toBeVisible();
+    await screen.findByText("Welcome to the experimental React UI.");
+    // The page shows before the answer arrives, so wait for the answer too.
+    await act(() => new Promise(resolve => setTimeout(resolve, 20)));
+
+    expect(screen.getByText("Welcome to the experimental React UI.")).toBeVisible();
     expect(favicon()).toBeNull();
   });
 

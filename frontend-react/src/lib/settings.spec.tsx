@@ -25,40 +25,40 @@ import { apiRequests, fakeApi } from "@/testing/fake-api";
 import { withBase } from "@/testing/open-app";
 import { imageAddress, publicSettingsQuery } from "./settings";
 
-/** Shows one of the settings. Such a component does not know which others show the settings too. */
-function AboutTab() {
+/** Shows one of the settings. */
+function FaviconSetting() {
   const { data: settings } = useQuery(publicSettingsQuery);
-  return <p>About: {settings?.about_enabled}</p>;
+  return <p>Favicon: {settings?.favicon}</p>;
 }
 
 describe("the public settings", () => {
   it("are loaded once per page load, also for a component that shows them later", async () => {
-    fakeApi({ "GET /config/settings/public": { about_enabled: "true" } });
-    const { rerender } = render(<AboutTab key="first" />, { wrapper: createAppRouter().options.Wrap });
-    await screen.findByText("About: true");
+    fakeApi({ "GET /config/settings/public": { favicon: "old.png" } });
+    const { rerender } = render(<FaviconSetting key="first" />, { wrapper: createAppRouter().options.Wrap });
+    await screen.findByText("Favicon: old.png");
 
-    rerender(<AboutTab key="later" />);
+    rerender(<FaviconSetting key="later" />);
 
-    expect(screen.getByText("About: true")).toBeVisible();
+    expect(screen.getByText("Favicon: old.png")).toBeVisible();
     expect(apiRequests()).toHaveLength(1);
   });
 
   it("are loaded again after a save, for every component that shows them", async () => {
-    fakeApi({ "GET /config/settings/public": { about_enabled: "true" } });
+    fakeApi({ "GET /config/settings/public": { favicon: "old.png" } });
     const { Wrap, context } = createAppRouter().options;
     render(
       <>
-        <AboutTab />
-        <AboutTab />
+        <FaviconSetting />
+        <FaviconSetting />
       </>,
       { wrapper: Wrap }
     );
-    expect(await screen.findAllByText("About: true")).toHaveLength(2);
+    expect(await screen.findAllByText("Favicon: old.png")).toHaveLength(2);
 
-    fakeApi({ "GET /config/settings/public": { about_enabled: "false" } });
+    fakeApi({ "GET /config/settings/public": { favicon: "new.png" } });
     await context.queryClient.invalidateQueries(publicSettingsQuery);
 
-    expect(await screen.findAllByText("About: false")).toHaveLength(2);
+    expect(await screen.findAllByText("Favicon: new.png")).toHaveLength(2);
     expect(apiRequests()).toHaveLength(2);
   });
 

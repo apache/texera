@@ -18,7 +18,7 @@
  */
 
 import { useQuery } from "@tanstack/react-query";
-import { renderHook, waitFor } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { api } from "@/lib/api";
 import { apiRequests, fakeApi } from "@/testing/fake-api";
@@ -33,6 +33,21 @@ describe("createAppRouter", () => {
     });
 
     await waitFor(() => expect(result.current.error).toMatchObject({ status: 403 }));
+    expect(apiRequests()).toHaveLength(1);
+  });
+
+  it("does not load data again when the user comes back to the browser tab", async () => {
+    fakeApi({ "GET /dataset/1": { name: "Iris" } });
+    const { result } = renderHook(() => useQuery({ queryKey: ["dataset", 1], queryFn: () => api.get("/dataset/1") }), {
+      wrapper: createAppRouter().options.Wrap,
+    });
+    await waitFor(() => expect(result.current.data).toEqual({ name: "Iris" }));
+
+    // The browser sends this event when the tab is shown again.
+    window.dispatchEvent(new Event("visibilitychange"));
+    // A request would start a moment later.
+    await act(() => new Promise(resolve => setTimeout(resolve, 20)));
+
     expect(apiRequests()).toHaveLength(1);
   });
 });
