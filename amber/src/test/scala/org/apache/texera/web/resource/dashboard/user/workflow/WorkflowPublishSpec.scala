@@ -523,6 +523,34 @@ class WorkflowPublishSpec
     statusOf(wid).hasUnpublishedChanges shouldBe false
   }
 
+  it should "report no unpublished changes when the operators come back in another order" in {
+    // A restore replays the version's patches and can hand the same operators and links back in
+    // another order. The same set is the same graph.
+    val wid = createWorkflow("reorder_is_not_an_edit")
+    edit(
+      wid,
+      """{"operators":[{"operatorID":"a"},{"operatorID":"b"}],"links":[{"linkID":"x"},{"linkID":"y"}]}"""
+    )
+    publishPinned(wid)
+
+    edit(
+      wid,
+      """{"operators":[{"operatorID":"b"},{"operatorID":"a"}],"links":[{"linkID":"y"},{"linkID":"x"}]}"""
+    )
+
+    statusOf(wid).hasUnpublishedChanges shouldBe false
+  }
+
+  it should "still report an operator that is gone as an unpublished change" in {
+    val wid = createWorkflow("removal_is_an_edit")
+    edit(wid, """{"operators":[{"operatorID":"a"},{"operatorID":"b"}],"links":[]}""")
+    publishPinned(wid)
+
+    edit(wid, """{"operators":[{"operatorID":"b"}],"links":[]}""")
+
+    statusOf(wid).hasUnpublishedChanges shouldBe true
+  }
+
   it should "not report a take-down as unpinned while an unpin is in flight" in {
     // The mirror of the pin case: dropping a pin on a workflow that /private has just taken down
     // used to answer "unpinned, following latest" about something no longer on show.

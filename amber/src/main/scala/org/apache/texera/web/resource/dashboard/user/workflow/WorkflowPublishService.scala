@@ -31,7 +31,7 @@ import org.jooq.{Condition, DSLContext}
 
 import java.sql.Timestamp
 import javax.ws.rs.{BadRequestException, NotFoundException}
-import scala.jdk.CollectionConverters.CollectionHasAsScala
+import scala.jdk.CollectionConverters.{CollectionHasAsScala, IterableHasAsScala, IteratorHasAsScala}
 import scala.util.Try
 
 /**
@@ -70,11 +70,27 @@ object WorkflowPublishService extends LazyLogging {
   /**
     * Whether two workflow contents describe the same graph. Compared as parsed trees, because the
     * two blobs travel by different routes and the same graph can come back with its whitespace or
-    * key order rearranged -- reporting that as an edit the public cannot see would be an alarm the
-    * author cannot clear.
+    * key order rearranged; and with the top-level lists -- operators, links -- as sets, because a
+    * restore replays the version's patches and can hand the same operators back in another order.
+    * Reporting either as an edit the public cannot see would be an alarm the author cannot clear.
     */
   private def sameContent(a: String, b: String): Boolean =
-    a == b || Try(objectMapper.readTree(a) == objectMapper.readTree(b)).getOrElse(false)
+    a == b || Try(partsOf(a) == partsOf(b)).getOrElse(false)
+
+  /** The content's top-level parts, each list taken as a set; anything but an object is itself. */
+  private def partsOf(content: String): Any = {
+    val tree = objectMapper.readTree(content)
+    if (!tree.isObject) tree
+    else
+      tree
+        .fields()
+        .asScala
+        .map(part =>
+          part.getKey -> (if (part.getValue.isArray) part.getValue.asScala.toSet
+                          else part.getValue)
+        )
+        .toMap
+  }
 
   /** The workflow, or a 404. */
   private def requireWorkflow(wid: Integer): Workflow =
@@ -279,8 +295,8 @@ object WorkflowPublishService extends LazyLogging {
 
   /**
     * Every field of the copy, so that a rename the public cannot see is held back exactly as an edit
-    * to the graph is. Content is compared as a tree: a restore can rearrange whitespace, and calling
-    * that drift alarms nobody.
+    * to the graph is. Content is compared as a graph: a restore can rearrange whitespace, key order
+    * and the order of the operators and links, and calling that drift alarms nobody.
     */
   private def differs(public: PublicCopy, working: PublicCopy): Boolean =
     public.name != working.name ||
