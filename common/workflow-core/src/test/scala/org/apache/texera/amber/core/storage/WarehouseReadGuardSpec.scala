@@ -65,9 +65,9 @@ class WarehouseReadGuardSpec extends AnyFlatSpec with Matchers {
       WarehouseReadGuard.assertReadable(uri("/wh/a%2Fb/wid/1/eid/2/result"), enabled = false)
   }
 
-  it should "refuse with a typed exception callers can let through their catch-alls" in {
-    // SyncExecutionResource degrades other failures into empty results; the kill-switch
-    // refusal is typed so it can be rethrown there instead of vanishing (#6930).
+  it should "refuse with a typed exception callers can tell from a missing result" in {
+    // The result service answers 404 for a missing result and 503 for this refusal, so the
+    // kill switch never reads as lost data (#6930).
     a[WarehouseUnavailableException] should be thrownBy
       WarehouseReadGuard.assertReadable(
         uri("/wh/user-7-mybucket/wid/1/eid/2/result"),

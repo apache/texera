@@ -32,6 +32,7 @@ export const EnvSchema = z.object({
   LLM_ENDPOINT: z.string().url().default("http://localhost:9096"),
   WORKFLOW_COMPILING_SERVICE_ENDPOINT: z.string().url().default("http://localhost:9090"),
   WORKFLOW_EXECUTION_SERVICE_ENDPOINT: z.string().url().default("http://localhost:8085"),
+  RESULT_SERVICE_ENDPOINT: z.string().url().default("http://localhost:9102"),
   EXECUTION_ENDPOINT_TEMPLATE: z.string().optional(),
 
   // The secret the dashboard service signs login tokens with (HS256). The same

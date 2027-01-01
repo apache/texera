@@ -126,11 +126,8 @@ class ClusterListenerSpec
   /**
     * Runs `body` with a live listener and stops it afterwards.
     *
-    * Stopping matters: a listener left running stays subscribed and keeps iterating
-    * `SessionState.getAllSessionStates` on every membership event. That registry is a plain
-    * unsynchronised mutable.HashMap, so a leftover listener from an earlier case will throw
-    * ConcurrentModificationException the moment a later case registers a session. (Observed - an
-    * earlier draft of this suite failed exactly that way.)
+    * Stopping matters: a listener left running stays subscribed, so on every membership event it
+    * also pushes to the sessions that later cases register.
     */
   private def withListener[A](body: ActorRef => A): A = {
     val listener = system.actorOf(Props[ClusterListener]())
@@ -162,8 +159,8 @@ class ClusterListenerSpec
   }
 
   it should "recompute the node count and push it to every open session on a membership event" in {
-    // Register the session BEFORE the listener exists, so nothing mutates the registry while a
-    // listener is iterating it (see withListener's note), and remove it after the listener stops.
+    // Register the session BEFORE the listener exists, so that it is told of the first event too, and
+    // remove it after the listener stops.
     withSession { sentFrames =>
       // Restore the sentinel in a local finally, not just in afterAll: amber runs suites
       // concurrently in one JVM, so a sibling reading this global should not be able to observe -1

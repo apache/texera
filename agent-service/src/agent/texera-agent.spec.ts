@@ -23,7 +23,14 @@ import { buildSystemPrompt } from "./prompts";
 import { AgentState, INITIAL_STEP_ID, type ReActStep } from "../types/agent";
 import { MockLanguageModelV4 } from "ai/test";
 import { WorkflowSystemMetadata } from "./util/workflow-system-metadata";
-import { OperatorState, type OperatorExecutionSummary, type Tuple } from "../types/execution";
+import {
+  OperatorState,
+  WorkflowExecutionState,
+  type OperatorExecutionSummary,
+  type Tuple,
+  type WorkflowExecutionSummary,
+} from "../types/execution";
+import * as workflowExecutionModule from "../api/workflow-execution";
 import { getSkills, type Skill } from "./skills";
 
 /**
@@ -538,6 +545,8 @@ const srcOp = (id: string, props: Record<string, any> = {}) => ({
  */
 let fetchSpy: any;
 let urls: string[];
+/** The same tripwire for executing a workflow on a computing unit, which only delegate mode does. */
+let executeWorkflowSpy: any;
 
 beforeEach(() => {
   urls = [];
@@ -545,11 +554,15 @@ beforeEach(() => {
     urls.push(String(u));
     throw new Error("unexpected fetch");
   }) as any);
+  executeWorkflowSpy = spyOn(workflowExecutionModule, "executeWorkflow").mockRejectedValue(
+    new Error("unexpected execution")
+  );
 });
 afterEach(() => {
   // Destroy before restoring the spy — destruction is what cancels a pending auto-persist.
   for (const agent of liveAgents.splice(0)) agent.destroy();
   fetchSpy.mockRestore();
+  executeWorkflowSpy.mockRestore();
 });
 
 describe("initialize", () => {
@@ -1672,8 +1685,11 @@ describe("delegate mode", () => {
     },
   });
 
-  /** Routes each backend call the agent makes to a canned body, and records the URL. */
-  function dispatch(execBody: any, seed: any = srcOp("op-1")) {
+  /**
+   * Routes each backend call the agent makes to a canned body and records the URL, and makes every
+   * execution on the computing unit end as given.
+   */
+  function dispatch(execution: WorkflowExecutionSummary, seed: any = srcOp("op-1")) {
     fetchSpy.mockImplementation((async (u: any) => {
       const url = String(u);
       urls.push(url);
@@ -1681,27 +1697,16 @@ describe("delegate mode", () => {
         return { ok: true, json: async () => ({ operatorOutputSchemas: {}, operatorErrors: {} }) } as any;
       if (url.includes("/api/workflow/persist")) return { ok: true, json: async () => wfBody([]) } as any;
       if (url.includes("/api/workflow/")) return { ok: true, json: async () => wfBody([seed]) } as any;
-      return { ok: true, json: async () => execBody } as any;
+      throw new Error(`unexpected fetch: ${url}`);
     }) as any);
+    executeWorkflowSpy.mockResolvedValue(execution);
   }
 
-  /** A completed run in the backend's legacy sync-execution wire shape, which
-   *  `adaptLegacySyncExecutionResult` validates and converts into OperatorExecutionSummary values.
-   *  The field is `operators`, not `operatorResults`: a body the schema rejects is recorded as a
-   *  FAILED result, so the tests below check the adapted state and not only the step key. */
-  const okExec = {
-    success: true,
-    state: "Completed",
-    operators: {
-      "op-1": {
-        state: "Completed",
-        inputTuples: 0,
-        outputTuples: 1,
-        resultMode: "table",
-        totalRowCount: 1,
-        result: [{ z: 9 }],
-      },
-    },
+  /** A completed execution in which op-1 gave one row. */
+  const okExec: WorkflowExecutionSummary = {
+    state: WorkflowExecutionState.COMPLETED,
+    operators: { "op-1": completedSummary([{ z: "9" }]) },
+    errors: [],
   };
 
   test("compiles with the delegating user's token (compile service is JWT-protected)", async () => {
@@ -1768,7 +1773,12 @@ describe("delegate mode", () => {
       await agent.sendMessage("modify it");
       const steps = agent.getAllSteps();
       // The tool call is the only thing that executes the operator: nothing executes it again after the step.
-      expect(urls.filter(u => u.includes("/api/execution/7/0/run"))).toHaveLength(1);
+      expect(executeWorkflowSpy).toHaveBeenCalledTimes(1);
+      expect(executeWorkflowSpy.mock.calls[0][0]).toMatchObject({
+        workflowId: 7,
+        computingUnitId: 0,
+        userToken: "tok",
+      });
       // The call changed the workflow, so its result is filed under the step that made the call.
       const entry = agent.getWorkflowResultState().get("op-1");
       expect(entry?.stepId).toBe(steps[1].id);
@@ -1825,7 +1835,7 @@ describe("delegate mode", () => {
     agent.setDelegateConfig({ userToken: "tok", workflowId: 7, workflowName: "w" });
     agent.getWorkflowResultState().set("op-1", INITIAL_STEP_ID, completedSummary([{ z: 9 }]));
     await agent.sendMessage("what was the result?");
-    expect(urls.filter(u => u.includes("/api/execution/"))).toEqual([]);
+    expect(executeWorkflowSpy).not.toHaveBeenCalled();
     expect(agent.getAllSteps()[1].toolResults?.[0].output).toBe(
       "Latest result of operator op-1:\nOutput table shape: (1, 1)\n\tz\n0\t9"
     );
@@ -1834,12 +1844,10 @@ describe("delegate mode", () => {
   test("a turn stopped while the changed operator executes keeps the change and ends as stopped", async () => {
     let agent!: TexeraAgent;
     dispatch(okExec);
-    const routed = fetchSpy.getMockImplementation()!;
-    fetchSpy.mockImplementation((async (u: any, init?: RequestInit) => {
-      if (!String(u).includes("/api/execution/")) return routed(u, init);
+    executeWorkflowSpy.mockImplementation(async () => {
       agent.stop();
       throw Object.assign(new Error("The operation was aborted."), { name: "AbortError" });
-    }) as any);
+    });
     const vSpy = spyOn(WorkflowSystemMetadata.getInstance(), "validateOperatorProperties").mockReturnValue({
       isValid: true,
     } as any);
@@ -1869,19 +1877,18 @@ describe("delegate mode", () => {
   test("destroying the agent while the changed operator executes aborts the execution", async () => {
     let agent!: TexeraAgent;
     dispatch(okExec);
-    const routed = fetchSpy.getMockImplementation()!;
-    // The execution request hangs until its signal aborts, so the run ends only if destroy()
-    // reaches the in-flight request.
-    fetchSpy.mockImplementation((async (u: any, init?: RequestInit) => {
-      if (!String(u).includes("/api/execution/")) return routed(u, init);
-      urls.push(String(u));
-      setTimeout(() => agent.destroy(), 0);
-      return new Promise((_, reject) =>
-        init?.signal?.addEventListener("abort", () =>
-          reject(Object.assign(new Error("The operation was aborted."), { name: "AbortError" }))
-        )
-      );
-    }) as any);
+    // The execution hangs until its signal aborts, so the run ends only if destroy()
+    // reaches the execution in flight.
+    executeWorkflowSpy.mockImplementation(
+      (_address: unknown, _request: unknown, options: { abortSignal?: AbortSignal }) => {
+        setTimeout(() => agent.destroy(), 0);
+        return new Promise((_, reject) =>
+          options.abortSignal?.addEventListener("abort", () =>
+            reject(Object.assign(new Error("The operation was aborted."), { name: "AbortError" }))
+          )
+        );
+      }
+    );
     const vSpy = spyOn(WorkflowSystemMetadata.getInstance(), "validateOperatorProperties").mockReturnValue({
       isValid: true,
     } as any);
@@ -1892,7 +1899,7 @@ describe("delegate mode", () => {
       const res = await agent.sendMessage("modify it");
       expect(res.stopped).toBe(true);
       expect(model.doGenerateCalls).toHaveLength(1);
-      expect(urls.filter(u => u.includes("/api/execution/"))).toHaveLength(1);
+      expect(executeWorkflowSpy).toHaveBeenCalledTimes(1);
     } finally {
       vSpy.mockRestore();
     }
@@ -1935,7 +1942,7 @@ describe("delegate mode", () => {
       agent.setDelegateConfig({ userToken: "tok", workflowId: 7, workflowName: "w" });
       await agent.sendMessage("run it");
       const steps = agent.getAllSteps();
-      expect(urls.filter(u => u.includes("/api/execution/")).length).toBe(1);
+      expect(executeWorkflowSpy).toHaveBeenCalledTimes(1);
       expect(agent.getWorkflowResultState().get("op-1")?.stepId).toBe(steps[0].id);
     } finally {
       vSpy.mockRestore();
@@ -1957,7 +1964,7 @@ describe("delegate mode", () => {
         { type: "error-text", value: expect.stringContaining("Invalid input for tool modifyOperator") },
       ],
     ]);
-    expect(urls.some(u => u.includes("/api/execution/"))).toBe(false);
+    expect(executeWorkflowSpy).not.toHaveBeenCalled();
   });
 
   test("a rejected modification suppresses the follow-up execution", async () => {
@@ -1985,7 +1992,7 @@ describe("delegate mode", () => {
       await agent.sendMessage("bad props");
       const step = agent.getAllSteps()[1];
       expect(String(step.toolResults?.[0]?.output)).toStartWith("[ERROR]");
-      expect(urls.some(u => u.includes("/api/execution/"))).toBe(false);
+      expect(executeWorkflowSpy).not.toHaveBeenCalled();
     } finally {
       // The swap must be undone even on a failed assertion, or the stub metadata leaks into
       // every later test that touches the singleton.

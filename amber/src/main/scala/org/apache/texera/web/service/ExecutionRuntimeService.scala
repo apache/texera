@@ -108,7 +108,9 @@ class ExecutionRuntimeService(
     client.shutdown()
     stateStore.statsStore.updateState(stats => stats.withEndTimeStamp(System.currentTimeMillis()))
     stateStore.metadataStore.updateState(metadataStore =>
-      updateWorkflowState(KILLED, metadataStore)
+      // A failed run stays FAILED. The update still frees its slot, now that the engine stopped.
+      if (metadataStore.state == FAILED) metadataStore
+      else updateWorkflowState(KILLED, metadataStore)
     )
   }))
 

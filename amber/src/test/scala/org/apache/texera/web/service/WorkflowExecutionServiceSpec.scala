@@ -21,6 +21,8 @@ package org.apache.texera.web.service
 
 import com.google.protobuf.timestamp.Timestamp
 import io.reactivex.rxjava3.disposables.Disposable
+import io.reactivex.rxjava3.plugins.RxJavaPlugins
+import io.reactivex.rxjava3.schedulers.TestScheduler
 import org.apache.pekko.actor.ActorSystem
 import org.apache.pekko.testkit.TestKit
 import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
@@ -30,6 +32,7 @@ import org.apache.texera.amber.core.workflowruntimestate.WorkflowFatalError
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.WorkflowAggregatedState.{
   COMPLETED,
   FAILED,
+  READY,
   RUNNING
 }
 import org.apache.texera.amber.operator.source.scan.csv.CSVScanSourceOpDesc
@@ -41,7 +44,7 @@ import org.apache.texera.web.model.websocket.event.{
   WorkflowStateEvent
 }
 import org.apache.texera.common.compiler.model.LogicalPlanPojo
-import org.apache.texera.web.model.websocket.request.WorkflowExecuteRequest
+import org.apache.texera.web.model.websocket.request.{WorkflowExecuteRequest, WorkflowKillRequest}
 import org.apache.texera.web.storage.ExecutionStateStore
 import org.apache.texera.web.storage.ExecutionStateStore.updateWorkflowState
 import org.scalatest.BeforeAndAfterAll
@@ -50,6 +53,7 @@ import org.scalatest.matchers.should.Matchers
 
 import java.net.URI
 import java.time.Instant
+import java.util.concurrent.TimeUnit
 import scala.collection.mutable
 import scala.collection.mutable.ListBuffer
 
@@ -69,13 +73,12 @@ import scala.collection.mutable.ListBuffer
   *
   *   - `executeWorkflow`'s compilation-failure arm, driven for real (not simulated
   *     through `errorHandler`) with a CSV scan that has no file selected -- the
-  *     recipe `SyncExecutionResourceSpec` establishes and `WorkflowServiceSpec`
-  *     reuses. Compilation rejects it inside `LogicalPlan.resolveScanSourceOpFileName`
-  *     before `FileResolver` is reached, so no storage is involved, and the early
-  *     `return` stops the method before `ComputingUnitMaster.createAmberRuntime`,
-  *     which would build an `AmberClient` on `AmberRuntime.actorSystem` -- null
-  *     outside a started coordinator, and whatever another suite left behind inside
-  *     the shared serial JVM.
+  *     recipe `WorkflowServiceSpec` reuses. Compilation rejects it inside
+  *     `LogicalPlan.resolveScanSourceOpFileName` before `FileResolver` is reached,
+  *     so no storage is involved, and the early `return` stops the method before
+  *     `ComputingUnitMaster.createAmberRuntime`, which would build an `AmberClient`
+  *     on `AmberRuntime.actorSystem` -- null outside a started coordinator, and
+  *     whatever another suite left behind inside the shared serial JVM.
   *
   *   - `unsubscribeAll`, the session-teardown contract. This is what makes the
   *     suite carry a TestKit `ActorSystem` and `MockTexeraDB`: the method walks the
@@ -169,7 +172,8 @@ class WorkflowExecutionServiceSpec
       logicalPlan: LogicalPlanPojo =
         LogicalPlanPojo(List.empty, List.empty, List.empty, List.empty),
       settings: WorkflowSettings = WorkflowSettings(),
-      releaseSlot: () => Unit = () => ()
+      releaseSlot: () => Unit = () => (),
+      timeoutSeconds: Option[Int] = None
   ): WorkflowExecutionService = {
     val request = WorkflowExecuteRequest(
       executionName = "test",
@@ -179,7 +183,8 @@ class WorkflowExecutionServiceSpec
       workflowSettings = settings,
       emailNotificationEnabled = false,
       computingUnitId = 0,
-      warehouseId = None
+      warehouseId = None,
+      timeoutSeconds = timeoutSeconds
     )
     new WorkflowExecutionService(
       null,
@@ -484,6 +489,37 @@ class WorkflowExecutionServiceSpec
     store.metadataStore.updateState(_.withState(COMPLETED))
     service.hasEnded shouldBe true
     client.dispose()
+  }
+
+  it should "kill a run at its request's time limit, unless the run has ended or was torn down" in {
+    val clock = new TestScheduler
+    RxJavaPlugins.setComputationSchedulerHandler(_ => clock)
+    try {
+      val killed = mutable.ArrayBuffer.empty[String]
+      def run(name: String, timeoutSeconds: Option[Int]): WorkflowExecutionService = {
+        val service = buildService(new ExecutionStateStore(), timeoutSeconds = timeoutSeconds)
+        service.wsInput.subscribe((_: WorkflowKillRequest, _) => killed += name)
+        service
+      }
+      val limited = run("limited", timeoutSeconds = Some(60))
+      val unlimited = run("unlimited", timeoutSeconds = None)
+      val ended = run("ended", timeoutSeconds = Some(60))
+      val tornDown = run("torn down", timeoutSeconds = Some(60))
+
+      // Setting a run up, such as clearing the results of the run before, takes none of its time.
+      clock.advanceTimeBy(60, TimeUnit.SECONDS)
+      Seq(limited, unlimited, ended, tornDown).foreach(
+        _.executionStateStore.metadataStore.updateState(_.withState(READY))
+      )
+      limited.executionStateStore.metadataStore.updateState(_.withState(RUNNING))
+      ended.executionStateStore.metadataStore.updateState(_.withState(COMPLETED))
+      tornDown.unsubscribeAll()
+
+      clock.advanceTimeBy(59, TimeUnit.SECONDS)
+      killed shouldBe empty
+      clock.advanceTimeBy(1, TimeUnit.SECONDS)
+      killed shouldBe Seq("limited")
+    } finally RxJavaPlugins.setComputationSchedulerHandler(null)
   }
 
   it should "leave a never-started execution alone on teardown" in {

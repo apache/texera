@@ -36,7 +36,8 @@ import org.apache.texera.web.model.websocket.response.{
   HeartBeatResponse,
   ModifyLogicCompletedEvent,
   ModifyLogicResponse,
-  RegionUpdateEvent
+  RegionUpdateEvent,
+  WorkflowExecuteResponse
 }
 import org.apache.texera.web.service.ExecutionResultService.{
   PaginationMode,
@@ -76,12 +77,14 @@ import java.time.Instant
   * `PythonExpressionEvaluateResponse`,
   * `WorkerAssignmentUpdateEvent`, `ModifyLogicResponse`, `ModifyLogicCompletedEvent`,
   * `ExecutionDurationUpdateEvent`, `ClusterStatusUpdateEvent`, `RegionUpdateEvent`,
-  * `RegionStateEvent` and `WorkflowQueuedEvent`. Renaming a Scala event class compiles fine on both sides and
+  * `RegionStateEvent`, `WorkflowQueuedEvent` and `WorkflowExecuteResponse`. Renaming a Scala event
+  * class compiles fine on both sides and
   * silently drops the corresponding UI update -- that is what this spec guards.
   *
-  * Deliberate asymmetry: events are tested SERIALIZE-first. Six live event classes
+  * Deliberate asymmetry: events are tested SERIALIZE-first. Seven live event classes
   * (`ExecutionDurationUpdateEvent`, `RegionStateEvent`, `ModifyLogicCompletedEvent`,
-  * `ClusterStatusUpdateEvent`, `RegionUpdateEvent`, `WorkflowQueuedEvent`) are NOT listed in `@JsonSubTypes`.
+  * `ClusterStatusUpdateEvent`, `RegionUpdateEvent`, `WorkflowQueuedEvent`,
+  * `WorkflowExecuteResponse`) are NOT listed in `@JsonSubTypes`.
   * They serialize correctly through the simple-name fallback, but `typeFromId` cannot
   * resolve them, so a blanket read-back loop would throw `InvalidTypeIdException`.
   * That is harmless today because those events are outbound only -- and it is pinned
@@ -167,8 +170,9 @@ class TexeraWebSocketEventSpec extends AnyFlatSpec with Matchers {
     * Live events with a real producer that are NOT in `@JsonSubTypes`. The producers are
     * `ExecutionStatsService` (duration), `RegionExecutionManager` (region state),
     * `ExecutionReconfigurationService` (modify-logic completed), `ClusterListener` /
-    * `WorkflowWebsocketResource` (cluster status), `Coordinator` (region update) and
-    * `WorkflowService` (a run's place in the computing unit's queue).
+    * `WorkflowWebsocketResource` (cluster status, the answer to an execute request),
+    * `Coordinator` (region update) and `WorkflowService` (a run's place in the computing unit's
+    * queue).
     */
   private val outboundOnlyEvents: List[(String, TexeraWebSocketEvent)] = List(
     "ExecutionDurationUpdateEvent" -> ExecutionDurationUpdateEvent(1234L, isRunning = true),
@@ -176,7 +180,8 @@ class TexeraWebSocketEventSpec extends AnyFlatSpec with Matchers {
     "ModifyLogicCompletedEvent" -> ModifyLogicCompletedEvent(List("op-22")),
     "ClusterStatusUpdateEvent" -> ClusterStatusUpdateEvent(23),
     "RegionUpdateEvent" -> RegionUpdateEvent(List((24L, List("op-25")))),
-    "WorkflowQueuedEvent" -> WorkflowQueuedEvent(26)
+    "WorkflowQueuedEvent" -> WorkflowQueuedEvent(26),
+    "WorkflowExecuteResponse" -> WorkflowExecuteResponse(Some(27L), "")
   )
 
   // The backend's registered set, spelled out rather than derived so a class rename
@@ -235,7 +240,7 @@ class TexeraWebSocketEventSpec extends AnyFlatSpec with Matchers {
     }
   }
 
-  // Deliberately NOT asserted: that these six fail to deserialize through the base
+  // Deliberately NOT asserted: that these seven fail to deserialize through the base
   // trait. They do today (InvalidTypeIdException, since @JsonSubTypes has no entry
   // for them), but nothing in main ever reads an event back — the consumer is
   // TypeScript — so pinning the failure would only make a future maintainer's
@@ -263,6 +268,17 @@ class TexeraWebSocketEventSpec extends AnyFlatSpec with Matchers {
           objectMapper.readValue(write(event), classOf[TexeraWebSocketEvent]) shouldBe event
         }
     }
+  }
+
+  "WorkflowExecuteResponse" should "carry the id of a started run's execution, and no id for a run that never starts" in {
+    // The agent service (workflow-websocket.ts) tells the two apart by whether the id is there.
+    val started = objectMapper.readTree(write(WorkflowExecuteResponse(Some(57L), "")))
+    started.get("executionId").isIntegralNumber shouldBe true
+    started.get("executionId").asLong() shouldBe 57L
+
+    val refused = objectMapper.readTree(write(WorkflowExecuteResponse(None, "no write access")))
+    refused.has("executionId") shouldBe false
+    refused.get("errorMessage").asText() shouldBe "no write access"
   }
 
   "WebResultUpdateEvent" should "emit empty maps rather than omitting the keys" in {

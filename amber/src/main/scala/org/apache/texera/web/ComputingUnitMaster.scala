@@ -19,6 +19,7 @@
 
 package org.apache.texera.web
 
+import com.fasterxml.jackson.module.scala.DefaultScalaModule
 import com.typesafe.scalalogging.LazyLogging
 import io.dropwizard.Configuration
 import io.dropwizard.configuration.{EnvironmentVariableSubstitutor, SubstitutingSourceProvider}
@@ -39,18 +40,14 @@ import org.apache.texera.amber.engine.common.client.AmberClient
 import org.apache.texera.amber.engine.common.storage.SequentialRecordStorage
 import org.apache.texera.amber.engine.common.{AmberRuntime, Utils}
 import org.apache.texera.amber.util.JSONUtils.objectMapper
-import org.apache.texera.amber.util.{JSONUtils, ObjectMapperUtils}
+import org.apache.texera.amber.util.ObjectMapperUtils
 import org.apache.commons.jcs3.access.exception.InvalidArgumentException
 import org.apache.texera.auth.SessionUser
 import org.apache.texera.dao.SqlServer
 import org.apache.texera.dao.jooq.generated.tables.pojos.WorkflowExecutions
 import org.apache.texera.web.auth.JwtAuth.setupJwtAuth
 import org.apache.texera.web.resource.dashboard.user.workflow.WorkflowExecutionsResource
-import org.apache.texera.web.resource.{
-  SyncExecutionResource,
-  WebsocketPayloadSizeTuner,
-  WorkflowWebsocketResource
-}
+import org.apache.texera.web.resource.{WebsocketPayloadSizeTuner, WorkflowWebsocketResource}
 import org.apache.texera.web.service.ExecutionsMetadataPersistService
 import org.eclipse.jetty.server.session.SessionHandler
 import org.eclipse.jetty.servlet.FilterHolder
@@ -133,8 +130,8 @@ class ComputingUnitMaster extends io.dropwizard.Application[Configuration] with 
         classOf[PveWebsocketResource]
       )
     )
-    // register the modules that parse workflows (SyncExecutionResource) to dropwizard's mapper
-    JSONUtils.registerWorkflowModules(bootstrap.getObjectMapper)
+    // register scala module to dropwizard default object mapper
+    bootstrap.getObjectMapper.registerModule(DefaultScalaModule)
   }
 
   override def run(configuration: Configuration, environment: Environment): Unit = {
@@ -202,7 +199,6 @@ class ComputingUnitMaster extends io.dropwizard.Application[Configuration] with 
     }
 
     environment.jersey.register(classOf[WorkflowExecutionsResource])
-    environment.jersey.register(classOf[SyncExecutionResource])
 
     // Route request logs through SLF4J, controlled by TEXERA_SERVICE_LOG_LEVEL.
     // TODO: replace with RequestLoggingFilter.register() from common/auth once Dropwizard is upgraded to 4.x

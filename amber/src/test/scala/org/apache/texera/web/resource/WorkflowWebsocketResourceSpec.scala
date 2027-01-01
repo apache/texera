@@ -23,7 +23,7 @@ import com.fasterxml.jackson.databind.exc.InvalidTypeIdException
 import com.google.protobuf.timestamp.Timestamp
 import org.apache.texera.amber.clustering.ClusterListener
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType}
-import org.apache.texera.amber.core.virtualidentity.WorkflowIdentity
+import org.apache.texera.amber.core.virtualidentity.{ExecutionIdentity, WorkflowIdentity}
 import org.apache.texera.amber.core.workflow.WorkflowContext
 import org.apache.texera.amber.core.workflowruntimestate.FatalErrorType.{
   COMPILATION_ERROR,
@@ -76,7 +76,7 @@ import io.reactivex.rxjava3.disposables.Disposable
 import java.net.URI
 import java.time.Instant
 import java.util.UUID
-import java.util.concurrent.{CompletableFuture, ConcurrentLinkedQueue, Future => JFuture}
+import java.util.concurrent.{ConcurrentLinkedQueue, Future => JFuture}
 import javax.websocket.{RemoteEndpoint, Session}
 import scala.collection.mutable.ArrayBuffer
 import scala.jdk.CollectionConverters.{
@@ -104,6 +104,9 @@ import scala.jdk.CollectionConverters.{
   *     INSIDE the guarded region, so an unparseable frame is reported through that same mapper
   *     rather than escaping un-mapped with the client told nothing; both of the mapper's routing
   *     arms are asserted for a parse failure as well as for a handler failure.
+  *   - the answer to a `WorkflowExecuteRequest`. The events of a run go to every session and name no
+  *     run, so this answer is all that tells a sender which run is its own. It must come for every
+  *     such request, exactly once: a sender without one waits until it gives up.
   *   - the three-state distinction every execution-scoped arm has to make: no workflow, a workflow
   *     with no execution yet, and a live execution. `executionService` is a `BehaviorSubject`
   *     created without an initial value, so `getValue` is null until one is published, and reading
@@ -283,9 +286,9 @@ class WorkflowWebsocketResourceSpec
     }
     override def disconnect(): Unit = ()
 
-    override def cancelQueuedExecution(run: Option[CompletableFuture[Unit]]): Boolean = {
+    override def cancelQueuedExecution(): Boolean = {
       beforeCancel()
-      super.cancelQueuedExecution(run)
+      super.cancelQueuedExecution()
     }
 
     override def initExecutionService(
@@ -367,10 +370,13 @@ class WorkflowWebsocketResourceSpec
     * With `engineRunsOn`, it never counts as ended, like a run marked FAILED by a callback error
     * while its engine keeps running.
     */
-  private def newExecution(engineRunsOn: Boolean = false): WorkflowExecutionService =
+  private def newExecution(
+      engineRunsOn: Boolean = false,
+      executionId: Long = 1L
+  ): WorkflowExecutionService =
     new WorkflowExecutionService(
       null,
-      new WorkflowContext(),
+      new WorkflowContext(executionId = ExecutionIdentity(executionId)),
       null,
       executeRequest,
       new ExecutionStateStore(),
@@ -461,6 +467,17 @@ class WorkflowWebsocketResourceSpec
       .flatMap(_.get("fatalErrors").elements().asScala)
       .map(_.get("message").asText())
 
+  /** The answers to execute requests: the id of the started run's execution, or why there is none. */
+  private def executeAnswers(sent: ArrayBuffer[String]): Seq[Either[String, Long]] =
+    sent.toSeq
+      .map(objectMapper.readTree)
+      .filter(_.get("type").asText() == "WorkflowExecuteResponse")
+      .map(answer =>
+        Option(answer.get("executionId"))
+          .map(_.asLong())
+          .toRight(answer.get("errorMessage").asText())
+      )
+
   /** The states sent, with a queued run as "Queued #<position>". */
   private def sentStates(sent: ArrayBuffer[String]): Seq[String] =
     sent.toSeq.map(objectMapper.readTree).collect {
@@ -495,7 +512,7 @@ class WorkflowWebsocketResourceSpec
     }
     ex.getMessage should include("write access")
 
-    sentTypes(sent) shouldBe Seq("WorkflowErrorEvent")
+    sentTypes(sent) shouldBe Seq("WorkflowErrorEvent", "WorkflowExecuteResponse")
     val errors = objectMapper.readTree(sent.head).get("fatalErrors")
     errors.size() shouldBe 1
     // Every mapped error is stamped COMPILATION_ERROR with a placeholder operator; the frontend's
@@ -520,7 +537,7 @@ class WorkflowWebsocketResourceSpec
     }
     ex.getMessage should include("workflow is not initialized")
 
-    sentTypes(sent) shouldBe Seq("WorkflowErrorEvent")
+    sentTypes(sent) shouldBe Seq("WorkflowErrorEvent", "WorkflowExecuteResponse")
     fatalErrorMessages(sent).head should include("workflow is not initialized")
   }
 
@@ -547,6 +564,93 @@ class WorkflowWebsocketResourceSpec
     // degrade every execution to anonymous.
     forwardedUser.map(_.getUid.intValue()) shouldBe Some(42)
     forwardedUri.toString should endWith("/wsapi/workflow-websocket")
+  }
+
+  // -- the answer to an execute request -----------------------------------------
+
+  it should "answer an execute request with the id of its execution, to the sender alone" in {
+    val workflow = new TestWorkflowService(9128L)
+    val (sender, senderSent) = mockSession(uid = Some(42))
+    val (other, otherSent) = mockSession(uid = Some(43))
+    attach(sender, PrivilegeEnum.WRITE, workflow)
+    attach(other, PrivilegeEnum.WRITE, workflow)
+    workflow.onStart = () => workflow.executionService.onNext(newExecution(executionId = 57L))
+
+    resource.myOnMsg(sender, frameOf(executeRequest))
+
+    // Last, so that what the sender got before it can be about another run, and what follows is
+    // about its own.
+    sentTypes(senderSent) shouldBe Seq("WorkflowStateEvent", "WorkflowExecuteResponse")
+    executeAnswers(senderSent) shouldBe Seq(Right(57L))
+    sentTypes(otherSent) shouldBe Seq("WorkflowStateEvent")
+  }
+
+  it should "answer the execute request of a run that waits in the queue only once it has started" in {
+    val full = new FullQueue
+    val (session, sent) = mockSession(uid = Some(42))
+    val workflow = new TestWorkflowService(9129L, full.queue)
+    workflow.onStart = () => workflow.executionService.onNext(newExecution(executionId = 57L))
+    attach(session, PrivilegeEnum.WRITE, workflow, Some(newExecution(executionId = 56L)))
+
+    resource.myOnMsg(session, frameOf(executeRequest))
+    executeAnswers(sent) shouldBe empty
+
+    full.releaseHolder()
+    executeAnswers(sent) shouldBe Seq(Right(57L))
+  }
+
+  it should "tell the sender of a waiting run that a newer run took its place" in {
+    // The sender would otherwise take the newer run for its own, and could kill it.
+    val full = new FullQueue
+    val workflow = new TestWorkflowService(9130L, full.queue)
+    val (first, firstSent) = mockSession(uid = Some(42))
+    val (second, secondSent) = mockSession(uid = Some(43))
+    attach(first, PrivilegeEnum.WRITE, workflow)
+    attach(second, PrivilegeEnum.WRITE, workflow)
+    workflow.onStart = () => workflow.executionService.onNext(newExecution(executionId = 57L))
+
+    resource.myOnMsg(first, frameOf(executeRequest))
+    new WorkflowWebsocketResource().myOnMsg(second, frameOf(executeRequest))
+    full.releaseHolder()
+
+    executeAnswers(firstSent) shouldBe Seq(Left("a newer run took this run's place"))
+    executeAnswers(secondSent) shouldBe Seq(Right(57L))
+  }
+
+  it should "tell the sender of a waiting run that it was stopped in the queue" in {
+    val full = new FullQueue
+    val workflow = new TestWorkflowService(9131L, full.queue)
+    val (submitter, submitterSent) = mockSession(uid = Some(42))
+    val (killer, _) = mockSession(uid = Some(43))
+    attach(submitter, PrivilegeEnum.WRITE, workflow)
+    attach(killer, PrivilegeEnum.WRITE, workflow)
+
+    resource.myOnMsg(submitter, frameOf(executeRequest))
+    new WorkflowWebsocketResource().myOnMsg(killer, frameOf(WorkflowKillRequest()))
+
+    executeAnswers(submitterSent) shouldBe
+      Seq(Left("the run was stopped while it waited in the queue"))
+  }
+
+  it should "answer an execute request it refuses, also one that cannot be read, with the reason" in {
+    val workflow = new TestWorkflowService(9132L)
+    val unreadable = """{"type":"WorkflowExecuteRequest","computingUnitId":"not a number"}"""
+    Seq(
+      (PrivilegeEnum.READ, frameOf(executeRequest), "write access"),
+      (PrivilegeEnum.WRITE, unreadable, "not a number")
+    ).foreach {
+      case (access, frame, reason) =>
+        withClue(s"$reason: ") {
+          val (session, sent) = mockSession(uid = Some(42))
+          attach(session, access, workflow)
+
+          intercept[Exception](resource.myOnMsg(session, frame))
+
+          executeAnswers(sent) should have size 1
+          executeAnswers(sent).head.left.getOrElse("") should include(reason)
+        }
+    }
+    workflow.initCalls shouldBe empty
   }
 
   // -- the default dispatch arm -------------------------------------------------
@@ -699,8 +803,12 @@ class WorkflowWebsocketResourceSpec
     noException should be thrownBy resource.myOnMsg(session, frameOf(executeRequest))
     full.releaseHolder()
 
-    sentTypes(sent) shouldBe
-      Seq("WorkflowQueuedEvent", "WorkflowStateEvent", "WorkflowErrorEvent")
+    sentTypes(sent) shouldBe Seq(
+      "WorkflowQueuedEvent",
+      "WorkflowStateEvent",
+      "WorkflowErrorEvent",
+      "WorkflowExecuteResponse"
+    )
     fatalErrorMessages(sent).head should include("failed while starting the execution")
   }
 
@@ -1057,8 +1165,8 @@ class WorkflowWebsocketResourceSpec
     // A real clock reading, not `Timestamp.defaultInstance` — the panel orders errors by this.
     compilationErrors.head.timestamp.seconds should be > 0L
 
-    // Nothing reaches the socket: this is the arm that replaces the WorkflowErrorEvent send.
-    sent shouldBe empty
+    // No WorkflowErrorEvent reaches the socket: this is the arm that replaces its send.
+    sentTypes(sent) shouldBe Seq("WorkflowExecuteResponse")
   }
 
   it should "report a failure on the socket when the execution was torn down" in {
@@ -1075,7 +1183,7 @@ class WorkflowWebsocketResourceSpec
     }
 
     execution.executionStateStore.metadataStore.getState.fatalErrors shouldBe empty
-    sentTypes(sent) shouldBe Seq("WorkflowErrorEvent")
+    sentTypes(sent) shouldBe Seq("WorkflowErrorEvent", "WorkflowExecuteResponse")
   }
 
   it should "report a failure on the socket when a start tore the execution down meanwhile" in {
@@ -1092,7 +1200,7 @@ class WorkflowWebsocketResourceSpec
     }
 
     execution.isTornDown shouldBe true
-    sentTypes(sent) shouldBe Seq("WorkflowErrorEvent")
+    sentTypes(sent) shouldBe Seq("WorkflowErrorEvent", "WorkflowExecuteResponse")
     fatalErrorMessages(sent).head should include("write access")
   }
 
@@ -1112,7 +1220,8 @@ class WorkflowWebsocketResourceSpec
     Seq(previous, published).foreach(
       _.executionStateStore.metadataStore.getState.fatalErrors shouldBe empty
     )
-    sentTypes(sent) shouldBe Seq("WorkflowStateEvent", "WorkflowErrorEvent")
+    sentTypes(sent) shouldBe
+      Seq("WorkflowStateEvent", "WorkflowErrorEvent", "WorkflowExecuteResponse")
     fatalErrorMessages(sent).head should include("failed while starting the execution")
   }
 

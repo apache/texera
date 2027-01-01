@@ -20,8 +20,12 @@
 package org.apache.texera.amber.error
 
 import org.apache.texera.amber.core.virtualidentity.ActorVirtualIdentity
-import org.apache.texera.amber.engine.architecture.rpc.controlcommands.ConsoleMessageType.ERROR
+import org.apache.texera.amber.engine.architecture.rpc.controlcommands.ConsoleMessageType.{
+  ERROR,
+  PRINT
+}
 import org.apache.texera.amber.engine.architecture.rpc.controlreturns.{ControlError, ErrorLanguage}
+import org.apache.texera.web.service.ConsoleMessageProcessor
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -68,7 +72,7 @@ class ErrorUtilsSpec extends AnyFlatSpec with Matchers {
     msg.source shouldBe "(Unknown Source)"
     msg.title shouldBe err.toString
     msg.msgType shouldBe ERROR
-    msg.message shouldBe ""
+    msg.message shouldBe err.toString
   }
 
   it should "encode the top stack frame as (file:line) when available" in {
@@ -79,6 +83,30 @@ class ErrorUtilsSpec extends AnyFlatSpec with Matchers {
     val msg = ErrorUtils.mkConsoleMessage(ActorVirtualIdentity("worker-A"), err)
     msg.source shouldBe "(Foo.scala:42)"
     msg.message should include("Foo.scala")
+  }
+
+  it should "carry the error whole in its message, beside the title that is cut for clients" in {
+    val err = new RuntimeException("not able to parse a value, " * 10)
+    val msg = ErrorUtils.mkConsoleMessage(ActorVirtualIdentity("worker-A"), err)
+
+    val sent = ConsoleMessageProcessor.processConsoleMessage(msg, displayLength = 100)
+    sent.title should endWith("...")
+    sent.message.linesIterator.next() shouldBe err.toString
+    sent.message.linesIterator.drop(1).toSeq shouldBe err.getStackTrace.map(_.toString).toSeq
+  }
+
+  // ----- mkPrintConsoleMessage -----
+
+  "mkPrintConsoleMessage" should "carry the line whole in its message, beside the title that is cut for clients" in {
+    val line = "WARNING: skipped 3 of 1000 rows: " + "a reason that goes on, " * 10
+    val msg = ErrorUtils.mkPrintConsoleMessage(ActorVirtualIdentity("worker-A"), line)
+    msg.workerId shouldBe "worker-A"
+    msg.msgType shouldBe PRINT
+    msg.title shouldBe line
+
+    val sent = ConsoleMessageProcessor.processConsoleMessage(msg, displayLength = 100)
+    sent.title should (startWith("WARNING: ") and endWith("..."))
+    sent.message shouldBe line
   }
 
   // ----- mkControlError -----

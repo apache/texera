@@ -38,5 +38,7 @@ case class WorkflowExecuteRequest(
     emailNotificationEnabled: Boolean,
     computingUnitId: Int,
     // The user_warehouse this run writes into; absent = the shared default warehouse.
-    warehouseId: Option[Int]
+    warehouseId: Option[Int],
+    // The run is killed once it has taken this long since its start; absent = it has no limit.
+    timeoutSeconds: Option[Int] = None
 ) extends TexeraWebSocketRequest

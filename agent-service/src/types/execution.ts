@@ -52,10 +52,11 @@ export enum OperatorState {
   UNKNOWN = "Unknown",
 }
 
-// Aggregated state of a whole workflow execution: the OperatorState values the
-// engine reports, plus agent-service execution outcomes.
+// State of a whole workflow execution: the engine's aggregated state, or QUEUED while the
+// computing unit keeps the execution in its queue, before the engine has it.
 export enum WorkflowExecutionState {
   UNINITIALIZED = "Uninitialized",
+  QUEUED = "Queued",
   READY = "Ready",
   RUNNING = "Running",
   PAUSING = "Pausing",
@@ -66,8 +67,6 @@ export enum WorkflowExecutionState {
   KILLED = "Killed",
   TERMINATED = "Terminated",
   UNKNOWN = "Unknown",
-  ERROR = "Error",
-  COMPILATION_FAILED = "CompilationFailed",
 }
 
 export enum ConsoleMessageType {
@@ -81,7 +80,10 @@ export enum ConsoleMessageType {
 // workerId/timestamp/source; this summary keeps only the fields consumed by agent-service.
 export interface ConsoleMessageSummary {
   readonly msgType: ConsoleMessageType;
+  // The computing unit cuts a long title, which then ends in "...".
   readonly title: string;
+  // The whole text of an operator's error or of a warning from the engine. Empty for a line that a
+  // UDF printed, which is in the title only.
   readonly message: string;
 }
 

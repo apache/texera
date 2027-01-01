@@ -235,9 +235,9 @@ class NetworkOutputBufferSpec extends AnyFlatSpec {
 
   // `batchSize <= 0` IS reachable from production today: the
   // workflow-settings UI restricts the value to `>= 1`, but
-  // `SyncExecutionResource` accepts `request.workflowSettings` directly
-  // from the API and the backend forwards `workflowSettings
-  // .dataTransferBatchSize` into `NetworkOutputBuffer` without
+  // the workflow websocket accepts `WorkflowExecuteRequest
+  // .workflowSettings` as the client sends it and the backend forwards
+  // its `dataTransferBatchSize` into `NetworkOutputBuffer` without
   // validating it. The reachable path is covered by a characterization
   // test (current lenient `>=` behavior — flush every tuple) plus a
   // pendingUntilFixed test pinning the desired hardening (rejection

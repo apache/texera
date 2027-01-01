@@ -120,7 +120,7 @@ import scala.jdk.CollectionConverters._
   * Three cases run `initExecutionService` end to end against `MockTexeraDB`: two for the
   * previous-run clean-up it performs before inserting the new execution row, and one for the
   * queue slot freed by a run that fails to compile. All three are steered into a
-  * compilation failure (a CSV scan with no file selected, the recipe `SyncExecutionResourceSpec`
+  * compilation failure (a CSV scan with no file selected, the recipe `WorkflowExecutionServiceSpec`
   * establishes) so the method stops inside `executeWorkflow` and never reaches
   * `ComputingUnitMaster.createAmberRuntime`, which builds an `AmberClient` on
   * `AmberRuntime.actorSystem` — null outside a started coordinator. That stopping point is
@@ -527,9 +527,10 @@ class WorkflowServiceSpec
   private def submit(
       service: WorkflowService,
       req: WorkflowExecuteRequest = emptyRequest,
-      userOpt: Option[User] = Some(executingUser)
+      userOpt: Option[User] = Some(executingUser),
+      onStarted: ExecutionIdentity => Unit = _ => ()
   ): CompletableFuture[Unit] =
-    service.submitExecution(req, userOpt, new URI("vfs:///session"))
+    service.submitExecution(req, userOpt, new URI("vfs:///session"), onStarted)
 
   /**
     * Reads `service`'s queue position on a new thread and returns once it is read. It is added to
@@ -1171,6 +1172,44 @@ class WorkflowServiceSpec
       "Initializing",
       "Started"
     )
+  }
+
+  it should "give the submitter its run's execution id before a newer run of its workflow starts" in {
+    // The events of a run do not name it. Told only after the newer run's Initializing, the
+    // submitter would take that run for its own.
+    val events = new ConcurrentLinkedQueue[TexeraWebSocketEvent]()
+    val tell = new Hold
+    val service = new UnfinishedRunWorkflowService(28L, TestQueues.unlimited())
+    service.connect(events.add(_))
+    val starter = TestQueues.inThread(
+      submit(
+        service,
+        onStarted = executionId => {
+          tell.here()
+          events.add(WorkflowStateEvent(s"Started ${executionId.id}"))
+        }
+      )
+    )
+    tell.awaitHeld()
+
+    val resubmitter = TestQueues.inThread(submit(service))
+    TestQueues.awaitWaiting(resubmitter)
+    tell.release()
+    TestQueues.joinAll(starter, resubmitter)
+    val executionId = WorkflowContext.DEFAULT_EXECUTION_ID.id
+    states(events.asScala) shouldBe Seq("Initializing", s"Started $executionId", "Initializing")
+  }
+
+  it should "keep a run going whose submitter is gone when it starts" in {
+    val (queue, _) = TestQueues.singleSlot()
+    val service = new UnfinishedRunWorkflowService(29L, queue)
+
+    val started =
+      submit(service, onStarted = _ => throw new IllegalStateException("the session is closed"))
+
+    started.isCompletedExceptionally shouldBe false
+    // The run still holds the only slot.
+    queue.submit(WorkflowIdentity(-5L))(_ => ()).isDone shouldBe false
   }
 
   it should "tell a start that fails with a CancellationException as a failure, not a kill" in {

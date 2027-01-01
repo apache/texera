@@ -49,6 +49,10 @@ object ErrorUtils {
     // If they didn't handle it, rethrow automatically
   }
 
+  /**
+    * Builds the ERROR console message of a failed operator. The message starts with the whole
+    * error, since a client gets a long title cut (`ConsoleMessageProcessor`).
+    */
   def mkConsoleMessage(actorId: ActorVirtualIdentity, err: Throwable): ConsoleMessage = {
     val source = if (err.getStackTrace.nonEmpty) {
       "(" + err.getStackTrace.head.getFileName + ":" + err.getStackTrace.head.getLineNumber + ")"
@@ -56,21 +60,21 @@ object ErrorUtils {
       "(Unknown Source)"
     }
     val title = err.toString
-    val message = err.getStackTrace.mkString("\n")
+    val message = (title +: err.getStackTrace).mkString("\n")
     ConsoleMessage(actorId.name, Timestamp(Instant.now), ERROR, source, title, message)
   }
 
   /**
     * Builds a PRINT console message carrying a plain informational/warning line (no
-    * stack trace). A title starting with "WARNING: " is collected into the `warnings`
-    * field of the sync-execution API (see SyncExecutionResource), so callers should
-    * keep that prefix intact.
+    * stack trace). The agent service shows a title starting with "WARNING: " to the agent
+    * as a warning about the operator's result, so callers should keep that prefix intact.
+    * The message has the line as well, since a client gets a long title cut.
     */
   def mkPrintConsoleMessage(
       actorId: ActorVirtualIdentity,
       title: String
   ): ConsoleMessage =
-    ConsoleMessage(actorId.name, Timestamp(Instant.now), PRINT, "", title, "")
+    ConsoleMessage(actorId.name, Timestamp(Instant.now), PRINT, "", title, message = title)
 
   def mkControlError(err: Throwable): ControlError = {
     // Format each stack trace element with "at " prefix

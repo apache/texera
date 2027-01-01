@@ -24,6 +24,7 @@ interface BackendConfig {
   modelsEndpoint: string;
   compileEndpoint: string;
   executionEndpoint: string;
+  resultEndpoint: string;
 }
 
 const currentConfig: BackendConfig = {
@@ -31,6 +32,7 @@ const currentConfig: BackendConfig = {
   modelsEndpoint: env.LLM_ENDPOINT,
   compileEndpoint: env.WORKFLOW_COMPILING_SERVICE_ENDPOINT,
   executionEndpoint: env.WORKFLOW_EXECUTION_SERVICE_ENDPOINT,
+  resultEndpoint: env.RESULT_SERVICE_ENDPOINT,
 };
 
 export function getBackendConfig(): BackendConfig {

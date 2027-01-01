@@ -23,7 +23,7 @@ import { fetchOperatorMetadata, getBackendConfig, type OperatorMetadata } from "
 const metadata: OperatorMetadata = { operators: [], groups: [] };
 
 describe("getBackendConfig", () => {
-  test("exposes the four service endpoints", () => {
+  test("exposes the five service endpoints", () => {
     const config = getBackendConfig();
 
     expect(Object.keys(config).sort()).toEqual([
@@ -31,6 +31,7 @@ describe("getBackendConfig", () => {
       "compileEndpoint",
       "executionEndpoint",
       "modelsEndpoint",
+      "resultEndpoint",
     ]);
   });
 

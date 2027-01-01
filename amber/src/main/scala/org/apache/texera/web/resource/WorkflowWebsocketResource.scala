@@ -33,13 +33,15 @@ import org.apache.texera.dao.jooq.generated.tables.pojos.User
 import org.apache.texera.web.model.websocket.event.{WorkflowErrorEvent, WorkflowStateEvent}
 import org.apache.texera.web.model.websocket.request._
 import org.apache.texera.web.model.websocket.response._
-import org.apache.texera.web.service.WorkflowService
+import org.apache.texera.web.service.{ExecutionQueue, WorkflowService}
 import org.apache.texera.web.{ServletAwareConfigurator, SessionState}
 
 import java.time.Instant
+import java.util.concurrent.CancellationException
 import javax.websocket._
 import javax.websocket.server.ServerEndpoint
 import scala.jdk.CollectionConverters.MapHasAsScala
+import scala.util.Try
 
 @ServerEndpoint(
   value = "/wsapi/workflow-websocket",
@@ -124,9 +126,20 @@ class WorkflowWebsocketResource extends LazyLogging {
             case Some(workflow) =>
               // The workflow broadcasts Queued or Initializing to every session; an invalid request
               // throws into the catch below.
-              synchronized {
-                workflow.submitExecution(workflowExecuteRequest, userOpt, session.getRequestURI)
+              val started = synchronized {
+                workflow.submitExecution(
+                  workflowExecuteRequest,
+                  userOpt,
+                  session.getRequestURI,
+                  onStarted = executionId =>
+                    sessionState.send(
+                      WorkflowExecuteResponse(Some(executionId.id), errorMessage = "")
+                    )
+                )
               }
+              started.exceptionally((error: Throwable) =>
+                sessionState.send(WorkflowExecuteResponse(executionId = None, whyNotStarted(error)))
+              )
             case None => throw new IllegalStateException("workflow is not initialized")
           }
         case _: WorkflowKillRequest if workflowStateOpt.exists(_.cancelQueuedExecution()) =>
@@ -178,8 +191,23 @@ class WorkflowWebsocketResource extends LazyLogging {
             )
           )
         }
+        if (isExecuteRequest(message)) {
+          sessionState.send(WorkflowExecuteResponse(executionId = None, err.toString))
+        }
         throw err
     }
 
   }
+
+  private def whyNotStarted(error: Throwable): String =
+    error match {
+      case replaced: ExecutionQueue.Replaced => replaced.getMessage
+      case _: CancellationException          => "the run was stopped while it waited in the queue"
+      case other                             => other.toString
+    }
+
+  /** Whether the frame is an execute request, including one the mapper cannot bind. */
+  private def isExecuteRequest(message: String): Boolean =
+    Try(objectMapper.readTree(message).path("type").asText()).toOption
+      .contains(classOf[WorkflowExecuteRequest].getSimpleName)
 }
