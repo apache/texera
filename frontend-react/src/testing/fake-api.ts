@@ -32,7 +32,14 @@ export interface ApiRequest {
   body: unknown;
 }
 
-let answers = new Map<string, unknown>();
+// The answers to the requests that every page sends, with the defaults from common/config/src/main/resources.
+const defaultAnswers: Record<string, unknown> = {
+  "GET /config/pre-login": { attributionEnabled: false },
+  "GET /config/gui": { warehouseEnabled: true },
+  "GET /config/settings/public": { favicon: "assets/logos/favicon-32x32.png" },
+};
+
+let answers = new Map(Object.entries(defaultAnswers));
 let requests: ApiRequest[] = [];
 let unanswered: string[] = [];
 
@@ -63,10 +70,10 @@ export function fakeFetch(address: string, { method = "GET", headers, body }: Re
   return Promise.resolve(answer instanceof Response ? answer.clone() : Response.json(answer));
 }
 
-/** Forgets the answers and the requests. Returns the requests that had no answer. */
+/** Restores the default answers and forgets the requests. Returns the requests that had no answer. */
 export function resetFakeApi(): string[] {
   const missed = unanswered;
-  answers = new Map();
+  answers = new Map(Object.entries(defaultAnswers));
   requests = [];
   unanswered = [];
   return missed;
