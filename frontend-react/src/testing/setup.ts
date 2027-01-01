@@ -25,6 +25,19 @@ import { fakeFetch, resetFakeApi } from "@/testing/fake-api";
 // Stub window.scrollTo because jsdom has no layout and TanStack Router scrolls on navigation.
 window.scrollTo = () => {};
 
+// jsdom has no matchMedia, which the sidebar reads to tell a narrow screen. Every test sees a wide screen.
+window.matchMedia = (query: string) =>
+  ({
+    matches: false,
+    media: query,
+    onchange: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    addListener: () => {},
+    removeListener: () => {},
+    dispatchEvent: () => false,
+  }) satisfies MediaQueryList;
+
 // jsdom cannot load another page. A test reads where code outside a route sent the browser from this mock, as in
 // expect(loadPage).toHaveBeenCalledWith("/about").
 vi.mock("@/lib/page-load", () => ({ loadPage: vi.fn() }));
@@ -34,13 +47,14 @@ beforeEach(() => {
   vi.stubGlobal("fetch", fakeFetch);
 });
 
-// Reset what a test may have changed: the rendered DOM, localStorage, the address, fake timers and the fake backend.
-// A request that the fake backend had no answer for fails the test.
+// Reset what a test may have changed: the rendered DOM, localStorage, the address, fake timers, spies and the
+// fake backend. A request that the fake backend had no answer for fails the test.
 afterEach(() => {
   cleanup();
   localStorage.clear();
   window.history.replaceState(null, "", "/");
   vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   const unanswered = resetFakeApi();
   if (unanswered.length > 0) {

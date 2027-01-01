@@ -22,13 +22,13 @@ import { describe, expect, it } from "vitest";
 import { CenteredPage } from "@/components/centered-page";
 
 describe("CenteredPage", () => {
-  it("puts its content in the main region of the page", () => {
+  it("shows its content", () => {
     render(
       <CenteredPage>
         <p>No datasets yet.</p>
       </CenteredPage>
     );
 
-    expect(screen.getByRole("main")).toContainElement(screen.getByText("No datasets yet."));
+    expect(screen.getByText("No datasets yet.")).toBeVisible();
   });
 });

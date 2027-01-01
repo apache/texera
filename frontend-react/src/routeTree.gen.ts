@@ -9,142 +9,191 @@
 // Additionally, you should also exclude this file from your linter and/or formatter to prevent it from being checked or modified.
 
 import { Route as rootRouteImport } from './routes/__root'
-import { Route as IndexRouteImport } from './routes/index'
-import { Route as AdminRouteRouteImport } from './routes/admin/route'
-import { Route as UserRouteRouteImport } from './routes/user/route'
-import { Route as AdminSplatRouteImport } from './routes/admin/$'
-import { Route as UserSplatRouteImport } from './routes/user/$'
+import { Route as DashboardRouteRouteImport } from './routes/_dashboard/route'
+import { Route as DashboardIndexRouteImport } from './routes/_dashboard/index'
+import { Route as DashboardSplatRouteImport } from './routes/_dashboard/$'
+import { Route as DashboardAdminRouteRouteImport } from './routes/_dashboard/admin/route'
+import { Route as DashboardUserRouteRouteImport } from './routes/_dashboard/user/route'
+import { Route as DashboardAdminSplatRouteImport } from './routes/_dashboard/admin/$'
+import { Route as DashboardUserSplatRouteImport } from './routes/_dashboard/user/$'
 
-const IndexRoute = IndexRouteImport.update({
+const DashboardRouteRoute = DashboardRouteRouteImport.update({
+  id: '/_dashboard',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DashboardIndexRoute = DashboardIndexRouteImport.update({
   id: '/',
   path: '/',
-  getParentRoute: () => rootRouteImport,
+  getParentRoute: () => DashboardRouteRoute,
 } as any)
-const AdminRouteRoute = AdminRouteRouteImport.update({
+const DashboardSplatRoute = DashboardSplatRouteImport.update({
+  id: '/$',
+  path: '/$',
+  getParentRoute: () => DashboardRouteRoute,
+} as any)
+const DashboardAdminRouteRoute = DashboardAdminRouteRouteImport.update({
   id: '/admin',
   path: '/admin',
-  getParentRoute: () => rootRouteImport,
+  getParentRoute: () => DashboardRouteRoute,
 } as any)
-const UserRouteRoute = UserRouteRouteImport.update({
+const DashboardUserRouteRoute = DashboardUserRouteRouteImport.update({
   id: '/user',
   path: '/user',
-  getParentRoute: () => rootRouteImport,
+  getParentRoute: () => DashboardRouteRoute,
 } as any)
-const AdminSplatRoute = AdminSplatRouteImport.update({
+const DashboardAdminSplatRoute = DashboardAdminSplatRouteImport.update({
   id: '/$',
   path: '/$',
-  getParentRoute: () => AdminRouteRoute,
+  getParentRoute: () => DashboardAdminRouteRoute,
 } as any)
-const UserSplatRoute = UserSplatRouteImport.update({
+const DashboardUserSplatRoute = DashboardUserSplatRouteImport.update({
   id: '/$',
   path: '/$',
-  getParentRoute: () => UserRouteRoute,
+  getParentRoute: () => DashboardUserRouteRoute,
 } as any)
 
 export interface FileRoutesByFullPath {
-  '/': typeof IndexRoute
-  '/admin': typeof AdminRouteRouteWithChildren
-  '/user': typeof UserRouteRouteWithChildren
-  '/admin/$': typeof AdminSplatRoute
-  '/user/$': typeof UserSplatRoute
+  '/': typeof DashboardIndexRoute
+  '/admin': typeof DashboardAdminRouteRouteWithChildren
+  '/user': typeof DashboardUserRouteRouteWithChildren
+  '/$': typeof DashboardSplatRoute
+  '/admin/$': typeof DashboardAdminSplatRoute
+  '/user/$': typeof DashboardUserSplatRoute
 }
 export interface FileRoutesByTo {
-  '/': typeof IndexRoute
-  '/admin': typeof AdminRouteRouteWithChildren
-  '/user': typeof UserRouteRouteWithChildren
-  '/admin/$': typeof AdminSplatRoute
-  '/user/$': typeof UserSplatRoute
+  '/admin': typeof DashboardAdminRouteRouteWithChildren
+  '/user': typeof DashboardUserRouteRouteWithChildren
+  '/$': typeof DashboardSplatRoute
+  '/': typeof DashboardIndexRoute
+  '/admin/$': typeof DashboardAdminSplatRoute
+  '/user/$': typeof DashboardUserSplatRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
-  '/': typeof IndexRoute
-  '/admin': typeof AdminRouteRouteWithChildren
-  '/user': typeof UserRouteRouteWithChildren
-  '/admin/$': typeof AdminSplatRoute
-  '/user/$': typeof UserSplatRoute
+  '/_dashboard': typeof DashboardRouteRouteWithChildren
+  '/_dashboard/admin': typeof DashboardAdminRouteRouteWithChildren
+  '/_dashboard/user': typeof DashboardUserRouteRouteWithChildren
+  '/_dashboard/$': typeof DashboardSplatRoute
+  '/_dashboard/': typeof DashboardIndexRoute
+  '/_dashboard/admin/$': typeof DashboardAdminSplatRoute
+  '/_dashboard/user/$': typeof DashboardUserSplatRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/admin' | '/user' | '/admin/$' | '/user/$'
+  fullPaths: '/' | '/admin' | '/user' | '/$' | '/admin/$' | '/user/$'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/admin' | '/user' | '/admin/$' | '/user/$'
-  id: '__root__' | '/' | '/admin' | '/user' | '/admin/$' | '/user/$'
+  to: '/admin' | '/user' | '/$' | '/' | '/admin/$' | '/user/$'
+  id:
+    | '__root__'
+    | '/_dashboard'
+    | '/_dashboard/admin'
+    | '/_dashboard/user'
+    | '/_dashboard/$'
+    | '/_dashboard/'
+    | '/_dashboard/admin/$'
+    | '/_dashboard/user/$'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
-  IndexRoute: typeof IndexRoute
-  AdminRouteRoute: typeof AdminRouteRouteWithChildren
-  UserRouteRoute: typeof UserRouteRouteWithChildren
+  DashboardRouteRoute: typeof DashboardRouteRouteWithChildren
 }
 
 declare module '@tanstack/react-router' {
   interface FileRoutesByPath {
-    '/': {
-      id: '/'
+    '/_dashboard': {
+      id: '/_dashboard'
+      path: ''
+      fullPath: '/'
+      preLoaderRoute: typeof DashboardRouteRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/_dashboard/': {
+      id: '/_dashboard/'
       path: '/'
       fullPath: '/'
-      preLoaderRoute: typeof IndexRouteImport
-      parentRoute: typeof rootRouteImport
+      preLoaderRoute: typeof DashboardIndexRouteImport
+      parentRoute: typeof DashboardRouteRoute
     }
-    '/admin': {
-      id: '/admin'
+    '/_dashboard/$': {
+      id: '/_dashboard/$'
+      path: '/$'
+      fullPath: '/$'
+      preLoaderRoute: typeof DashboardSplatRouteImport
+      parentRoute: typeof DashboardRouteRoute
+    }
+    '/_dashboard/admin': {
+      id: '/_dashboard/admin'
       path: '/admin'
       fullPath: '/admin'
-      preLoaderRoute: typeof AdminRouteRouteImport
-      parentRoute: typeof rootRouteImport
+      preLoaderRoute: typeof DashboardAdminRouteRouteImport
+      parentRoute: typeof DashboardRouteRoute
     }
-    '/user': {
-      id: '/user'
+    '/_dashboard/user': {
+      id: '/_dashboard/user'
       path: '/user'
       fullPath: '/user'
-      preLoaderRoute: typeof UserRouteRouteImport
-      parentRoute: typeof rootRouteImport
+      preLoaderRoute: typeof DashboardUserRouteRouteImport
+      parentRoute: typeof DashboardRouteRoute
     }
-    '/admin/$': {
-      id: '/admin/$'
+    '/_dashboard/admin/$': {
+      id: '/_dashboard/admin/$'
       path: '/$'
       fullPath: '/admin/$'
-      preLoaderRoute: typeof AdminSplatRouteImport
-      parentRoute: typeof AdminRouteRoute
+      preLoaderRoute: typeof DashboardAdminSplatRouteImport
+      parentRoute: typeof DashboardAdminRouteRoute
     }
-    '/user/$': {
-      id: '/user/$'
+    '/_dashboard/user/$': {
+      id: '/_dashboard/user/$'
       path: '/$'
       fullPath: '/user/$'
-      preLoaderRoute: typeof UserSplatRouteImport
-      parentRoute: typeof UserRouteRoute
+      preLoaderRoute: typeof DashboardUserSplatRouteImport
+      parentRoute: typeof DashboardUserRouteRoute
     }
   }
 }
 
-interface AdminRouteRouteChildren {
-  AdminSplatRoute: typeof AdminSplatRoute
+interface DashboardAdminRouteRouteChildren {
+  DashboardAdminSplatRoute: typeof DashboardAdminSplatRoute
 }
 
-const AdminRouteRouteChildren: AdminRouteRouteChildren = {
-  AdminSplatRoute: AdminSplatRoute,
+const DashboardAdminRouteRouteChildren: DashboardAdminRouteRouteChildren = {
+  DashboardAdminSplatRoute: DashboardAdminSplatRoute,
 }
 
-const AdminRouteRouteWithChildren = AdminRouteRoute._addFileChildren(
-  AdminRouteRouteChildren,
-)
+const DashboardAdminRouteRouteWithChildren =
+  DashboardAdminRouteRoute._addFileChildren(DashboardAdminRouteRouteChildren)
 
-interface UserRouteRouteChildren {
-  UserSplatRoute: typeof UserSplatRoute
+interface DashboardUserRouteRouteChildren {
+  DashboardUserSplatRoute: typeof DashboardUserSplatRoute
 }
 
-const UserRouteRouteChildren: UserRouteRouteChildren = {
-  UserSplatRoute: UserSplatRoute,
+const DashboardUserRouteRouteChildren: DashboardUserRouteRouteChildren = {
+  DashboardUserSplatRoute: DashboardUserSplatRoute,
 }
 
-const UserRouteRouteWithChildren = UserRouteRoute._addFileChildren(
-  UserRouteRouteChildren,
+const DashboardUserRouteRouteWithChildren =
+  DashboardUserRouteRoute._addFileChildren(DashboardUserRouteRouteChildren)
+
+interface DashboardRouteRouteChildren {
+  DashboardAdminRouteRoute: typeof DashboardAdminRouteRouteWithChildren
+  DashboardUserRouteRoute: typeof DashboardUserRouteRouteWithChildren
+  DashboardSplatRoute: typeof DashboardSplatRoute
+  DashboardIndexRoute: typeof DashboardIndexRoute
+}
+
+const DashboardRouteRouteChildren: DashboardRouteRouteChildren = {
+  DashboardAdminRouteRoute: DashboardAdminRouteRouteWithChildren,
+  DashboardUserRouteRoute: DashboardUserRouteRouteWithChildren,
+  DashboardSplatRoute: DashboardSplatRoute,
+  DashboardIndexRoute: DashboardIndexRoute,
+}
+
+const DashboardRouteRouteWithChildren = DashboardRouteRoute._addFileChildren(
+  DashboardRouteRouteChildren,
 )
 
 const rootRouteChildren: RootRouteChildren = {
-  IndexRoute: IndexRoute,
-  AdminRouteRoute: AdminRouteRouteWithChildren,
-  UserRouteRoute: UserRouteRouteWithChildren,
+  DashboardRouteRoute: DashboardRouteRouteWithChildren,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
