@@ -22,7 +22,7 @@ import { createRootRouteWithContext, Link, Outlet } from "@tanstack/react-router
 import type { RouterContext } from "@/app/router";
 import { CenteredPage } from "@/components/centered-page";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
-import { imageAddress, publicSettingsQuery } from "@/lib/settings";
+import { imageAddress, publicSettingsQuery } from "@/lib/queries/settings";
 
 export const Route = createRootRouteWithContext<RouterContext>()({
   component: Root,
