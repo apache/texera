@@ -63,12 +63,9 @@ describe("ResultTableFrameComponent", () => {
   const SAMPLE_ROW: IndexableObject = { _id: 0, name: "alice", score: 90 };
 
   const makePageEvent = (pageIndex: number, table: ReadonlyArray<IndexableObject> = [SAMPLE_ROW]): ResultPage => ({
-    operatorID: "op1",
     pageIndex,
     table,
     schema: [],
-    portIndex: 0,
-    totalTuples: table.length,
   });
 
   // Installs a paginated-result-service double behind WorkflowResultService.getPaginatedResultService.

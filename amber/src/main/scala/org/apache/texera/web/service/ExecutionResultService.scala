@@ -244,9 +244,8 @@ object ExecutionResultService {
 /**
   * ExecutionResultService manages all operator output ports that have storage in one workflow execution.
   *
-  * On each result update from the engine, WorkflowResultService
-  *  - update the result data for each operator,
-  *  - send result update event to the frontend
+  * On each result update from the engine, it updates the result data for each operator and
+  * sends a result update event to the frontend.
   */
 class ExecutionResultService(
     workflowIdentity: WorkflowIdentity,

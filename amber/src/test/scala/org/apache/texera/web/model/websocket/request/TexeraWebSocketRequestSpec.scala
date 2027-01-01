@@ -53,7 +53,7 @@ import org.scalatest.matchers.should.Matchers
   *    2. value is the payload this request/event needs"
   *
   * The keys of `TexeraWebsocketRequestTypeMap` there are
-  * `HeartBeatRequest`, `ModifyLogicRequest`, `ResultExportRequest`,
+  * `HeartBeatRequest`, `ModifyLogicRequest`,
   * `RetryRequest`, `SkipTupleRequest`,
   * `WorkflowExecuteRequest`, `WorkflowKillRequest`, `WorkflowPauseRequest`,
   * `WorkflowCheckpointRequest`, `WorkflowResumeRequest`,
@@ -123,12 +123,6 @@ class TexeraWebSocketRequestSpec extends AnyFlatSpec with Matchers {
   // The 11 "type" strings the SERVER accepts, i.e. the backend registry. Spelled out
   // rather than derived so a rename shows up as a set diff instead of quietly
   // re-deriving.
-  //
-  // Deliberately not phrased as "what the client sends": the frontend's
-  // `TexeraWebsocketRequestTypeMap` is a superset. It also declares
-  // `ResultExportRequest`, which on the backend is an HTTP model
-  // (web/model/http/request/result/, served by WorkflowExecutionsResource) and not a
-  // TexeraWebSocketRequest subtype at all — see the divergence test below.
   private val expectedTypeIds: Set[String] = Set(
     "HeartBeatRequest",
     "ModifyLogicRequest",
@@ -178,17 +172,6 @@ class TexeraWebSocketRequestSpec extends AnyFlatSpec with Matchers {
     // any real type.
     val ex = intercept[InvalidTypeIdException](read("""{"type":"NoSuchWebSocketRequest"}"""))
     ex.getMessage should include("NoSuchWebSocketRequest")
-  }
-
-  "the frontend-only ResultExportRequest id" should "not be accepted over the websocket" in {
-    // The TS `TexeraWebsocketRequestTypeMap` declares `ResultExportRequest`, but the
-    // backend class of that name is an HTTP model (web/model/http/request/result/,
-    // reached through WorkflowExecutionsResource.exportResultToDataset) and is not a
-    // TexeraWebSocketRequest subtype. Pinning the rejection documents the divergence:
-    // if result export is ever moved onto the socket, this test is the reminder that
-    // the subtype has to be registered too.
-    val ex = intercept[InvalidTypeIdException](read("""{"type":"ResultExportRequest"}"""))
-    ex.getMessage should include("ResultExportRequest")
   }
 
   "a frame with no type property" should "be rejected" in {

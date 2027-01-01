@@ -871,15 +871,13 @@ class ExecutionResultServiceSpec
   private def resultUriOf(
       executionId: ExecutionIdentity,
       operatorId: String,
-      warehouse: Option[String] = None,
       port: PortIdentity = PortIdentity()
   ): URI =
     VFSURIFactory.resultURI(
       VFSURIFactory.createPortBaseURI(
         WorkflowIdentity(testWid.longValue()),
         executionId,
-        globalPortIdOf(operatorId, port),
-        warehouse
+        globalPortIdOf(operatorId, port)
       )
     )
 

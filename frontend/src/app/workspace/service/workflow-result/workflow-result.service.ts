@@ -60,13 +60,9 @@ export interface ResultReadContext {
 
 /** One page of an operator port's result, as read from result-service. */
 export interface ResultPage {
-  readonly operatorID: string;
   readonly pageIndex: number;
   readonly table: ReadonlyArray<IndexableObject>;
   readonly schema: ReadonlyArray<SchemaAttribute>;
-  readonly portIndex: number;
-  // the port's whole row count, for a port the running execution does not report on
-  readonly totalTuples: number;
 }
 
 /**
@@ -482,12 +478,9 @@ export class OperatorPaginationResultService {
     const pageCache = useCache ? this.resultCache.get(pageIndex) : undefined;
     if (pageCache) {
       return of(<ResultPage>{
-        operatorID: this.operatorID,
         pageIndex: pageIndex,
         table: pageCache,
         schema: this.schema,
-        portIndex: this.portIndex,
-        totalTuples: this.currentTotalNumTuples,
       });
     } else {
       // fetch result data from server
@@ -560,12 +553,9 @@ export class OperatorPaginationResultService {
       this.currentTotalNumTuples = page.rowCount;
     }
     return {
-      operatorID: this.operatorID,
       pageIndex: request.pageIndex,
       table: page.table,
       schema: page.schema,
-      portIndex: this.portIndex,
-      totalTuples: page.rowCount,
     };
   }
 
@@ -591,12 +581,9 @@ export class OperatorPaginationResultService {
 
   private emptyPage(pageIndex: number): ResultPage {
     return {
-      operatorID: this.operatorID,
       pageIndex,
       table: [],
       schema: this.schema,
-      portIndex: this.portIndex,
-      totalTuples: this.currentTotalNumTuples,
     };
   }
 }

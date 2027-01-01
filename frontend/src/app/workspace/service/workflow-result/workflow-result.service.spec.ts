@@ -743,12 +743,9 @@ describe("OperatorPaginationResultService", () => {
 
       expect(storedResultService.getPage).not.toHaveBeenCalled();
       expect(result).toEqual({
-        operatorID: "testOperator",
         pageIndex: 2,
         table: cachedPage,
         schema: [{ attributeName: "id", attributeType: "integer" }],
-        portIndex: 0,
-        totalTuples: 0,
       });
       expect(service.getCurrentPageIndex()).toBe(2);
     });
@@ -767,12 +764,9 @@ describe("OperatorPaginationResultService", () => {
       expect(service.getCurrentPageIndex()).toBe(3);
       expect(received).toEqual([
         {
-          operatorID: "testOperator",
           pageIndex: 3,
           table: [{ id: 7 }],
           schema: [{ attributeName: "id", attributeType: "integer" }],
-          portIndex: 0,
-          totalTuples: 1,
         },
       ]);
       // the schema is refreshed from the page
@@ -837,12 +831,9 @@ describe("OperatorPaginationResultService", () => {
 
       expect(received).toEqual([
         {
-          operatorID: "testOperator",
           pageIndex: 2,
           table: [],
           schema: [],
-          portIndex: 0,
-          totalTuples: 0,
         },
       ]);
       expect(service.getCurrentTotalNumTuples()).toBe(0);
@@ -871,10 +862,11 @@ describe("OperatorPaginationResultService", () => {
       service.selectPage(2, 10).subscribe(e => received.push(e));
       service.peekFirstRows(5).subscribe(e => received.push(e));
 
-      expect(received.map(e => [e.pageIndex, e.table, e.totalTuples])).toEqual([
-        [2, [], 55],
-        [1, [], 55],
+      expect(received.map(e => [e.pageIndex, e.table])).toEqual([
+        [2, []],
+        [1, []],
       ]);
+      expect(service.getCurrentTotalNumTuples()).toBe(55);
       expect(service.isReadRefused()).toBe(true);
       expect(service.getSchema()).toEqual([{ attributeName: "id", attributeType: "integer" }]);
       // the refusal is the execution's, kept where the workflow's other paging services see it
@@ -908,10 +900,7 @@ describe("OperatorPaginationResultService", () => {
       service.selectPage(2, 10).subscribe(e => received.push(e));
       service.selectPage(2, 10).subscribe(e => received.push(e));
 
-      expect(received.map(e => [e.table, e.totalTuples])).toEqual([
-        [[], 55],
-        [[], 55],
-      ]);
+      expect(received.map(e => e.table)).toEqual([[], []]);
       expect(service.getCurrentTotalNumTuples()).toBe(55);
       expect(service.getSchema()).toEqual([{ attributeName: "id", attributeType: "integer" }]);
       expect(storedResultService.getPage).toHaveBeenCalledTimes(2);
