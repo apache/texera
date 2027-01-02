@@ -84,8 +84,10 @@ class ExecutionReconfigurationService(
           val reconfiguration =
             currentOp.runtimeReconfiguration(workflowId, executionId, currentOp, newOp)
           newOp match {
-            // Only the plan of an execution names the repositories of datasets and models, and the
-            // changed UDF joins one. So its operator is made again, from the versions it names now.
+            // A UDF is built twice. runtimeReconfiguration says whether it can be changed, and
+            // builds it, but knows nothing of datasets and models, which only UDFs have. So the
+            // versions that the changed UDF names are looked up here, and it is built again to
+            // read those.
             case udf: UdfUiParameterSupport =>
               reconfiguration.map {
                 case (_, stateTransferFunc) =>
