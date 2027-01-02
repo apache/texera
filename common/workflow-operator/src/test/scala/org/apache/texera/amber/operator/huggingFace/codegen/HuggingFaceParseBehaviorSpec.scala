@@ -19,7 +19,7 @@
 
 package org.apache.texera.amber.operator.huggingFace.codegen
 
-import com.fasterxml.jackson.databind.ObjectMapper
+import com.fasterxml.jackson.databind.{JsonNode, ObjectMapper}
 import org.apache.texera.amber.operator.huggingFace.codegen.HuggingFaceCodegenFixtures.textContext
 import org.apache.texera.amber.util.PythonTestSupport.{
   configuredPython,
@@ -54,38 +54,45 @@ class HuggingFaceParseBehaviorSpec extends AnyFlatSpec with Matchers {
   private lazy val probe: Path =
     copyScriptResource(getClass.getResourceAsStream("/python/hf_parse_probe.py"), "hf_parse_probe")
 
-  /** Runs the generated parser for `task` over `bodies`; returns one outcome each. */
-  private def parseAll(codegen: TaskCodegen, task: String, bodies: Seq[String]): Seq[String] = {
+  /**
+    * Runs the generated parser for `task` over `bodies`; returns the probe's result for each.
+    * With `stubFetch`, the network fetch is replaced by a recorder (see the probe).
+    */
+  private def runProbe(
+      codegen: TaskCodegen,
+      task: String,
+      bodies: Seq[String],
+      stubFetch: Boolean
+  ): Seq[JsonNode] = {
     val exe = pythonExe.getOrElse(cancel("no python interpreter available to run the probe"))
     val request = mapper.createObjectNode()
     request.put("source", HuggingFaceCodegenBase.render(textContext.copy(task = task), codegen))
     request.put("task", task)
+    request.put("stubFetch", stubFetch)
     val arr = request.putArray("bodies")
     bodies.foreach(b => arr.add(mapper.readTree(b)))
 
     withProbe(exe, probe, "hf_parse_probe", 60, mapper.writeValueAsBytes(request)) {
       (exitCode, out, err) =>
         withClue(s"probe stderr: $err\nprobe stdout: $out\n") { exitCode shouldBe 0 }
-        readResults(out)
+        mapper.readTree(out).get("results").elements().asScala.toSeq
     }
   }
 
-  /** Turns the probe's JSON into one outcome string per body. */
-  private def readResults(out: String): Seq[String] = {
+  /** Runs the generated parser for `task` over `bodies`; returns one outcome each. */
+  private def parseAll(codegen: TaskCodegen, task: String, bodies: Seq[String]): Seq[String] =
+    runProbe(codegen, task, bodies, stubFetch = false).map(outcome)
 
-    mapper
-      .readTree(out)
-      .get("results")
-      .elements()
-      .asScala
-      .map(n =>
-        if (n.has("raised")) s"RAISED:${n.get("raised").asText()}"
-        else if (n.get("value").isNull) "RETURNED_NONE"
-        else if (!n.get("value").isTextual) s"NON_STRING:${n.get("value").getNodeType}"
-        else n.get("value").asText()
-      )
-      .toSeq
-  }
+  /** One probe result as an outcome string. */
+  private def outcome(n: JsonNode): String =
+    if (n.has("raised")) s"RAISED:${n.get("raised").asText()}"
+    else if (n.get("value").isNull) "RETURNED_NONE"
+    else if (!n.get("value").isTextual) s"NON_STRING:${n.get("value").getNodeType}"
+    else n.get("value").asText()
+
+  /** The URLs the parser asked the stubbed fetch for, as JSON text. */
+  private def fetched(n: JsonNode): Seq[String] =
+    n.get("fetched").elements().asScala.map(_.toString).toSeq
 
   /** Shapes seen from providers: valid, empty, missing, null and wrong-typed. */
   private val malformed = Seq(
@@ -170,5 +177,47 @@ class HuggingFaceParseBehaviorSpec extends AnyFlatSpec with Matchers {
       Seq("x")
     parseAll(TextGenCodegen, "text-generation", Seq("""[{"generated_text": "x"}]""")) shouldBe
       Seq("""[{"generated_text": "x"}]""")
+  }
+
+  // #8886: image-to-image handed images[0].url and data[0].url to the fetch unchecked,
+  // while the output and outputs branches beside them only fetch an http string.
+  private val imageToImageBadUrls = Seq(
+    """{"images": [{"url": null}]}""",
+    """{"images": [{"url": 7}]}""",
+    """{"images": [{"url": "ftp://example.com/a.png"}]}""",
+    """{"images": {"a": 1}}""",
+    """{"data": [{"url": null}]}""",
+    """{"data": [{"url": 7}]}""",
+    """{"data": [{"url": "ftp://example.com/a.png"}]}"""
+  )
+
+  it should "fetch no image-to-image url that is not an http string" in {
+    val results =
+      runProbe(ImageTaskCodegen, "image-to-image", imageToImageBadUrls, stubFetch = true)
+    results.zip(imageToImageBadUrls).foreach {
+      case (result, input) =>
+        withClue(s"body=$input ") {
+          fetched(result) shouldBe empty
+          mapper.readTree(outcome(result)) shouldBe mapper.readTree(input)
+        }
+    }
+  }
+
+  it should "still fetch an image-to-image url that is an http string, from each shape" in {
+    val url = "https://example.com/a.png"
+    val bodies = Seq(
+      s"""{"output": "$url"}""",
+      s"""{"images": [{"url": "$url"}]}""",
+      s"""{"data": {"outputs": ["$url"]}}""",
+      s"""{"data": [{"url": "$url"}]}"""
+    )
+    runProbe(ImageTaskCodegen, "image-to-image", bodies, stubFetch = true).zip(bodies).foreach {
+      case (result, input) =>
+        withClue(s"body=$input ") {
+          fetched(result) shouldBe Seq(s""""$url"""")
+          // the stub answers every fetch with the PNG body "png"
+          outcome(result) shouldBe "data:image/png;base64,cG5n"
+        }
+    }
   }
 }
