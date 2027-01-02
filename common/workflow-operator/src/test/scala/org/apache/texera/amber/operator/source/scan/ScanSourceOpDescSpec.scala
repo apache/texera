@@ -41,9 +41,8 @@ class ScanSourceOpDescSpec extends AnyFlatSpec with Matchers {
 
   // Minimal concrete subclasses: ScanSourceOpDesc is abstract but needs no overrides
   // to construct. Construction never throws: LogicalOp's operatorVersion lookup
-  // (OPVersion.getVersion) either finds a git commit for the operator path or, when
-  // the git lookup fails, lands in its NullPointerException catch and memoizes "N/A"
-  // per simple class name. The second, unrelated subclass exercises the cross-class
+  // (OPVersion.getVersion) reads the build-generated version of the operator's package,
+  // or "N/A" if there is none. The second, unrelated subclass exercises the cross-class
   // equals case.
   private class TestScanSourceOpDesc extends ScanSourceOpDesc
   private class OtherScanSourceOpDesc extends ScanSourceOpDesc
