@@ -14,9 +14,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Labels each PR by the paths it changes (.github/labeler.yml). CI picks its
-# build stacks from those labels (precheck.yml), so a PR left unlabeled builds
-# nothing. Runs after PR Event (pr-event.yml explains why it is not
+# Labels each PR by the paths it changes (.github/labeler.yml), for people to
+# read and filter by. The labels choose no build stacks: precheck.yml matches
+# the PR's files against the same rules itself, so nothing waits for this.
+# Runs after PR Signal (pr-signal.yml explains why it is not
 # `pull_request_target`); nothing from the PR is checked out or run.
 
 name: "Pull Request Labeler"
@@ -24,20 +25,16 @@ name: "Pull Request Labeler"
 on:
   workflow_run:
     workflows:
-      - PR Event
+      - PR Signal
     types:
-      - completed
+      - requested
 
 permissions: {}
 
 jobs:
   labeler:
-    if: >-
-      github.event.workflow_run.event == 'pull_request'
-      && github.event.workflow_run.conclusion == 'success'
+    if: github.event.workflow_run.event == 'pull_request'
     permissions:
-      actions: read
-      checks: write
       contents: read
       pull-requests: write
     runs-on: ubuntu-slim
@@ -47,53 +44,22 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             .github/labeler.yml
-            .github/scripts/pr-event.js
+            .github/scripts/pr-of-run.js
           sparse-checkout-cone-mode: false
 
-      - name: Download the PR event
-        continue-on-error: true
-        uses: actions/download-artifact@v8
-        with:
-          name: pr-event
-          path: pr-event
-          run-id: ${{ github.event.workflow_run.id }}
-          github-token: ${{ github.token }}
-
-      - name: Resolve the pull request
+      - name: Find the pull request
         id: pr
         uses: actions/github-script@v9
         with:
           script: |
-            const { resolvePrEvent } = require('./.github/scripts/pr-event.js');
-            await resolvePrEvent({ github, context, core });
+            const { resolvePullRequest } = require('./.github/scripts/pr-of-run.js');
+            await resolvePullRequest({ github, context, core });
 
+      # Every event re-syncs from the PR's live files, so a run for an older
+      # head, or for an edit, labels it as it is now.
       - name: Label
-        id: label
-        if: contains(fromJSON('["opened","synchronize","reopened"]'), steps.pr.outputs.action)
+        if: steps.pr.outputs.state == 'open'
         uses: actions/labeler@v7
         with:
           sync-labels: true
           pr-number: ${{ steps.pr.outputs.number }}
-
-      # precheck.yml waits for a `labeler` check on the PR head before reading
-      # the labels. This job's own check run lands on the default branch, so
-      # publish one on the commit the event was for.
-      - name: Tell precheck the labels are in
-        if: always() && (steps.label.outcome == 'success' || steps.label.outcome == 'failure')
-        uses: actions/github-script@v9
-        env:
-          OUTCOME: ${{ steps.label.outcome }}
-        with:
-          script: |
-            const run = context.payload.workflow_run;
-            await github.rest.checks.create({
-              ...context.repo,
-              name: 'labeler',
-              head_sha: run.head_sha,
-              status: 'completed',
-              conclusion: process.env.OUTCOME,
-              output: {
-                title: process.env.OUTCOME === 'success' ? 'Labels applied' : 'Labeling failed',
-                summary: `[Pull Request Labeler run](${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId})`,
-              },
-            });

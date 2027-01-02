@@ -15,19 +15,19 @@
 # limitations under the License.
 
 # Keeps PR and issue assignees in step with the PRs that claim the issues.
-# Runs after PR Event (pr-event.yml explains why it is not
-# `pull_request_target`), on the `opened`, `edited` and `closed` events it
-# records. The PR is re-read from the API, so every step judges its live state.
+# Runs after PR Signal (pr-signal.yml explains why it is not
+# `pull_request_target`) on every pull request event. The PR is read from the
+# API, so every step judges its live state, and what happened (an open, a
+# body edit, a close) is read from GitHub's timestamps (pr-of-run.js).
 name: PR assignment
 on:
   workflow_run:
     workflows:
-      - PR Event
+      - PR Signal
     types:
-      - completed
+      - requested
 
 permissions:
-  actions: read
   contents: read
   issues: write
   pull-requests: write
@@ -37,9 +37,7 @@ jobs:
   # a single entry per event instead of several skipped siblings.
   # Step-level if-guards keep the actual work scoped.
   pr-assignment:
-    if: >-
-      github.event.workflow_run.event == 'pull_request'
-      && github.event.workflow_run.conclusion == 'success'
+    if: github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-slim
     steps:
       # workflow_run checks out the default branch, never the fork head, so
@@ -49,34 +47,68 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             .github/scripts/issue-claims.js
-            .github/scripts/pr-event.js
+            .github/scripts/pr-of-run.js
           sparse-checkout-cone-mode: false
 
-      - name: Download the PR event
-        continue-on-error: true
-        uses: actions/download-artifact@v8
-        with:
-          name: pr-event
-          path: pr-event
-          run-id: ${{ github.event.workflow_run.id }}
-          github-token: ${{ github.token }}
-
-      - name: Resolve the pull request
+      - name: Find the pull request
         id: pr
         uses: actions/github-script@v9
         with:
           script: |
-            const { resolvePrEvent } = require('./.github/scripts/pr-event.js');
-            await resolvePrEvent({ github, context, core });
+            const { resolvePullRequest } = require('./.github/scripts/pr-of-run.js');
+            await resolvePullRequest({ github, context, core });
 
-      - name: Self-assign PR author to the PR
+      # The body before the edit that started this run, if one did, from the
+      # PR's edit history. The sync step below unassigns the opener from the
+      # issues that body closed and the current one no longer does.
+      - name: Read the body before this edit
+        id: edit
         if: >-
-          steps.pr.outputs.action == 'opened'
+          steps.pr.outputs.state == 'open'
           && steps.pr.outputs.author_type != 'Bot'
         uses: actions/github-script@v9
         with:
           script: |
-            const { pr } = require('./.github/scripts/pr-event.js').loadResolvedEvent();
+            const fs = require('fs');
+            const path = require('path');
+            const { previousBodyForRun, loadResolved } = require('./.github/scripts/pr-of-run.js');
+            const { pr } = loadResolved();
+            // The order of userContentEdits is not documented, so read both
+            // ends; a PR with more edits than that only risks a skipped
+            // removal, since the newest entry must be the live body.
+            const query = (end) => `
+              query($owner: String!, $repo: String!, $pr: Int!) {
+                repository(owner: $owner, name: $repo) {
+                  pullRequest(number: $pr) {
+                    userContentEdits(${end}: 50) { nodes { diff editedAt deletedAt } }
+                  }
+                }
+              }`;
+            const vars = { ...context.repo, pr: pr.number };
+            const edits = new Map();
+            for (const end of ['first', 'last']) {
+              const { repository } = await github.graphql(query(end), vars);
+              for (const e of repository.pullRequest.userContentEdits.nodes) {
+                edits.set(`${e.editedAt}\u0000${e.diff}`, e);
+              }
+            }
+            const found = previousBodyForRun([...edits.values()], pr.body, context.payload.workflow_run);
+            if (found.previous === undefined) {
+              core.info(`No body edit to compare: ${found.reason}.`);
+              return;
+            }
+            fs.writeFileSync(path.join(process.env.RUNNER_TEMP, 'previous-body.txt'), found.previous);
+            core.setOutput('body_edit', 'true');
+
+      - name: Self-assign PR author to the PR
+        if: >-
+          steps.pr.outputs.open_event == 'true'
+          && steps.pr.outputs.state == 'open'
+          && steps.pr.outputs.author_type != 'Bot'
+        uses: actions/github-script@v9
+        with:
+          script: |
+            const { pr } = require('./.github/scripts/pr-of-run.js').loadResolved();
             if (pr.assignees?.length) {
               core.info(`PR #${pr.number} already has assignees; not self-assigning.`);
               return;
@@ -95,21 +127,28 @@ jobs:
 
       - name: Sync PR opener as assignee on linked issues
         # Mirror the PR opener as an assignee on each same-repo issue listed
-        # in closingIssuesReferences. On body edits, also drop the opener
-        # from issues whose closing keyword was removed. Other manual
-        # assignees are never touched here, so this never fights with the
-        # merge-time credit step or human triage decisions.
+        # in closingIssuesReferences, on every event for an open PR. After a
+        # body edit, also drop the opener from issues whose closing keyword
+        # was removed. Other manual assignees are never touched here, so this
+        # never fights with the merge-time credit step or human triage
+        # decisions.
         if: >-
-          contains(fromJSON('["opened","edited"]'), steps.pr.outputs.action)
-          && steps.pr.outputs.state == 'open'
+          steps.pr.outputs.state == 'open'
           && steps.pr.outputs.author_type != 'Bot'
         uses: actions/github-script@v9
+        env:
+          BODY_EDIT: ${{ steps.edit.outputs.body_edit }}
         with:
           script: |
+            const fs = require('fs');
+            const path = require('path');
             const { owner, repo } = context.repo;
-            const { action, pr, bodyFrom } = require('./.github/scripts/pr-event.js').loadResolvedEvent();
+            const { pr } = require('./.github/scripts/pr-of-run.js').loadResolved();
+            const bodyFrom = process.env.BODY_EDIT === 'true'
+              ? fs.readFileSync(path.join(process.env.RUNNER_TEMP, 'previous-body.txt'), 'utf8')
+              : undefined;
             const opener = pr.user.login;
-            core.info(`Event ${action} on PR #${pr.number} by ${opener}; syncing closing-issue assignees.`);
+            core.info(`PR #${pr.number} by ${opener}; syncing closing-issue assignees.`);
 
             const { repository: { pullRequest: prq } } = await github.graphql(`
               query($owner: String!, $repo: String!, $pr: Int!) {
@@ -148,9 +187,9 @@ jobs:
             // and remove the opener from those issues. closingIssuesReferences
             // is a snapshot of the *new* state, so we need text-diff to detect
             // removals. Cross-repo refs are intentionally skipped. The old
-            // body comes from the PR Event artifact, which the PR can forge,
-            // but it can only ever unassign the opener.
-            if (action === 'edited' && typeof bodyFrom === 'string') {
+            // body comes from the PR's edit history, and it can only ever
+            // unassign the opener.
+            if (typeof bodyFrom === 'string') {
               // GitHub also recognizes the colon form ("Closes: #123"), so
               // allow an optional ":" between the keyword and the issue
               // ref. Multiple refs on one line still need their own
@@ -174,8 +213,6 @@ jobs:
                   core.warning(`removeAssignees on #${issue_number} failed: ${e.message}`);
                 }
               }
-            } else if (action === 'edited') {
-              core.info(`Body unchanged on edit; skipping removal-detection.`);
             }
 
       - name: Flag linked issues someone else has claimed
@@ -200,8 +237,7 @@ jobs:
         # used: with the default queue it cancels a waiting run, and the
         # sync and credit steps need every event.
         if: >-
-          contains(fromJSON('["opened","edited"]'), steps.pr.outputs.action)
-          && steps.pr.outputs.state == 'open'
+          steps.pr.outputs.state == 'open'
           && steps.pr.outputs.author_type != 'Bot'
         uses: actions/github-script@v9
         with:
@@ -209,7 +245,7 @@ jobs:
             const { findClaimConflicts, renderClaimComment, syncClaimComment } =
               require('./.github/scripts/issue-claims.js');
             const { owner, repo } = context.repo;
-            const { action, pr } = require('./.github/scripts/pr-event.js').loadResolvedEvent();
+            const { pr, openEvent } = require('./.github/scripts/pr-of-run.js').loadResolved();
             const issue_number = pr.number;
 
             // The claim comment for the PR as it is now, not as this event saw it.
@@ -251,7 +287,7 @@ jobs:
               updateComment: (comment_id, body) => github.rest.issues.updateComment({ owner, repo, comment_id, body }),
               deleteComment: (comment_id) => github.rest.issues.deleteComment({ owner, repo, comment_id }),
               log: core,
-              skipIfClear: action === 'opened',
+              skipIfClear: openEvent,
             });
 
       - name: Unassign PR opener from linked issues on PR close without merge
@@ -261,7 +297,7 @@ jobs:
         # assignees. With no other assignee the issue then drops back into
         # the `is:open no:assignee` triage filter automatically. Cross-repo
         # refs are skipped, consistent with the assign side. `close_event`
-        # holds only for the close itself (pr-event.js isCloseEvent).
+        # holds only for the run the close started (pr-of-run.js).
         if: >-
           steps.pr.outputs.close_event == 'true'
           && steps.pr.outputs.merged == 'false'
@@ -270,7 +306,7 @@ jobs:
         with:
           script: |
             const { owner, repo } = context.repo;
-            const { pr } = require('./.github/scripts/pr-event.js').loadResolvedEvent();
+            const { pr } = require('./.github/scripts/pr-of-run.js').loadResolved();
             const opener = pr.user.login;
             core.info(`PR #${pr.number} closed without merge; unassigning ${opener} from linked issues.`);
 
@@ -309,14 +345,14 @@ jobs:
         # review. If that PR later closes unmerged, the step above
         # unassigns them. It takes assignees away from other people, so it
         # runs only for the merge itself, never for a later edit of the
-        # merged PR recorded as `closed` (pr-event.js isCloseEvent).
+        # merged PR (`close_event`, pr-of-run.js).
         if: steps.pr.outputs.close_event == 'true' && steps.pr.outputs.merged == 'true'
         uses: actions/github-script@v9
         with:
           script: |
             const { creditChanges } = require('./.github/scripts/issue-claims.js');
             const { owner, repo } = context.repo;
-            const { pr } = require('./.github/scripts/pr-event.js').loadResolvedEvent();
+            const { pr } = require('./.github/scripts/pr-of-run.js').loadResolved();
             const opener = pr.user;
             const isHuman = (l) => l && !l.endsWith('[bot]');
             core.info(`PR #${pr.number} merged by opener=${opener.login}; computing credited authors.`);

@@ -287,18 +287,22 @@ tested?".
 
 ### CI labels & gating
 
-CI runs are **selected by PR labels**, not by file diff.
+CI runs are **selected by the PR's changed files**, plus its labels.
 
 ```
-diff -> pr-labeler -> labels on PR -> required-checks maps labels to stacks -> CI runs
+diff -> labeler.yml rules -> labels (+ labels on the PR) -> stacks -> CI runs
 ```
+
+Precheck matches the diff itself; the labels Pull Request Labeler applies
+are only for people to read, and nothing waits for them.
 
 - Path → label rules: [`.github/labeler.yml`](.github/labeler.yml)
 - Label → stacks (`LABEL_STACKS`, source of truth):
-  [`.github/workflows/required-checks.yml`](.github/workflows/required-checks.yml).
+  [`.github/scripts/ci-stacks.js`](.github/scripts/ci-stacks.js).
   Read it directly; don't duplicate the mapping here.
 - Need extra coverage the diff doesn't imply (e.g. a `common/` change you
-  suspect breaks the frontend)? **Add the relevant label manually**.
+  suspect breaks the frontend)? **Add the relevant label manually**; its
+  stacks are added on the re-run that the `labeled` event starts.
 - Empty stack union (docs-only / dev-only / `dependencies` / `feature` /
   `fix` / `refactor` / `release/*` only) skips every build stack on purpose.
 - `release/*` labels nominate backport targets. A nominated target is

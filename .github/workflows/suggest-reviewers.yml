@@ -22,29 +22,28 @@
 #     requested; the author can @-mention them to notify.
 # The CI never sends a review request on its own.
 #
-# Runs after PR Event (pr-event.yml explains why it is not
-# `pull_request_target`), on the `opened`, `synchronize` and `reopened` events
-# it records. Only the default branch is checked out, and the blame runs on
-# the PR's base commit, so no PR code is ever on disk.
+# Runs after PR Signal (pr-signal.yml explains why it is not
+# `pull_request_target`), for an open PR whose head is the commit the run was
+# for, and once per head: the comment records the head it was computed for, so
+# an edit or a re-run of the same head does no work. Only the default branch is
+# checked out, and the blame runs on the PR's base commit, so no PR code is
+# ever on disk.
 name: Suggest reviewers
 on:
   workflow_run:
     workflows:
-      - PR Event
+      - PR Signal
     types:
-      - completed
+      - requested
 
 permissions:
-  actions: read
   contents: read
   issues: write
   pull-requests: write
 
 jobs:
   suggest-reviewers:
-    if: >-
-      github.event.workflow_run.event == 'pull_request'
-      && github.event.workflow_run.conclusion == 'success'
+    if: github.event.workflow_run.event == 'pull_request'
     runs-on: ubuntu-slim
     steps:
       - uses: actions/checkout@v7
@@ -52,26 +51,17 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Download the PR event
-        continue-on-error: true
-        uses: actions/download-artifact@v8
-        with:
-          name: pr-event
-          path: pr-event
-          run-id: ${{ github.event.workflow_run.id }}
-          github-token: ${{ github.token }}
-
-      - name: Resolve the pull request
+      - name: Find the pull request
         id: pr
         uses: actions/github-script@v9
         with:
           script: |
-            const { resolvePrEvent } = require('./.github/scripts/pr-event.js');
-            await resolvePrEvent({ github, context, core });
+            const { resolvePullRequest } = require('./.github/scripts/pr-of-run.js');
+            await resolvePullRequest({ github, context, core });
 
       - if: >-
-          contains(fromJSON('["opened","synchronize","reopened"]'), steps.pr.outputs.action)
-          && steps.pr.outputs.state == 'open'
+          steps.pr.outputs.state == 'open'
+          && steps.pr.outputs.current_head == 'true'
         uses: actions/github-script@v9
         env:
           PR_NUMBER: ${{ steps.pr.outputs.number }}
@@ -84,6 +74,19 @@ jobs:
 
             const { data: pull } = await github.rest.pulls.get({ owner, repo, pull_number });
             const author = pull.user.login;
+
+            // One suggestion per head commit. The marker's prefix finds the
+            // comment; the head in it says what it was computed for.
+            const MARKER = '<!-- texera-reviewer-suggestion';
+            const marker = `${MARKER} head=${pull.head.sha} -->`;
+            const allComments = await github.paginate(github.rest.issues.listComments, {
+              owner, repo, issue_number: pull_number, per_page: 100,
+            });
+            const existing = allComments.find(c => c.body?.includes(MARKER));
+            if (existing?.body.includes(marker)) {
+              core.info(`Suggestion for ${pull.head.sha} is already posted on #${pull_number}.`);
+              return;
+            }
 
             try {
               execFileSync('git', ['fetch', 'origin', pull.base.ref], { encoding: 'utf8' });
@@ -180,9 +183,7 @@ jobs:
             const nonCommitters = topLogins(nonCommitterCounts);
             const quotedMentions = logins => logins.map(login => `\`@${login}\``).join(', ');
 
-            const MARKER = '<!-- texera-reviewer-suggestion -->';
-
-            let body = `${MARKER}\n`;
+            let body = `${marker}\n`;
             body += `### Automated Reviewer Suggestions\n\n`;
             body += `Based on the \`git blame\` history of the changed files, we recommend the following reviewers:\n\n`;
 
@@ -201,12 +202,7 @@ jobs:
               body += `- No candidates found from \`git blame\` history.\n`;
             }
 
-            // Update existing suggestion comment rather than posting a new one.
-            const allComments = await github.paginate(github.rest.issues.listComments, {
-              owner, repo, issue_number: pull_number, per_page: 100,
-            });
-            const existing = allComments.find(c => c.body?.includes(MARKER));
-
+            // Update the existing suggestion comment rather than post a new one.
             if (existing) {
               await github.rest.issues.updateComment({ owner, repo, comment_id: existing.id, body });
               core.info(`Updated reviewer suggestion comment on #${pull_number}`);
