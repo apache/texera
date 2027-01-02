@@ -136,6 +136,17 @@ object PhysicalPlanSerde {
 
   // ----- to protobuf -----
 
+  // The orders of the operators, ports and links of a plan, which are in sets and maps. With them,
+  // a plan is always serialized to the same JSON.
+  private implicit val operatorOrder: Ordering[PhysicalOpIdentity] =
+    Ordering.by(id => (id.logicalOpId.id, id.layerName))
+  private implicit val portOrder: Ordering[PortIdentity] =
+    Ordering.by(id => (id.id, id.internal))
+  private implicit val globalPortOrder: Ordering[GlobalPortIdentity] =
+    Ordering.by(port => (port.opId, port.portId, port.input))
+  private implicit val linkOrder: Ordering[PhysicalLink] =
+    Ordering.by(link => (link.fromOpId, link.fromPortId, link.toOpId, link.toPortId))
+
   /**
     * The message of `plan`.
     *
@@ -145,7 +156,7 @@ object PhysicalPlanSerde {
   def toProto(plan: ExecutablePhysicalPlan): SerializedPhysicalPlan = {
     val schemas = mutable.LinkedHashMap.empty[SerializedSchema, Int]
     val operators = plan.physicalPlan.operators.toSeq
-      .sortBy(_.id.toProtoString)
+      .sortBy(_.id)
       .map(operatorToProto(plan, schema => schemas.getOrElseUpdate(schema, schemas.size)))
     SerializedPhysicalPlan(
       formatVersion = FormatVersion,
@@ -155,13 +166,11 @@ object PhysicalPlanSerde {
       warehouse = plan.warehouse,
       schemas = schemas.keys.toSeq,
       operators = operators,
-      links = plan.physicalPlan.links.toSeq.sortBy(_.toProtoString),
-      matchedResults = plan.matchedResults.toSeq
-        .sortBy { case (port, _) => port.toProtoString }
-        .map {
-          case (port, CachedResult(storageUri, tupleCount)) =>
-            SerializedCachedResult(Some(port), storageUri.toString, tupleCount)
-        }
+      links = plan.physicalPlan.links.toSeq.sorted,
+      matchedResults = plan.matchedResults.toSeq.sortBy { case (port, _) => port }.map {
+        case (port, CachedResult(storageUri, tupleCount)) =>
+          SerializedCachedResult(Some(port), storageUri.toString, tupleCount)
+      }
     )
   }
 
@@ -171,7 +180,7 @@ object PhysicalPlanSerde {
       executionMode = SerializedWorkflowSettings.ExecutionMode
         .fromName(settings.executionMode.name)
         .getOrElse(reject(s"The format has no execution mode ${settings.executionMode}.")),
-      outputPortsNeedingStorage = settings.outputPortsNeedingStorage.toSeq.sortBy(_.toProtoString)
+      outputPortsNeedingStorage = settings.outputPortsNeedingStorage.toSeq.sorted
     )
 
   /** @param positionOf where a schema is in the plan's list of schemas */
@@ -219,7 +228,7 @@ object PhysicalPlanSerde {
   }
 
   private def inPortOrder[A](ports: Map[PortIdentity, A]): Seq[A] =
-    ports.toSeq.sortBy { case (id, _) => (id.id, id.internal) }.map(_._2)
+    ports.toSeq.sortBy { case (id, _) => id }.map(_._2)
 
   private def partitionToProto(
       operator: String
@@ -433,9 +442,9 @@ object PhysicalPlanSerde {
     def requireNone(ports: Set[GlobalPortIdentity])(message: String => String): Unit =
       ports.map(show).minOption.foreach(port => reject(message(port)))
 
-    requireNone(linkedInputs ++ awaited ++ linkedOutputs -- inputs -- outputs)(port =>
-      s"The plan names the $port, but has no such port."
-    )
+    val noSuchPort = (port: String) => s"The plan names the $port, but has no such port."
+    requireNone(linkedInputs ++ awaited -- inputs)(noSuchPort)
+    requireNone(linkedOutputs -- outputs)(noSuchPort)
     requireNone(plan.workflowSettings.outputPortsNeedingStorage -- outputs)(port =>
       s"The plan keeps the results of the $port, which is not an output port of it."
     )

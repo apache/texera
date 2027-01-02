@@ -427,6 +427,27 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
     assert(PhysicalPlanSerde.serialize(reversed) == fullJson)
   }
 
+  it should "serialize ports in the order of their numbers, wherever it names them" in {
+    val ports = Seq(10, 2, 1, 0).map(PortIdentity(_))
+    val source = withPorts(operator("source"), outputs = ports.map(OutputPort(_) -> keyOnly))
+    val sink = withPorts(operator("sink"), inputs = ports.map(InputPort(_) -> keyOnly))
+    val outputs = ports.map(GlobalPortIdentity(source.id, _))
+    val plan = executable(
+      linked(Seq(source, sink), ports.map(port => PhysicalLink(source.id, port, sink.id, port)))
+    ).copy(
+      workflowSettings = WorkflowSettings(outputPortsNeedingStorage = outputs.toSet),
+      matchedResults = outputs.map(port => port -> savedResult(port, None)).toMap
+    )
+    val serialized = PhysicalPlanSerde.toProto(plan)
+    Seq(
+      serialized.links.map(_.fromPortId),
+      serialized.getSettings.outputPortsNeedingStorage.map(_.portId),
+      serialized.matchedResults.map(_.getPort.portId),
+      serialized.operators.head.inputPorts.map(_.getPort.id),
+      serialized.operators.last.outputPorts.map(_.getPort.id)
+    ).foreach(named => assert(named == ports.reverse))
+  }
+
   it should "tell operators apart whose ids look alike" in {
     assertRoundTrips(planOf(operator("a-b", "c"), operator("a", "b-c")))
   }
