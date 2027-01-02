@@ -54,4 +54,35 @@ describe("formatSize", () => {
     expect(result).not.toBe("0 B");
     expect(result).toContain("TB");
   });
+
+  // A size that rounds up to 1024 of a unit is shown in the next unit, never
+  // as "1024.00".
+  it.each([
+    [1048575, "1.00 MB"],
+    [1048571, "1.00 MB"],
+    [1073741823, "1.00 GB"],
+    [1099511627775, "1.00 TB"],
+  ])("shows %d bytes in the next unit rather than as 1024.00", (bytes, expected) => {
+    expect(formatSize(bytes)).toBe(expected);
+  });
+
+  it("keeps the unit for a size just below the rounding point", () => {
+    expect(formatSize(1048570)).toBe("1023.99 KB");
+  });
+
+  it("formats sizes in bytes", () => {
+    expect(formatSize(1)).toBe("1.00 B");
+    expect(formatSize(1023)).toBe("1023.00 B");
+  });
+
+  it("never prints an undefined unit", () => {
+    expect(formatSize(0.5)).toBe("0.50 B");
+    expect(formatSize(NaN)).toBe("0 B");
+    expect(formatSize(Infinity)).toBe("0 B");
+    expect(formatSize(-Infinity)).toBe("0 B");
+  });
+
+  it("stays in TB past the largest unit", () => {
+    expect(formatSize(1024 ** 5)).toBe("1024.00 TB");
+  });
 });
