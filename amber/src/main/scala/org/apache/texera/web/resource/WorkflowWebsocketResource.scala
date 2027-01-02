@@ -98,10 +98,6 @@ class WorkflowWebsocketResource extends LazyLogging {
       request match {
         case _: HeartBeatRequest =>
           sessionState.send(HeartBeatResponse())
-        case paginationRequest: ResultPaginationRequest =>
-          workflowStateOpt.foreach(state =>
-            sessionState.send(state.resultService.handleResultPagination(paginationRequest))
-          )
         case modifyLogicRequest: ModifyLogicRequest =>
           if (workflowStateOpt.isDefined) {
             // Reconfiguration needs the execution, not merely the workflow. `executionService` is a
@@ -154,7 +150,7 @@ class WorkflowWebsocketResource extends LazyLogging {
           "unknown operator"
         )
         // Don't write the error into the current execution while a run is queued or starting: an
-        // unrelated request (a page read, another session's invalid request) would make every
+        // unrelated request (another session's invalid request) would make every
         // session show the new run as failed. Don't write into a torn-down execution either: its
         // store sends nothing.
         val reportTo = for {

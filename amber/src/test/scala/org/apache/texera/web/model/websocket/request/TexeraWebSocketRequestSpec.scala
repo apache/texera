@@ -53,21 +53,13 @@ import org.scalatest.matchers.should.Matchers
   *    2. value is the payload this request/event needs"
   *
   * The keys of `TexeraWebsocketRequestTypeMap` there are
-  * `HeartBeatRequest`, `ModifyLogicRequest`, `ResultExportRequest`,
-  * `ResultPaginationRequest`, `RetryRequest`, `SkipTupleRequest`,
+  * `HeartBeatRequest`, `ModifyLogicRequest`,
+  * `RetryRequest`, `SkipTupleRequest`,
   * `WorkflowExecuteRequest`, `WorkflowKillRequest`, `WorkflowPauseRequest`,
   * `WorkflowCheckpointRequest`, `WorkflowResumeRequest`,
   * `PythonExpressionEvaluateRequest` and `DebugCommandRequest`. Renaming a Scala class
   * in this package compiles cleanly on both sides and silently breaks the UI at
   * runtime -- that is the breakage this spec exists to catch.
-  *
-  * `ResultPaginationRequest`'s default arguments are the highest-value pin here and sit
-  * on the live pagination path: the TS `PaginationRequest` declares `columnOffset?`,
-  * `columnLimit?` and `columnSearch?` as OPTIONAL, so real frames omit them and the
-  * server must fill in 0 / Int.MaxValue / None. Those defaults only materialize because
-  * DefaultScalaModule calls the synthetic `$lessinit$greater$default$N` methods -- drop
-  * that module and `columnLimit` binds to 0, so result pagination would silently return
-  * zero columns for every request instead of failing loudly.
   */
 class TexeraWebSocketRequestSpec extends AnyFlatSpec with Matchers {
 
@@ -109,11 +101,6 @@ class TexeraWebSocketRequestSpec extends AnyFlatSpec with Matchers {
     List(
       ("HeartBeatRequest", "", classOf[HeartBeatRequest]),
       ("ModifyLogicRequest", s""""operator":$limitOpJson""", classOf[ModifyLogicRequest]),
-      (
-        "ResultPaginationRequest",
-        """"requestID":"req-1","operatorID":"op-2","pageIndex":3,"pageSize":25""",
-        classOf[ResultPaginationRequest]
-      ),
       ("RetryRequest", """"workers":["worker-1"]""", classOf[RetryRequest]),
       ("SkipTupleRequest", """"workerIds":["worker-1"]""", classOf[SkipTupleRequest]),
       ("WorkflowExecuteRequest", executeFields, classOf[WorkflowExecuteRequest]),
@@ -133,19 +120,12 @@ class TexeraWebSocketRequestSpec extends AnyFlatSpec with Matchers {
       )
     )
 
-  // The 13 "type" strings the SERVER accepts, i.e. the backend registry. Spelled out
+  // The 11 "type" strings the SERVER accepts, i.e. the backend registry. Spelled out
   // rather than derived so a rename shows up as a set diff instead of quietly
   // re-deriving.
-  //
-  // Deliberately not phrased as "what the client sends": the frontend's
-  // `TexeraWebsocketRequestTypeMap` is a superset. It also declares
-  // `ResultExportRequest`, which on the backend is an HTTP model
-  // (web/model/http/request/result/, served by WorkflowExecutionsResource) and not a
-  // TexeraWebSocketRequest subtype at all — see the divergence test below.
   private val expectedTypeIds: Set[String] = Set(
     "HeartBeatRequest",
     "ModifyLogicRequest",
-    "ResultPaginationRequest",
     "RetryRequest",
     "SkipTupleRequest",
     "WorkflowExecuteRequest",
@@ -194,17 +174,6 @@ class TexeraWebSocketRequestSpec extends AnyFlatSpec with Matchers {
     ex.getMessage should include("NoSuchWebSocketRequest")
   }
 
-  "the frontend-only ResultExportRequest id" should "not be accepted over the websocket" in {
-    // The TS `TexeraWebsocketRequestTypeMap` declares `ResultExportRequest`, but the
-    // backend class of that name is an HTTP model (web/model/http/request/result/,
-    // reached through WorkflowExecutionsResource.exportResultToDataset) and is not a
-    // TexeraWebSocketRequest subtype. Pinning the rejection documents the divergence:
-    // if result export is ever moved onto the socket, this test is the reminder that
-    // the subtype has to be registered too.
-    val ex = intercept[InvalidTypeIdException](read("""{"type":"ResultExportRequest"}"""))
-    ex.getMessage should include("ResultExportRequest")
-  }
-
   "a frame with no type property" should "be rejected" in {
     val ex = intercept[InvalidTypeIdException](
       read("""{"requestID":"req-1","operatorID":"op-2","pageIndex":3,"pageSize":25}""")
@@ -212,36 +181,6 @@ class TexeraWebSocketRequestSpec extends AnyFlatSpec with Matchers {
     // The exception type is the contract here; the message check stays deliberately
     // loose (just the property name) because Jackson's exact wording is version-specific.
     ex.getMessage should include("type")
-  }
-
-  "ResultPaginationRequest" should "fill in the three optional column fields when absent" in {
-    // The TS PaginationRequest marks these optional, so most real frames omit them.
-    val req = read(
-      frame(
-        "ResultPaginationRequest",
-        """"requestID":"req-1","operatorID":"op-2","pageIndex":3,"pageSize":25"""
-      )
-    ).asInstanceOf[ResultPaginationRequest]
-    req.requestID shouldBe "req-1"
-    req.operatorID shouldBe "op-2"
-    req.pageIndex shouldBe 3
-    req.pageSize shouldBe 25
-    req.columnOffset shouldBe 0
-    req.columnLimit shouldBe Int.MaxValue
-    req.columnSearch shouldBe None
-  }
-
-  it should "let explicit column values override the defaults" in {
-    val req = read(
-      frame(
-        "ResultPaginationRequest",
-        """"requestID":"req-9","operatorID":"op-8","pageIndex":2,"pageSize":50,""" +
-          """"columnOffset":4,"columnLimit":6,"columnSearch":"city""""
-      )
-    ).asInstanceOf[ResultPaginationRequest]
-    req.columnOffset shouldBe 4
-    req.columnLimit shouldBe 6
-    req.columnSearch shouldBe Some("city")
   }
 
   "WorkflowExecuteRequest" should "bind an absent replayFromExecution to None" in {

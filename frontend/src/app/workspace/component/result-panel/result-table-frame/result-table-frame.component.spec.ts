@@ -38,12 +38,12 @@ import { isAudioUrl, isImageUrl, isVideoUrl } from "../../../../common/util/medi
 import {
   OperatorPaginationResultService,
   ResultChange,
+  ResultPage,
   WorkflowResultService,
 } from "../../../service/workflow-result/workflow-result.service";
 import { WorkflowStatusService } from "../../../service/workflow-status/workflow-status.service";
 import { PanelResizeService } from "../../../service/workflow-result/panel-resize/panel-resize.service";
 import { OperatorState, WebResultUpdate } from "../../../types/execute-workflow.interface";
-import { PaginatedResultEvent } from "../../../types/workflow-websocket.interface";
 import { IndexableObject } from "../../../types/result-table.interface";
 import { RowModalComponent } from "../result-panel-modal.component";
 import { ResultExportationComponent } from "../../result-exportation/result-exportation.component";
@@ -62,17 +62,10 @@ describe("ResultTableFrameComponent", () => {
 
   const SAMPLE_ROW: IndexableObject = { _id: 0, name: "alice", score: 90 };
 
-  const makePageEvent = (
-    pageIndex: number,
-    table: ReadonlyArray<IndexableObject> = [SAMPLE_ROW]
-  ): PaginatedResultEvent => ({
-    requestID: "",
-    operatorID: "op1",
+  const makePageEvent = (pageIndex: number, table: ReadonlyArray<IndexableObject> = [SAMPLE_ROW]): ResultPage => ({
     pageIndex,
     table,
     schema: [],
-    portIndex: 0,
-    totalTuples: table.length,
   });
 
   // Installs a paginated-result-service double behind WorkflowResultService.getPaginatedResultService.
@@ -231,7 +224,7 @@ describe("ResultTableFrameComponent", () => {
       const OTHER_ROW: IndexableObject = { _id: 0, name: "bob", score: 75 };
       // a port's service whose page replies the test sends when it chooses
       const portService = (total: number) => {
-        const replies = new Subject<PaginatedResultEvent>();
+        const replies = new Subject<ResultPage>();
         const service = {
           getCurrentTotalNumTuples: vi.fn().mockReturnValue(total),
           getCurrentPageIndex: vi.fn().mockReturnValue(1),
@@ -314,8 +307,8 @@ describe("ResultTableFrameComponent", () => {
     // A column search keeps the page index, so the guard above cannot tell its reads apart.
     it("drops the read a newer one replaces, so its reply cannot arrive last and win", () => {
       const searchRow: IndexableObject = { _id: 0, name: "alice" };
-      const replaced = new Subject<PaginatedResultEvent>();
-      const current = new Subject<PaginatedResultEvent>();
+      const replaced = new Subject<ResultPage>();
+      const current = new Subject<ResultPage>();
       makePaginatedResultService({ selectPage: vi.fn().mockReturnValueOnce(replaced).mockReturnValueOnce(current) });
       component.operatorId = "op1";
 
@@ -331,7 +324,7 @@ describe("ResultTableFrameComponent", () => {
 
     // Updates come every few seconds while a run goes on, so a read taking longer must still end.
     it("lets the read of a page finish when the page is refreshed meanwhile, then reads it once more", () => {
-      const first = new Subject<PaginatedResultEvent>();
+      const first = new Subject<ResultPage>();
       const paginated = makePaginatedResultService({
         selectPage: vi
           .fn()
@@ -687,7 +680,7 @@ describe("ResultTableFrameComponent", () => {
 
     // as when the first push replaces restored results, and the read of the pushed execution's page fails
     it("drops the rows shown and the read under way, so a failed read cannot leave them on show", () => {
-      const pending = new Subject<PaginatedResultEvent>();
+      const pending = new Subject<ResultPage>();
       const paginated = makePaginatedResultService({ selectPage: vi.fn().mockReturnValue(pending) });
       recreateComponent("op1");
       component.setupResultTable([SAMPLE_ROW], 1);

@@ -224,9 +224,8 @@ class WorkflowServiceSpec
 
   private final class RecordingResultService(
       workflowId: WorkflowIdentity,
-      computingUnitId: Int,
       stateStore: WorkflowStateStore
-  ) extends ExecutionResultService(workflowId, computingUnitId, stateStore) {
+  ) extends ExecutionResultService(workflowId, stateStore) {
     var unsubscribeCount = 0
 
     /** When set, attaching a run fails, which is a setup step after the engine is created. */
@@ -260,7 +259,7 @@ class WorkflowServiceSpec
       ) {
     val lifecycle = new RecordingLifecycleManager
     override val lifeCycleManager: WorkflowLifecycleManager = lifecycle
-    val results = new RecordingResultService(workflowId, computingUnitId, stateStore)
+    val results = new RecordingResultService(workflowId, stateStore)
     override val resultService: ExecutionResultService = results
   }
 
