@@ -81,13 +81,13 @@ object UnifiedResourceSchema {
       workflowDefaultView: Field[DefaultViewEnum] = DSL.cast(null, classOf[DefaultViewEnum]),
       modelFramework: Field[String] = DSL.cast(null, classOf[String]),
       modelFormat: Field[String] = DSL.cast(null, classOf[String]),
-      workflowHasUnpublishedChanges: Field[java.lang.Boolean] =
-        DSL.cast(null, classOf[java.lang.Boolean]),
+      // Workflow-only: whether a version is pinned as the public copy, so the reader can tell
+      // which copy the row shows a viewer without granted access.
+      workflowPinned: Field[java.lang.Boolean] = DSL.cast(null, classOf[java.lang.Boolean]),
       workflowPublishedName: Field[String] = DSL.cast(null, classOf[String]),
       workflowPublishedDescription: Field[String] = DSL.cast(null, classOf[String]),
       workflowPublishedDefaultView: Field[DefaultViewEnum] =
         DSL.cast(null, classOf[DefaultViewEnum]),
-      workflowPublishedVersionTime: Field[Timestamp] = DSL.cast(null, classOf[Timestamp]),
       viewerHasGrantedAccess: Field[java.lang.Boolean] = DSL.cast(null, classOf[java.lang.Boolean])
   ): UnifiedResourceSchema = {
     new UnifiedResourceSchema(
@@ -119,15 +119,12 @@ object UnifiedResourceSchema {
         workflowDefaultView -> workflowDefaultView.as("workflow_default_view"),
         modelFramework -> modelFramework.as("model_framework"),
         modelFormat -> modelFormat.as("model_format"),
-        workflowHasUnpublishedChanges -> workflowHasUnpublishedChanges
-          .as("workflow_has_unpublished_changes"),
+        workflowPinned -> workflowPinned.as("workflow_pinned"),
         workflowPublishedName -> workflowPublishedName.as("workflow_published_name"),
         workflowPublishedDescription -> workflowPublishedDescription
           .as("workflow_published_description"),
         workflowPublishedDefaultView -> workflowPublishedDefaultView
           .as("workflow_published_default_view"),
-        workflowPublishedVersionTime -> workflowPublishedVersionTime
-          .as("workflow_published_version_time"),
         viewerHasGrantedAccess -> viewerHasGrantedAccess.as("viewer_has_granted_access")
       )
     )

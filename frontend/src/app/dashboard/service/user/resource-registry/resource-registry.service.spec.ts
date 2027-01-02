@@ -265,6 +265,26 @@ describe("ResourceRegistryService", () => {
     expect(registry.entryLink(dataset, 99)).toEqual([HUB_DATASET_RESULT_DETAIL, "5"]);
   });
 
+  it("sends a viewer with access to the hub page when the row shows the pinned copy", () => {
+    // What the row shows decides, not access: a hub card of a pinned workflow shows the pinned copy
+    // to its author too, and the link opens that copy.
+    const pinned = entry({
+      type: EntityType.Workflow,
+      id: 7,
+      accessibleUserIds: [42],
+      workflow: { showsPinnedCopy: true },
+    });
+    expect(registry.entryLink(pinned, 42)).toEqual([HUB_WORKFLOW_RESULT_DETAIL, "7"]);
+    expect(registry.entryLink(pinned, 99)).toEqual([HUB_WORKFLOW_RESULT_DETAIL, "7"]);
+    const working = entry({
+      type: EntityType.Workflow,
+      id: 7,
+      accessibleUserIds: [42],
+      workflow: { showsPinnedCopy: false },
+    });
+    expect(registry.entryLink(working, 42)).toEqual([USER_WORKSPACE, "7"]);
+  });
+
   it("routes the owner to the private page even without an access row", () => {
     const dataset = entry({ type: EntityType.Dataset, id: 5, ownerId: 42, accessibleUserIds: [] });
     expect(registry.entryLink(dataset, 42)).toEqual([USER_DATASET, "5"]);

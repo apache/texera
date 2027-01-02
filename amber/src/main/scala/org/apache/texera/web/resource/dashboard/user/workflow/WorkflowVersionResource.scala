@@ -232,8 +232,9 @@ object WorkflowVersionResource {
           if (isAnchor(version)) true
           // A superseded anchor is shown only as the newest row, which is always shown.
           else if (isIdentityPatch(version)) index == 0
-          // The first (latest) version is important even if it is positional.
-          else if (index == 0) {
+          // The latest save is important even if it is positional. The latest save, not the first
+          // row: with an anchor above it, this is still the row that opens the first window.
+          else if (lastVersionTime.isEmpty) {
             lastVersionTime = Some(version.getCreationTime)
             true
           } else if (lastVersionTime.exists(isWithinTimeLimit(_, version.getCreationTime))) {

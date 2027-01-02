@@ -281,10 +281,10 @@ object HubResource {
           entry.workflow.setDefaultView(listing.defaultView)
           // And the date: the version on show, as the detail page and search date it.
           entry.workflow.setLastModifiedTime(listing.pinnedVersionTime)
-          // Carried like the search listing carries it: a card advertising the pinned copy has to
-          // open that copy, and without this flag the author's own card would open their editor and
-          // show them something else.
-          entry.copy(hasUnpublishedChanges = listing.hasUnpublishedChanges)
+          // Every hub card of a pinned workflow shows the pinned copy, the author's own included, and
+          // a card has to open what it shows: without this the author's card would open their editor
+          // and show them something else.
+          entry.copy(showsPinnedCopy = true)
       }
     }
   }

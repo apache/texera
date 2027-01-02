@@ -44,7 +44,7 @@ import org.scalatest.matchers.should.Matchers
 import org.jooq.{DatePart, ExecuteContext, ExecuteListener}
 import org.jooq.impl.{DSL, DefaultConfiguration, DefaultExecuteListenerProvider}
 import java.lang.reflect.Proxy
-import java.time.OffsetDateTime
+import java.time.{LocalDate, OffsetDateTime}
 import java.util
 import javax.servlet.http.HttpServletRequest
 import javax.ws.rs.{BadRequestException, ForbiddenException, NotFoundException}
@@ -285,6 +285,17 @@ class WorkflowPublishSpec
         DSL.timestampSub(WORKFLOW_VERSION.CREATION_TIME, days, DatePart.DAY)
       )
       .where(WORKFLOW_VERSION.VID.in(vids: _*))
+      .execute()
+
+  /** Moves a workflow's stored modification date back in time, as if it was last saved then. */
+  private def ageWorkflow(wid: Integer, days: Int): Unit =
+    getDSLContext
+      .update(WORKFLOW)
+      .set(
+        WORKFLOW.LAST_MODIFIED_TIME,
+        DSL.timestampSub(WORKFLOW.LAST_MODIFIED_TIME, days, DatePart.DAY)
+      )
+      .where(WORKFLOW.WID.eq(wid))
       .execute()
 
   /** The save made just before `anchor`: the newest row below it that is not an anchor. */
@@ -1109,21 +1120,20 @@ class WorkflowPublishSpec
     listed.getDescription shouldBe "described_while_following"
   }
 
-  it should "tell the hub listing when the copy on show is behind the author's working copy" in {
-    // The card advertises the pinned copy, so clicking it has to open that copy. Without this flag
-    // the author's own card would take them to their editor and show them something else -- the
-    // same signal the search listing carries, on the query the hub builds for itself.
-    val wid = createWorkflow("hub_listing_reports_drift")
-    publishPinned(wid)
+  it should "mark every hub card of a pinned workflow as showing the pinned copy" in {
+    // The card shows the pinned copy -- the author's own card too, since the hub is the public
+    // shelf -- and a card has to open what it shows. Nothing is marked while following.
+    val wid = createWorkflow("hub_card_shows_pinned_copy")
+    workflowResource.makePublic(wid, ownerSession)
+    def shownTo(uid: Integer): Boolean =
+      HubResource.fetchDashboardWorkflowsByWids(Seq(wid), uid).head.showsPinnedCopy
 
-    def listedDrift(): Boolean =
-      HubResource.fetchDashboardWorkflowsByWids(Seq(wid), owner.getUid).head.hasUnpublishedChanges
-
-    listedDrift() shouldBe false
-    edit(wid, editedContent)
-    listedDrift() shouldBe true
+    shownTo(owner.getUid) shouldBe false
     workflowResource.pinLatest(wid, ownerSession)
-    listedDrift() shouldBe false
+    shownTo(owner.getUid) shouldBe true
+    shownTo(stranger.getUid) shouldBe true
+    workflowResource.unpin(wid, ownerSession)
+    shownTo(owner.getUid) shouldBe false
   }
 
   it should "clone the author's latest name and description while nothing is pinned" in {
@@ -1297,56 +1307,36 @@ class WorkflowPublishSpec
     listingOf(ownerSession, wid).workflow.getName shouldBe "private_renamed"
   }
 
-  it should "tell listings when the copy on show is behind the author's working copy" in {
-    // What sends the author to the published preview instead of their editor when they click their
-    // own workflow in the hub: the entry is advertising the pinned version, not what they are editing.
-    val wid = createWorkflow("listing_reports_drift")
+  it should "mark a search row as showing the pinned copy only for a viewer without granted access" in {
+    // The row shows whichever copy the viewer is served, and its link has to open that copy: the
+    // pinned one for a stranger, the working copy for the author and for a collaborator -- whether
+    // or not the author has edited since the pin.
+    val wid = createWorkflow("search_row_shows_pinned_copy")
     publishPinned(wid)
+    def shownTo(user: SessionUser): Boolean = listingOf(user, wid).showsPinnedCopy
 
-    def drifted(): Boolean = listingOf(ownerSession, wid).hasUnpublishedChanges
-
-    drifted() shouldBe false
+    shownTo(strangerSession) shouldBe true
+    shownTo(ownerSession) shouldBe false
     edit(wid, editedContent)
-    drifted() shouldBe true
-    workflowResource.pinLatest(wid, ownerSession)
-    drifted() shouldBe false
+    shownTo(strangerSession) shouldBe true
+    shownTo(ownerSession) shouldBe false
+    grantAccess(wid, PrivilegeEnum.READ)
+    shownTo(strangerSession) shouldBe false
+    revokeAccess(wid)
   }
 
-  it should "report the same drift to a listing as to the share dialog" in {
-    // Three places answer "is the public behind?": the share dialog in Scala, the search projection
-    // and the hub listing in SQL. A rename or a change of view exercises the fields most easily left
-    // out of one of them, and a card that disagrees with the dialog is a card the author distrusts.
-    val wid = createWorkflow("listing_matches_dialog")
-    publishPinned(wid)
+  it should "never mark a row of a workflow with nothing pinned" in {
+    def shownTo(user: SessionUser, wid: Integer): Boolean = listingOf(user, wid).showsPinnedCopy
 
-    relabel(wid, "renamed_after_pinning", "a workflow")
-    listingOf(ownerSession, wid).hasUnpublishedChanges shouldBe statusOf(wid).hasUnpublishedChanges
-    listingOf(ownerSession, wid).hasUnpublishedChanges shouldBe true
-
-    workflowResource.pinLatest(wid, ownerSession)
-    getDSLContext
-      .update(WORKFLOW)
-      .set(WORKFLOW.DEFAULT_VIEW, DefaultViewEnum.FORM)
-      .where(WORKFLOW.WID.eq(wid))
-      .execute()
-
-    listingOf(ownerSession, wid).hasUnpublishedChanges shouldBe statusOf(wid).hasUnpublishedChanges
-    listingOf(ownerSession, wid).hasUnpublishedChanges shouldBe true
-  }
-
-  it should "never report drift for a workflow with nothing frozen" in {
-    // Drift is "what the public sees is not what you have", so it can only be true of a workflow that
-    // has a frozen copy at all. Private and public-but-following both have none.
-    def driftOf(wid: Integer): Boolean = listingOf(ownerSession, wid).hasUnpublishedChanges
-
-    val priv = createWorkflow("listing_ignores_private")
+    val priv = createWorkflow("row_of_private_workflow")
     edit(priv, editedContent)
-    driftOf(priv) shouldBe false
+    shownTo(ownerSession, priv) shouldBe false
 
-    val following = createWorkflow("listing_ignores_unpinned")
+    val following = createWorkflow("row_of_following_workflow")
     workflowResource.makePublic(following, ownerSession)
     edit(following, editedContent)
-    driftOf(following) shouldBe false
+    shownTo(ownerSession, following) shouldBe false
+    shownTo(strangerSession, following) shouldBe false
   }
 
   behavior of "the revision history"
@@ -1382,6 +1372,25 @@ class WorkflowPublishSpec
     // The anchor, and the save it was taken from.
     shown.count(_.isCurrentlyPublic) shouldBe 1
     shown.size should be >= 2
+  }
+
+  it should "keep a save that only moved an operator visible once a pin sits above it" in {
+    // The latest save is always shown, however small. With the anchor above it, that save is no
+    // longer the first row, and judged on content a move of an operator would fold away.
+    val wid = createWorkflow("pin_after_moving_an_operator")
+    edit(
+      wid,
+      """{"operators":[],"note":"content_as_published","operatorPositions":{"op-1":{"x":1}}}"""
+    )
+    edit(
+      wid,
+      """{"operators":[],"note":"content_as_published","operatorPositions":{"op-1":{"x":5}}}"""
+    )
+    publishPinned(wid)
+    val anchor = workflowDao.fetchOneByWid(wid).getPublishedVersionId
+
+    val shown = versionResource.retrieveVersionsOfWorkflow(wid, ownerSession)
+    saveBefore(shown, anchor).importance shouldBe true
   }
 
   it should "move the mark when the pin moves, and let the superseded anchor fold nothing" in {
@@ -1503,6 +1512,31 @@ class WorkflowPublishSpec
     workflowDao.fetchOneByWid(wid).getPublishedName shouldBe "renamed_after_pinning"
   }
 
+  it should "date a pin taken while following by that pin, even when it reuses the anchor" in {
+    // pin -> unpin -> rename -> pin. Nothing is pinned when the second pin lands, so the public
+    // copy is the working copy, nothing differs, and the anchor is reused -- but it was dated by
+    // the first pin, and the title the public now sees did not exist then. Re-dated, not twinned.
+    val wid = createWorkflow("re_pin_while_following")
+    publishPinned(wid)
+    ageVersions(anchorRowsOf(wid), days = 2)
+    val firstPin = statusOf(wid).pinnedVersionTime.get
+
+    workflowResource.unpin(wid, ownerSession)
+    relabel(wid, "renamed_while_following", "a workflow")
+    workflowResource.pinLatest(wid, ownerSession)
+    statusOf(wid).pinnedVersionTime.get.after(firstPin) shouldBe true
+    anchorRowsOf(wid) should have size 1
+
+    // The same through a take-down, which drops the pin as well.
+    ageVersions(anchorRowsOf(wid), days = 2)
+    val secondPin = statusOf(wid).pinnedVersionTime.get
+    workflowResource.makePrivate(wid, ownerSession)
+    relabel(wid, "renamed_while_private", "a workflow")
+    publishPinned(wid)
+    statusOf(wid).pinnedVersionTime.get.after(secondPin) shouldBe true
+    anchorRowsOf(wid) should have size 1
+  }
+
   it should "report no pinned version while following, nor after the pin is dropped" in {
     val wid = createWorkflow("no_anchor_while_following")
     workflowResource.makePublic(wid, ownerSession)
@@ -1546,6 +1580,40 @@ class WorkflowPublishSpec
     val stored = workflowDao.fetchOneByWid(wid).getLastModifiedTime
     workflowResource.retrieveWorkflow(wid, ownerSession).lastModifiedTime shouldBe stored
     listingOf(ownerSession, wid).workflow.getLastModifiedTime shouldBe stored
+  }
+
+  it should "sort a public viewer's listing by the date it shows" in {
+    // Saved long ago and pinned just now: a public viewer reads "pinned <now>" on the card, and the
+    // card sorts by that -- above one saved yesterday -- rather than by the stored date the author
+    // sees. The author's own listing keeps the stored order.
+    val pinnedToday = createWorkflow("saved_long_ago_pinned_today")
+    ageWorkflow(pinnedToday, days = 10)
+    publishPinned(pinnedToday)
+    val savedYesterday = createWorkflow("saved_yesterday")
+    ageWorkflow(savedYesterday, days = 1)
+    workflowResource.makePublic(savedYesterday, ownerSession)
+
+    val byEditTime = SearchQueryParams(
+      workflowIDs = keywordIds(pinnedToday, savedYesterday),
+      orderBy = "EditTimeDesc"
+    )
+    searchWids(strangerSession, byEditTime) shouldBe List(pinnedToday, savedYesterday)
+    searchWids(ownerSession, byEditTime) shouldBe List(savedYesterday, pinnedToday)
+  }
+
+  it should "filter a public viewer's listing by the date it shows" in {
+    // The same date decides the modification-time filter: pinned this week, the workflow is in a
+    // public viewer's "this week" however long ago the author last saved it, and not in the author's.
+    val wid = createWorkflow("saved_long_ago_pinned_this_week")
+    ageWorkflow(wid, days = 10)
+    publishPinned(wid)
+
+    val thisWeek = SearchQueryParams(
+      workflowIDs = keywordIds(wid),
+      modifiedStartDate = LocalDate.now().minusDays(7).toString
+    )
+    searchWids(strangerSession, thisWeek) shouldBe List(wid)
+    searchWids(ownerSession, thisWeek) shouldBe Nil
   }
 
   behavior of "a pin and a save meeting on the row"

@@ -117,9 +117,11 @@ object WorkflowResource {
       workflow: Workflow,
       ownerId: Integer,
       coverImage: Option[String],
-      // Behind the author's working copy? Listings use it to open the published preview instead of
-      // the editor -- for the author too, since that is what the entry is showing.
-      hasUnpublishedChanges: Boolean = false
+      // Whether the row shows the pinned copy rather than the working copy. A listing opens the
+      // published preview then instead of the editor -- for the author too, since that is what the
+      // entry is showing. Every hub card of a pinned workflow does; a search row only for a viewer
+      // without granted access.
+      showsPinnedCopy: Boolean = false
   )
 
   case class WorkflowWithPrivilege(
@@ -731,6 +733,10 @@ class WorkflowResource extends LazyLogging {
     )
   }
 
+  /**
+    * Publishes the workflow. The public follows the author's latest content until a version is
+    * pinned; see [[pinLatest]].
+    */
   @PUT
   @RolesAllowed(Array("REGULAR", "ADMIN"))
   @Path("/public/{wid}")

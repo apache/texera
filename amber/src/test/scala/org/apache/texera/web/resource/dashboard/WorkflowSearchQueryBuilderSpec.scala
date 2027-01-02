@@ -64,8 +64,7 @@ class WorkflowSearchQueryBuilderSpec extends AnyFlatSpec with Matchers {
   // The select lists default_view under its own alias (not carried by the WORKFLOW POJO),
   // and toEntryImpl reads it back by that alias — the record has to carry the column.
   private val defaultViewField = WORKFLOW.DEFAULT_VIEW.as("workflow_default_view")
-  private val driftField =
-    JDSL.field(JDSL.name("workflow_has_unpublished_changes"), classOf[java.lang.Boolean])
+  private val pinnedField = JDSL.field(JDSL.name("workflow_pinned"), classOf[java.lang.Boolean])
   private val publishedNameField = JDSL.field(JDSL.name("workflow_published_name"), classOf[String])
   private val publishedDefaultViewField =
     WORKFLOW.PUBLISHED_DEFAULT_VIEW.as("workflow_published_default_view")
@@ -73,8 +72,9 @@ class WorkflowSearchQueryBuilderSpec extends AnyFlatSpec with Matchers {
     JDSL.field(JDSL.name("workflow_published_description"), classOf[String])
   private val grantedField =
     JDSL.field(JDSL.name("viewer_has_granted_access"), classOf[java.lang.Boolean])
-  private val publishedVersionTimeField =
-    JDSL.field(JDSL.name("workflow_published_version_time"), classOf[Timestamp])
+  // The listing's date is computed for the caller and projected under its own alias, like the view.
+  private val shownModifiedTimeField =
+    JDSL.field(JDSL.name("workflow_shown_modified_time"), classOf[Timestamp])
 
   private val ownerUid: Integer = Integer.valueOf(42)
   private val viewerUid: Integer = Integer.valueOf(43)
@@ -93,14 +93,14 @@ class WorkflowSearchQueryBuilderSpec extends AnyFlatSpec with Matchers {
       privilege: PrivilegeEnum = PrivilegeEnum.WRITE,
       cover: String = "cover-b64",
       defaultView: DefaultViewEnum = DefaultViewEnum.CANVAS,
-      hasUnpublishedChanges: java.lang.Boolean = null,
+      pinned: java.lang.Boolean = null,
       // The rows these tests describe belong to a viewer who was granted access, which is what
       // leaves the author's own name and description in place.
       grantedAccess: java.lang.Boolean = java.lang.Boolean.TRUE,
       publishedName: String = null,
       publishedDescription: String = null,
       publishedDefaultView: DefaultViewEnum = null,
-      publishedVersionTime: Timestamp = null
+      lastModified: Timestamp = null
   ): Record = {
     val record = ctx.newRecord(
       WORKFLOW.WID,
@@ -111,11 +111,11 @@ class WorkflowSearchQueryBuilderSpec extends AnyFlatSpec with Matchers {
       USER.NAME,
       coverField,
       defaultViewField,
-      driftField,
+      pinnedField,
       publishedNameField,
       publishedDescriptionField,
       publishedDefaultViewField,
-      publishedVersionTimeField,
+      shownModifiedTimeField,
       grantedField
     )
     record.set(WORKFLOW.WID, wid)
@@ -126,11 +126,11 @@ class WorkflowSearchQueryBuilderSpec extends AnyFlatSpec with Matchers {
     record.set(USER.NAME, "owner-name")
     record.set(coverField, cover)
     record.set(defaultViewField, defaultView)
-    record.set(driftField, hasUnpublishedChanges)
+    record.set(pinnedField, pinned)
     record.set(publishedNameField, publishedName)
     record.set(publishedDescriptionField, publishedDescription)
     record.set(publishedDefaultViewField, publishedDefaultView)
-    record.set(publishedVersionTimeField, publishedVersionTime)
+    record.set(shownModifiedTimeField, lastModified)
     record.set(grantedField, grantedAccess)
     record
   }
@@ -158,6 +158,30 @@ class WorkflowSearchQueryBuilderSpec extends AnyFlatSpec with Matchers {
     workflow.getDescription shouldBe "described-as-published"
   }
 
+  it should "say the row shows the pinned copy only to a viewer without granted access" in {
+    // The link opens what the row shows: the pinned copy for such a viewer, the working copy for
+    // the owner and for a collaborator. NULL is what the other resource types project.
+    val yes = java.lang.Boolean.TRUE
+    val no = java.lang.Boolean.FALSE
+    workflowOf(
+      translatedRecord(grantedAccess = no, pinned = yes),
+      viewerUid
+    ).showsPinnedCopy shouldBe true
+    workflowOf(
+      translatedRecord(grantedAccess = yes, pinned = yes),
+      viewerUid
+    ).showsPinnedCopy shouldBe false
+    workflowOf(
+      translatedRecord(grantedAccess = no, pinned = yes),
+      ownerUid
+    ).showsPinnedCopy shouldBe false
+    workflowOf(
+      translatedRecord(grantedAccess = no, pinned = no),
+      viewerUid
+    ).showsPinnedCopy shouldBe false
+    workflowOf(translatedRecord(grantedAccess = no), viewerUid).showsPinnedCopy shouldBe false
+  }
+
   it should "serve the pinned view to a viewer without granted access" in {
     // A card that opened the frozen copy in the author's live view would offer a Form View over a
     // graph that carries no form; the view travels with the name and the description.
@@ -169,20 +193,6 @@ class WorkflowSearchQueryBuilderSpec extends AnyFlatSpec with Matchers {
     )
 
     workflowOf(record, viewerUid).workflow.getDefaultView shouldBe DefaultViewEnum.CANVAS
-  }
-
-  it should "date the listing by the pinned version for a viewer without granted access" in {
-    // The same copy the detail page serves carries the same date: that of the pinned version, not
-    // of an edit the viewer cannot see. The row's own modification time is left alone for a viewer
-    // who was granted access, since they are shown the working copy.
-    val pinnedAt = new Timestamp(1_700_000_000_000L)
-    val viewer =
-      translatedRecord(grantedAccess = java.lang.Boolean.FALSE, publishedVersionTime = pinnedAt)
-    val collaborator =
-      translatedRecord(grantedAccess = java.lang.Boolean.TRUE, publishedVersionTime = pinnedAt)
-
-    workflowOf(viewer, viewerUid).workflow.getLastModifiedTime shouldBe pinnedAt
-    workflowOf(collaborator, ownerUid).workflow.getLastModifiedTime shouldBe null
   }
 
   it should "leave the author's live name and description for a viewer who was granted access" in {
@@ -287,6 +297,15 @@ class WorkflowSearchQueryBuilderSpec extends AnyFlatSpec with Matchers {
   it should "wrap the cover image in an Option" in {
     workflowOf(translatedRecord(), ownerUid).coverImage shouldBe Some("cover-b64")
     workflowOf(translatedRecord(cover = null), ownerUid).coverImage shouldBe None
+  }
+
+  it should "carry the listing's date off its own aliased column" in {
+    // The select dates a row by the copy the caller is shown, under its own alias (the WORKFLOW
+    // POJO the record maps into does not carry it), so toEntryImpl must read it back by alias.
+    val shownAt = new Timestamp(1_700_000_000_000L)
+    val dated = workflowOf(translatedRecord(lastModified = shownAt), ownerUid).workflow
+    dated.getLastModifiedTime shouldBe shownAt
+    workflowOf(translatedRecord(), ownerUid).workflow.getLastModifiedTime shouldBe null
   }
 
   it should "carry the default view off its own aliased column" in {

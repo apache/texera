@@ -37,7 +37,7 @@
     <ng-container *ngFor="let row of versionsList; let i=index; let l=count;">
       <tr
         *ngIf="row.importance || row.expand"
-        [ngClass]="{'selected-row': selectedRowIndex === i}">
+        [ngClass]="{'selected-row': workflowVersionService.selectedVersionId.getValue() === row.vId}">
         <td
           nzAlign="right"
           [nzShowExpand]="row.importance"
@@ -50,9 +50,22 @@
           <button
             nz-button
             nzType="link"
-            (click)="getVersion(row.vId, getDisplayedVersionId(i, l), i)"
+            (click)="getVersion(row.vId, getDisplayedVersionId(i, l))"
             class="version-link">
             {{row.creationTime | date:'MM/dd/yy HH:mm:ss'}}
+            <!--
+              The pinned version, which the Hub serves while a version is pinned, marked as a quiet
+              second line rather than a tag: the panel is 230px wide, so horizontal room is scarce
+              while vertical room is free, and the date is already on the line above. This is also
+              how an author who has moved on gets the public copy's graph back -- the row is here, so
+              restoring it is the restore they already know.
+            -->
+            <span
+              *ngIf="row.isCurrentlyPublic"
+              class="publication">
+              <span class="publication-mark"></span>
+              Currently public
+            </span>
           </button>
         </td>
       </tr>

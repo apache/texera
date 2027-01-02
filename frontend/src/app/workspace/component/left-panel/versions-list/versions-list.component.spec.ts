@@ -155,6 +155,32 @@ describe("VersionsListComponent", () => {
       expect(unhighlightSpy).toHaveBeenCalledWith(highlights);
     });
 
+    it("moves the mark when the pinned version changes while the panel is open", () => {
+      // Pinning happens in the share dialog, over this panel: a mark read once would still be on
+      // whichever version was public when the panel was opened.
+      const before: WorkflowVersionEntry[] = [
+        { vId: 9, creationTime: 300, content: "c", importance: true },
+        { vId: 8, creationTime: 200, content: "b", importance: true, isCurrentlyPublic: true },
+      ];
+      const after: WorkflowVersionEntry[] = [
+        { vId: 9, creationTime: 300, content: "c", importance: true, isCurrentlyPublic: true },
+        { vId: 8, creationTime: 200, content: "b", importance: true },
+      ];
+      (component.route.snapshot.params as any).id = 42;
+      const retrieve = vi
+        .spyOn(workflowVersionService, "retrieveVersionsOfWorkflow")
+        .mockReturnValueOnce(of(before))
+        .mockReturnValueOnce(of(after));
+
+      component.ngOnInit();
+      expect(component.versionsList?.map(v => v.isCurrentlyPublic)).toEqual([undefined, true]);
+
+      workflowVersionService.notifyPublicVersionChanged();
+
+      expect(retrieve).toHaveBeenCalledTimes(2);
+      expect(component.versionsList?.map(v => v.isCurrentlyPublic)).toEqual([true, undefined]);
+    });
+
     it("should not retrieve versions when the route has no workflow id", () => {
       (component.route.snapshot.params as any).id = undefined;
       const retrieveSpy = vi.spyOn(workflowVersionService, "retrieveVersionsOfWorkflow");
@@ -187,16 +213,14 @@ describe("VersionsListComponent", () => {
   describe("getVersion", () => {
     const mockWorkflow = { content: {} } as unknown as Workflow;
 
-    it("should select the row, fetch the version and display it", () => {
+    it("should fetch the version and display it", () => {
       const retrieveSpy = vi
         .spyOn(workflowVersionService, "retrieveWorkflowByVersion")
         .mockReturnValue(of(mockWorkflow));
       const displaySpy = vi.spyOn(workflowVersionService, "displayParticularVersion").mockImplementation(() => {});
 
-      component.getVersion(7, 3, 2);
+      component.getVersion(7, 3);
 
-      // selected row is recorded immediately (synchronously)
-      expect(component.selectedRowIndex).toBe(2);
       // wid comes from the workflow metadata (default is 0)
       expect(retrieveSpy).toHaveBeenCalledWith(0, 7);
       expect(displaySpy).toHaveBeenCalledWith(mockWorkflow, 7, 3);
@@ -209,10 +233,9 @@ describe("VersionsListComponent", () => {
         .mockReturnValue(of(mockWorkflow));
       vi.spyOn(workflowVersionService, "displayParticularVersion").mockImplementation(() => {});
 
-      component.getVersion(4, 1, 0);
+      component.getVersion(4, 1);
 
       expect(retrieveSpy).toHaveBeenCalledWith(99, 4);
-      expect(component.selectedRowIndex).toBe(0);
     });
   });
   /**
@@ -265,12 +288,39 @@ describe("VersionsListComponent", () => {
       expect(numbers).toEqual(["3", "2", "1"]);
     });
 
-    it("marks only the selected row", () => {
-      component.selectedRowIndex = 1;
+    it("highlights only the row of the selected version", () => {
+      workflowVersionService.selectedVersionId.next(1);
       const rows = renderRows([makeEntry(2, true), makeEntry(1, true)]);
 
       expect(rows[0].classList).not.toContain("selected-row");
       expect(rows[1].classList).toContain("selected-row");
+    });
+
+    it("keeps the highlight on the same version when a row is added above it", () => {
+      // A pin adds a version at the top while an older one may be open; a highlight kept by row
+      // number would slide onto the row above.
+      workflowVersionService.selectedVersionId.next(1);
+      renderRows([makeEntry(2, true), makeEntry(1, true)]);
+      const rows = renderRows([makeEntry(3, true), makeEntry(2, true), makeEntry(1, true)]);
+
+      expect(rows.map(r => r.classList.contains("selected-row"))).toEqual([false, false, true]);
+    });
+
+    it("drops the highlight once no version is open", () => {
+      workflowVersionService.selectedVersionId.next(1);
+      renderRows([makeEntry(2, true), makeEntry(1, true)]);
+      workflowVersionService.selectedVersionId.next(null);
+      const rows = renderRows([makeEntry(2, true), makeEntry(1, true)]);
+
+      expect(rows.every(r => !r.classList.contains("selected-row"))).toBe(true);
+    });
+
+    it("draws the mark on the public version only", () => {
+      const publicRow = { ...makeEntry(2, true), isCurrentlyPublic: true };
+      const rows = renderRows([publicRow, makeEntry(1, true)]);
+
+      expect(rows[0].textContent).toContain("Currently public");
+      expect(rows[1].textContent).not.toContain("Currently public");
     });
 
     it("offers the expand control only on an important version", () => {
@@ -287,7 +337,7 @@ describe("VersionsListComponent", () => {
       rows[1].querySelector<HTMLButtonElement>("button.version-link")!.click();
 
       // vId of the clicked row, its displayed (descending) number, and its index.
-      expect(getVersion).toHaveBeenCalledWith(20, 1, 1);
+      expect(getVersion).toHaveBeenCalledWith(20, 1);
     });
 
     it("shows the timestamp in the compact date format", () => {

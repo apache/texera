@@ -26,4 +26,9 @@ export interface DashboardWorkflow {
   accessLevel: string;
   ownerId: number;
   coverImage: string | null;
+  /**
+   * Whether the row shows the pinned copy rather than the working copy: every hub card of a pinned
+   * workflow, and a search row for a viewer without granted access. A link opens what the row shows.
+   */
+  showsPinnedCopy?: boolean;
 }

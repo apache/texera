@@ -27,7 +27,7 @@ import org.apache.texera.dao.jooq.generated.enums.DefaultViewEnum
 import org.apache.texera.dao.jooq.generated.tables.daos.WorkflowDao
 import org.apache.texera.dao.jooq.generated.tables.pojos.Workflow
 import org.jooq.impl.DSL
-import org.jooq.{Condition, DSLContext}
+import org.jooq.DSLContext
 
 import java.sql.Timestamp
 import javax.ws.rs.{BadRequestException, NotFoundException}
@@ -197,7 +197,8 @@ object WorkflowPublishService extends LazyLogging {
       // since it was written, so it replays to the current content; this is what keeps pinning
       // again, or unpinning and pinning, from leaving twins -- unless the pin is about to freeze
       // more than that row's date names: a title or description changed since (no version row
-      // records those) gets an anchor of its own, dated now.
+      // records those) gets an anchor of its own, dated now. While nothing is pinned there is no
+      // frozen copy for that comparison, so a row reused then is dated anew instead.
       val newest = ctx
         .select(WORKFLOW_VERSION.VID, WORKFLOW_VERSION.CONTENT)
         .from(WORKFLOW_VERSION)
@@ -210,8 +211,19 @@ object WorkflowPublishService extends LazyLogging {
           newest.get(WORKFLOW_VERSION.CONTENT) == WorkflowVersionResource.IDENTITY_PATCH &&
           !differs(publicCopyOf(workflow), workingCopyOf(workflow))
       val anchorVid =
-        if (reusable) newest.get(WORKFLOW_VERSION.VID)
-        else WorkflowVersionResource.insertNewVersion(wid, ctx = ctx).getVid
+        if (reusable) {
+          val vid = newest.get(WORKFLOW_VERSION.VID)
+          // Left from a pin since dropped, the row is dated by that pin; this one is taken now, and
+          // may freeze a title or view that did not exist then.
+          if (workflow.getPublishedVersionId == null) {
+            ctx
+              .update(WORKFLOW_VERSION)
+              .set(WORKFLOW_VERSION.CREATION_TIME, DSL.currentTimestamp())
+              .where(WORKFLOW_VERSION.VID.eq(vid))
+              .execute()
+          }
+          vid
+        } else WorkflowVersionResource.insertNewVersion(wid, ctx = ctx).getVid
 
       writePin(ctx, wid, anchorVid)
     }
@@ -321,21 +333,8 @@ object WorkflowPublishService extends LazyLogging {
     )
 
   /**
-    * [[differs]] as a condition, for the listings that ask about many workflows at once: the same
-    * fields, so a card and the share dialog can never disagree about whether edits are held back.
-    * Only meaningful on a row that is pinned -- while following, every frozen column is NULL and
-    * `isDistinctFrom` would read that as drift.
-    */
-  val pinDiffersFromWorkingCopy: Condition =
-    WORKFLOW.PUBLISHED_CONTENT
-      .isDistinctFrom(WORKFLOW.CONTENT)
-      .or(WORKFLOW.PUBLISHED_NAME.isDistinctFrom(WORKFLOW.NAME))
-      .or(WORKFLOW.PUBLISHED_DESCRIPTION.isDistinctFrom(WORKFLOW.DESCRIPTION))
-      .or(WORKFLOW.PUBLISHED_DEFAULT_VIEW.isDistinctFrom(WORKFLOW.DEFAULT_VIEW))
-
-  /**
-    * What a listing needs about one pinned workflow: the frozen name and description it must show
-    * instead of the author's live ones, and whether those live ones have moved on.
+    * What a listing needs about one pinned workflow: the frozen name, description and view it must
+    * show instead of the author's live ones, and the date of the version on show.
     */
   case class PinnedListing(
       name: String,
@@ -343,21 +342,16 @@ object WorkflowPublishService extends LazyLogging {
       defaultView: DefaultViewEnum,
       // The date of the version on show, shown in place of the author's last edit; see
       // [[publicModifiedTime]].
-      pinnedVersionTime: Timestamp,
-      hasUnpublishedChanges: Boolean
+      pinnedVersionTime: Timestamp
   )
 
   /**
     * The pinned listings among `wids`, keyed by wid. A workflow that follows the author's latest is
-    * simply absent, which leaves its live values in place and its drift flag false.
-    *
-    * Drift is decided in SQL here rather than by [[differs]], because a listing asks about many
-    * workflows at once and none of their contents are worth shipping back to compare in memory.
+    * simply absent, which leaves its live values in place.
     */
   def pinnedListingsOf(wids: Seq[Integer]): Map[Integer, PinnedListing] =
     if (wids.isEmpty) Map()
     else {
-      val drifted = pinDiffersFromWorkingCopy
       val pinnedVersionTime =
         DSL.nvl(WORKFLOW_VERSION.CREATION_TIME, WORKFLOW.LAST_MODIFIED_TIME)
       context
@@ -366,8 +360,7 @@ object WorkflowPublishService extends LazyLogging {
           WORKFLOW.PUBLISHED_NAME,
           WORKFLOW.PUBLISHED_DESCRIPTION,
           WORKFLOW.PUBLISHED_DEFAULT_VIEW,
-          pinnedVersionTime,
-          drifted
+          pinnedVersionTime
         )
         .from(WORKFLOW)
         .leftJoin(WORKFLOW_VERSION)
@@ -380,8 +373,7 @@ object WorkflowPublishService extends LazyLogging {
             row.get(WORKFLOW.PUBLISHED_NAME),
             row.get(WORKFLOW.PUBLISHED_DESCRIPTION),
             row.get(WORKFLOW.PUBLISHED_DEFAULT_VIEW),
-            row.get(pinnedVersionTime),
-            row.get(drifted)
+            row.get(pinnedVersionTime)
           )
         )
         .toMap
