@@ -91,7 +91,7 @@ To let Texera read the same file, create a dataset in Texera, drag-and-drop the 
 ### 2.2. Read the source data using data input operators
 After the file is in a dataset, create a workflow and add a data-input operator that reads the file. 
 
-Because the file is CSV, we should use **CSVFileScanOperator** and specify the file path. Running the workflow should display the same table as Cell 1 in the result panel:
+Because the file is CSV, we should use **CSVFileScanOperator** and specify the file path. After you run the workflow, the operator's result should be the same table as Cell 1:
 ![2025-07-10 13 53 56](/images/github-assets/5efa28b6-3e72-488a-8abf-a001a5e6136d.png)
 
 
@@ -154,7 +154,7 @@ class TextLengthStatsOperator(UDFTableOperator):
 ```
 <img width="1600" height="742" alt="Screenshot 2025-07-10 at 4 30 28 PM" src="/images/github-assets/77bb0de3-7e9f-4f44-ac73-1f29e34a7401.png" />
 
-2. Yield the result as a table with columns `min`, `max`, and `mean` to the downstream. Make sure to declare the output schema in the operator panel. The result will be shown in the "Result" tab:
+2. Yield the result as a table with columns `min`, `max`, and `mean` to the downstream. Make sure to declare the output schema in the operator panel. After the run, rest the mouse on the operator to see the result on the canvas:
 ```python
 from typing import Iterator, Optional
 from pytexera import *
@@ -179,7 +179,7 @@ To view intermediate results, for example, the results after SortOperator, right
 
 ![2025-07-10 16 20 50](/images/github-assets/e2238f32-8b12-4e2a-ae5d-8eb8506edbee.png)
 
-Texera will now show the operator’s output in the result panel. 
+Texera now keeps the operator’s output. Rest the mouse on the operator to see it on the canvas.
 <img width="1600" height="767" alt="Screenshot 2025-07-10 at 9 41 25 PM" src="/images/github-assets/9e600e5f-f2a9-41dc-a8a5-9f261d45ac43.png" />
 
 

@@ -59,7 +59,9 @@ This is Texera's dashboard page. On the left navigation bar, you can switch betw
 
    The panel will show up when you highlight a specific operator (by clicking on it) in the Workflow Canvas. You can customize the properties of the selected operator, for example, set the keyword for a filter. When the selected operator is configured correctly, a green ring will surround it; while a red ring usually indicates an error in configuration or connection to other operators.
 
-4. **Result Panel**:
+4. **Console**:
 
-   By default or when there is no result, it is hidden. You can click on the little UP arrow to expand this panel. When a workflow is finished running, the result panel will pop up with the data. You may slide up and down or left and right to view the data inside the panel.  
+   It is the panel at the bottom. It is closed at first: click the button at the bottom left to open it. It shows what the operators printed and their errors. When you select one operator, it shows only that operator's messages.
+
+The results are on the canvas, not in a panel. After a run, rest the mouse on an operator to preview its result, and click **Pin** to keep the result open beside the operator. See [View the Results of Several Operators](/docs/getting-started/view-operator-results/).
 

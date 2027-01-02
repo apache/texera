@@ -1,0 +1,58 @@
+[
+  {
+    "question": "If I share a workflow with someone and give them write access, can they delete it?",
+    "expected": ["references/security.md"]
+  },
+  {
+    "question": "How do I upload a CSV file and use it in my workflow?",
+    "expected": ["references/create-dataset-upload-data.md"]
+  },
+  {
+    "question": "Where can I see how much of my quota I've used?",
+    "expected": ["references/ui-overview.md"]
+  },
+  {
+    "question": "What's the difference between a local computing unit and a Kubernetes one?",
+    "expected": ["references/security.md"]
+  },
+  {
+    "question": "Where do I see the results after my workflow finishes running?",
+    "expected": ["references/view-operator-results.md"]
+  },
+  {
+    "question": "Can I compare the results of two operators side by side?",
+    "expected": ["references/view-operator-results.md"]
+  },
+  {
+    "question": "What are the different parts of the workflow editor for?",
+    "expected": ["references/guide-for-how-to-use-texera.md"]
+  },
+  {
+    "question": "Can I get my workflow as a Python script and run it on my own computer?",
+    "expected": ["references/export-workflow-to-python.md"]
+  },
+  {
+    "question": "I have a Jupyter notebook. Can I turn it into a Texera workflow?",
+    "expected": ["references/migrate-jupyter-notebook.md"]
+  },
+  {
+    "question": "What can an admin do that a regular user can't?",
+    "expected": ["references/security.md"]
+  },
+  {
+    "question": "What happens behind the scenes when I run a workflow?",
+    "expected": ["references/overview.md", "references/concepts.md"]
+  },
+  {
+    "question": "How do I write a Python UDF?",
+    "expected": ["references/guide-to-use-python-udf.md"]
+  },
+  {
+    "question": "What does \"Set Snapshot\" mean on an operator's output port?",
+    "expected": ["references/output-modes.md"]
+  },
+  {
+    "question": "My operator has two outputs. How do I see the rows of the second one?",
+    "expected": ["references/view-operator-results.md"]
+  }
+]

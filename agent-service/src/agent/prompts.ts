@@ -90,7 +90,7 @@ export function buildSystemPrompt(skills: readonly Skill[]): string {
   return `${SYSTEM_PROMPT_TEMPLATE}
 ## Skills
 
-A skill is a guide for one kind of task. When a task matches a skill's line below, call \`${TOOL_NAME_LOAD_SKILL}\` with its name before you act; the guide then stays in the conversation, so load each skill once.
+A skill is a guide for one kind of task. When a task matches a skill's line below, call \`${TOOL_NAME_LOAD_SKILL}\` with its name before you act; the guide then stays in the conversation, so load each guide once.
 ${lines.join("\n")}
 `;
 }

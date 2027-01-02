@@ -29,6 +29,17 @@ const SKILLS: Skill[] = [
 const run = async (agentTool: any, args: Record<string, unknown>) =>
   agentTool.execute(args, { toolCallId: "test-call", messages: [] });
 
+/** A skill with two files of its own. */
+const DOCS: Skill = {
+  name: "docs",
+  description: "The documentation.",
+  body: "# Docs\n\nThe pages: `references/a.md`, `references/b.md`.",
+  files: new Map([
+    ["references/a.md", "Page A"],
+    ["references/b.md", "Page B"],
+  ]),
+};
+
 describe("load_skill", () => {
   const loadSkill = createLoadSkillTool(SKILLS);
   const inputSchema = loadSkill.inputSchema as any;
@@ -99,7 +110,9 @@ describe("load_skill", () => {
 
   test("says what it returns, and leaves when to load a skill to the system prompt", () => {
     // The rule is written once, in the Skills section of the system prompt, and not again here.
-    expect(loadSkill.description).toBe("Return the guide of the skill with this name.");
+    expect(loadSkill.description).toBe(
+      "Return the guide of the skill with this name or, given a file, one of the files its guide names."
+    );
     expect(inputSchema.shape.name.description).toContain("Skills section of the system prompt");
   });
 
@@ -107,5 +120,49 @@ describe("load_skill", () => {
     const onlyR = createLoadSkillTool([SKILLS[1]]).inputSchema as any;
     expect(onlyR.safeParse({ name: "r-udf" }).success).toBe(true);
     expect(onlyR.safeParse({ name: "python-udf" }).success).toBe(false);
+  });
+
+  describe("with a file", () => {
+    const withDocs = createLoadSkillTool([...SKILLS, DOCS]);
+
+    test("returns that file of the skill, and not the guide", async () => {
+      expect(await run(withDocs, { name: "docs", file: "references/a.md" })).toBe("Page A");
+      expect(await run(withDocs, { name: "docs", file: "references/b.md" })).toBe("Page B");
+    });
+
+    test.each([
+      ["is left out", {}],
+      ["is null", { file: null }],
+      ["is empty", { file: "" }],
+    ])("returns the guide when the file %s", async (_, input) => {
+      const args = { name: "docs", ...input };
+      expect((withDocs.inputSchema as any).safeParse(args).success).toBe(true);
+      expect(await run(withDocs, args)).toBe(DOCS.body);
+    });
+
+    test.each([
+      "references/c.md",
+      "a.md",
+      "references/A.md",
+      "SKILL.md",
+      "references/../references/a.md",
+      "../python-udf/SKILL.md",
+      "/etc/passwd",
+    ])("answers %s, which is not one of the skill's files, with the files there are", async file => {
+      expect(await run(withDocs, { name: "docs", file })).toBe(
+        `[ERROR] No such file in docs: ${file}. Its files are: references/a.md, references/b.md.`
+      );
+    });
+
+    test("answers for a skill without files that it has only its guide", async () => {
+      // A file of another skill is not a file of this one.
+      expect(await run(withDocs, { name: "r-udf", file: "references/a.md" })).toBe(
+        "[ERROR] r-udf has no files, only its guide. Call load_skill with its name alone."
+      );
+    });
+
+    test("refuses a file that is not text", () => {
+      expect((withDocs.inputSchema as any).safeParse({ name: "docs", file: 1 }).success).toBe(false);
+    });
   });
 });

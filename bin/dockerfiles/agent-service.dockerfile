@@ -38,6 +38,10 @@ RUN bun install --frozen-lockfile --production \
 COPY agent-service/src ./src
 # The agent's skills are read at run time from the folder next to src.
 COPY agent-service/skills ./skills
+# The pages of the texera-docs skill are links into the repository's docs folder, which is next to
+# agent-service, so here it goes next to /app. It belongs to the user the service runs as, which is
+# created below.
+COPY --chown=1001:1001 docs /docs
 COPY agent-service/tsconfig.json ./
 
 COPY agent-service/LICENSE-binary ./LICENSE

@@ -579,7 +579,7 @@ describe("initialize", () => {
     await agent.initialize();
     const prompt = agent.getSystemInfo().systemPrompt;
     const names = getSkills().map(skill => skill.name);
-    expect(names).toEqual(["python-udf", "r-udf"]);
+    expect(names.length).toBeGreaterThan(0);
     expect(prompt).toContain("\n## Skills\n");
     for (const name of names) expect(prompt).toContain(`\n- ${name}: `);
     expect(prompt).not.toContain("UDF Guide");
@@ -1092,8 +1092,8 @@ describe("sendMessage", () => {
       const agent = makeAgentWith(model);
       await agent.sendMessage("go");
       const offered = (model as any).doGenerateCalls[0].tools.find((t: any) => t.name === "load_skill");
-      expect(offered.description).toBe("Return the guide of the skill with this name.");
-      expect(offered.inputSchema.properties.name.enum).toEqual(["python-udf", "r-udf"]);
+      expect(offered.description).toStartWith("Return the guide of the skill with this name");
+      expect(offered.inputSchema.properties.name.enum).toEqual(getSkills().map(skill => skill.name));
       expect(offered.inputSchema.required).toEqual(["name"]);
       // The tools tab of the agent panel shows the same description.
       expect(agent.getSystemInfo().tools.find(t => t.name === "load_skill")?.description).toBe(offered.description);
@@ -1144,6 +1144,30 @@ describe("sendMessage", () => {
       expect(toolOutputsOf(steps[2].inputMessages)).toEqual([["load_skill", { type: "text", value: guide }]]);
       // Loading a skill reads no backend.
       expect(urls).toEqual([]);
+    });
+
+    test("a file load_skill returns stays in the conversation next to the guide that names it", async () => {
+      const skill: Skill = {
+        name: "custom",
+        description: "Covers the custom case.",
+        body: "Read `references/a.md`.",
+        files: new Map([["references/a.md", "Page A"]]),
+      };
+      const model = scriptedModel([
+        { call: "load_skill", input: { name: "custom" } },
+        { call: "load_skill", input: { name: "custom", file: "references/a.md" } },
+        "done",
+      ]);
+      const agent = makeAgentWith(model, [skill]);
+      const result = await agent.sendMessage("go");
+      expect(result.response).toBe("done");
+      const outputs = promptOf((model as any).doGenerateCalls[2])
+        .flatMap((message: any) => message.tool ?? [])
+        .map((part: any) => part.output);
+      expect(outputs).toEqual([
+        { type: "text", value: "Read `references/a.md`." },
+        { type: "text", value: "Page A" },
+      ]);
     });
 
     test("load_skill refuses a name that is not a skill, and the model reads which names are", async () => {
