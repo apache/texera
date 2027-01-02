@@ -19,11 +19,13 @@ import datetime
 import numpy
 import pandas
 import pickle
+import pyarrow
 import pytest
 import re
 from pandas import RangeIndex
 
 from core.models import Table, Tuple
+from core.models.tuple import ArrowTableTupleProvider
 from core.models.schema.schema import Schema
 
 
@@ -246,3 +248,56 @@ class TestTable:
 
     def test_a_holed_boolean_column_is_not_made_integer(self):
         assert Table([{"b": True}, {"b": None}])["b"].dtype == object
+
+    _A_TIME = datetime.datetime(2024, 1, 2, 3, 4, 5, 678901)
+    _PICKLED = b"pickle    " + pickle.dumps({"a": 1})
+    _ARROW_COLUMNS = {
+        "int": (pyarrow.int32(), [1, 2, 3]),
+        "long": (pyarrow.int64(), [2**60 + 1, 2, 3]),
+        "double": (pyarrow.float64(), [1.5, float("nan"), 3.0]),
+        "bool": (pyarrow.bool_(), [True, False, True]),
+        "string": (pyarrow.string(), ["a", "", "c"]),
+        "timestamp": (pyarrow.timestamp("us"), [_A_TIME] * 3),
+        # Past what a nanosecond timestamp holds.
+        "timestamp_3000": (
+            pyarrow.timestamp("us"),
+            [datetime.datetime(3000, 1, 1), _A_TIME, _A_TIME],
+        ),
+        "binary": (pyarrow.binary(), [_PICKLED, b"raw", _PICKLED]),
+        "large_binary": (pyarrow.string(), ["s3://bucket/key"] * 3),
+    }
+
+    @pytest.mark.parametrize("nulls", ["none", "some", "all"])
+    @pytest.mark.parametrize("name", list(_ARROW_COLUMNS))
+    def test_from_arrow_builds_what_the_tuples_build(self, name, nulls):
+        arrow_type, values = self._ARROW_COLUMNS[name]
+        if nulls == "some":
+            values = [values[0], None, values[2]]
+        elif nulls == "all":
+            values = [None] * 3
+        metadata = {b"texera_type": b"LARGE_BINARY"} if name == "large_binary" else None
+        schema = pyarrow.schema([pyarrow.field(name, arrow_type, metadata=metadata)])
+        # Two chunks, as two batches concatenated.
+        arrow_table = pyarrow.concat_tables(
+            pyarrow.Table.from_arrays([pyarrow.array(part, arrow_type)], schema=schema)
+            for part in (values[:1], values[1:])
+        )
+        from_tuples = Table(
+            [
+                Tuple({name: accessor})
+                for accessor in ArrowTableTupleProvider(arrow_table)
+            ]
+        )
+        from_arrow = Table(Table.from_arrow(arrow_table))
+        assert from_arrow[name].dtype == from_tuples[name].dtype
+        assert list(map(repr, from_arrow[name])) == list(map(repr, from_tuples[name]))
+
+    def test_from_arrow_keeps_the_column_order(self):
+        arrow_table = pyarrow.table(
+            {
+                "b": pyarrow.array([b"x"], pyarrow.binary()),
+                "a": [1],
+                "c": ["s"],
+            }
+        )
+        assert list(Table.from_arrow(arrow_table).columns) == ["b", "a", "c"]

@@ -51,15 +51,17 @@ class DataProcessor(Runnable, Stoppable):
             has_marker = tpm.current_internal_marker is not None
             has_state = spm.current_input_state is not None
             has_tuple = tpm.current_input_tuple is not None
+            has_frame = tpm.current_input_frame is not None
             # MainLoop is single-threaded and sets at most one of
             # current_internal_marker / current_input_state /
-            # current_input_tuple per cycle before switching to here, so
-            # exactly one slot must be populated on every iteration.
-            if has_marker + has_state + has_tuple != 1:
+            # current_input_tuple / current_input_frame per cycle before
+            # switching to here, so exactly one slot must be populated on
+            # every iteration.
+            if has_marker + has_state + has_tuple + has_frame != 1:
                 raise RuntimeError(
                     "DataProcessor expected exactly one queued input per "
                     f"iteration, got marker={has_marker}, state={has_state}, "
-                    f"tuple={has_tuple}"
+                    f"tuple={has_tuple}, frame={has_frame}"
                 )
             if has_marker:
                 self.process_internal_marker(tpm.get_internal_marker())
@@ -67,6 +69,8 @@ class DataProcessor(Runnable, Stoppable):
                 self.process_state(
                     spm.get_input_state(), spm.current_input_loop_counter
                 )
+            elif has_frame:
+                self.process_frame()
             else:
                 self.process_tuple()
 
@@ -138,6 +142,18 @@ class DataProcessor(Runnable, Stoppable):
                         executor.process_tuple(tuple_, port_id), "process_tuple"
                     )
                 )
+
+    def process_frame(self) -> None:
+        """
+        Hand a table operator a batch of input rows, which it only keeps until
+        the port finishes, as process_tuple would for each row.
+        """
+        with self._executor_session() as (executor, port_id):
+            frame = self._context.tuple_processing_manager.get_input_frame()
+            # The operator sees data: bind its loop variables, as before its
+            # first tuple.
+            executor.bind_loop_variables()
+            executor.collect_frame(frame, port_id)
 
     @contextmanager
     def _executor_session(self, marker_port_id: int | None = None):

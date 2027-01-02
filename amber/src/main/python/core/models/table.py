@@ -23,6 +23,7 @@ from pampy import match
 from typing import Iterator, TypeVar, List
 
 from core.models import Tuple, TupleLike
+from core.models.tuple import from_arrow_value
 
 TableLike = TypeVar("TableLike", pandas.DataFrame, List[TupleLike])
 
@@ -39,6 +40,30 @@ def _holds_integers_and_a_null(values) -> bool:
         else:
             holds_integer = True
     return holds_null and holds_integer
+
+
+def _converted_whole(field: pa.Field, column: pa.ChunkedArray):
+    """
+    The column as ``from_tuple_likes`` would build it, converted in one go, or
+    None when its values have to be read one by one. A column of nulls alone
+    is object there. A binary may hold pickled objects, and a field with
+    metadata may be a large binary, both changed value by value. A timestamp
+    past what nanoseconds hold stays a datetime object there.
+    """
+    if column.null_count == len(column) or field.metadata:
+        return None
+    if pa.types.is_boolean(field.type) or pa.types.is_string(field.type):
+        return column.to_pandas()
+    if pa.types.is_float64(field.type):
+        return column.to_pandas()
+    if pa.types.is_int32(field.type) or pa.types.is_int64(field.type):
+        # A tuple holds a Python int, which is int64 in a frame, or Int64
+        # beside a null.
+        column = column.cast(pa.int64())
+        if column.null_count:
+            return column.to_pandas(types_mapper={pa.int64(): pandas.Int64Dtype()}.get)
+        return column.to_pandas()
+    return None
 
 
 class Table(pandas.DataFrame):
@@ -83,6 +108,42 @@ class Table(pandas.DataFrame):
 
             records.append(tuple_.get_fields())
 
+        return Table._from_records(records, column_names)
+
+    @staticmethod
+    def from_arrow(table: pa.Table) -> pandas.DataFrame:
+        """
+        The frame ``from_tuple_likes`` makes from the tuples of ``table``,
+        without making a tuple per row.
+
+        A column that ``to_pandas`` gives the same dtype and values is
+        converted whole. Every other column is read value by value, as a tuple
+        reads it, and built the way ``from_tuple_likes`` builds it.
+        """
+        columns = {}
+        by_value = []
+        for i, name in enumerate(table.column_names):
+            column = _converted_whole(table.schema.field(i), table.column(i))
+            if column is None:
+                by_value.append(i)
+            else:
+                columns[name] = column
+        if by_value:
+            names = [table.column_names[i] for i in by_value]
+            values = [
+                [
+                    from_arrow_value(value, table.schema.field(i))
+                    for value in table.column(i).to_pylist()
+                ]
+                for i in by_value
+            ]
+            df = Table._from_records(list(zip(*values)), names)
+            for name in names:
+                columns[name] = df[name]
+        return pandas.DataFrame({name: columns[name] for name in table.column_names})
+
+    @staticmethod
+    def _from_records(records, column_names) -> pandas.DataFrame:
         df = pandas.DataFrame.from_records(records, columns=column_names)
         # from_records turns an integer column holding a None into float64,
         # which rounds every value past 2**53. Only such columns are rebuilt,
