@@ -119,7 +119,7 @@ class WorkflowExecutionManagerSpec
     val rpcProbe = new CoordinatorRpcProbe(
       endWorkerResponse = call => if (call.receiver == firstWorkerId) None else Some(EmptyReturn())
     )
-    val coordinator = createCoordinatorHarness(rpcProbe)
+    val coordinator = createCoordinatorHarness()
     registerLiveWorker(coordinator.actorRefService, firstWorkerId)
     registerLiveWorker(coordinator.actorRefService, secondWorkerId)
 
