@@ -37,6 +37,18 @@ export function getBackendConfig(): BackendConfig {
   return { ...currentConfig };
 }
 
+/**
+ * Where a computing unit serves a workflow's executions. In k8s each computing unit is a separate
+ * pod, so the address varies per unit; an agent without a unit uses unit 0.
+ */
+export function executionUrlFor(workflowId: number, computingUnitId: number | undefined): string {
+  const cuid = computingUnitId ?? 0;
+  const endpoint = env.EXECUTION_ENDPOINT_TEMPLATE
+    ? env.EXECUTION_ENDPOINT_TEMPLATE.replace("{cuid}", String(cuid))
+    : currentConfig.executionEndpoint;
+  return `${endpoint}/api/execution/${workflowId}/${cuid}`;
+}
+
 export interface InputPortInfo {
   displayName?: string;
   disallowMultiLinks?: boolean;

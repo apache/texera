@@ -131,3 +131,27 @@ export interface WorkflowExecutionSummary {
   // empty means none. For workflow-level failures, operatorId/workerId are empty.
   readonly errors: ReadonlyArray<WorkflowFatalError>;
 }
+
+/** One operator of an execution, as the computing unit reports it. */
+export interface OperatorExecutionSnapshot {
+  state: string;
+  inputTuples: number;
+  outputTuples: number;
+  /** The operator's console messages of type ERROR, oldest first. */
+  consoleErrors: string[];
+}
+
+/**
+ * A workflow's current or last execution on a computing unit, whoever started it. While the
+ * computing unit holds the execution (`inMemory`), the state, operators and errors are live;
+ * afterwards only the recorded state is left, and `operators` and `errors` are empty.
+ */
+export interface ExecutionSnapshot {
+  executionId: number;
+  executionName: string;
+  state: string;
+  inMemory: boolean;
+  startedBy: { uid: number; name: string };
+  operators: Record<string, OperatorExecutionSnapshot>;
+  errors: { type: string; message: string; operatorId: string }[];
+}

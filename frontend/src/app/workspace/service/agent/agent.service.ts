@@ -919,7 +919,13 @@ export class AgentService {
       return;
     }
 
-    const wsMessage: { type: string; content: string; messageSource: string; warehouseId?: number } = {
+    const wsMessage: {
+      type: string;
+      content: string;
+      messageSource: string;
+      warehouseId?: number;
+      computingUnitId?: number;
+    } = {
       type: "WsClientPromptCommand",
       content: message,
       messageSource,
@@ -930,6 +936,12 @@ export class AgentService {
     const selectedWarehouseId = this.warehouseService.getSelectedWarehouseIdValue();
     if (selectedWarehouseId !== undefined) {
       wsMessage.warehouseId = selectedWarehouseId;
+    }
+    // Also per message: the user can switch to another computing unit after the
+    // agent is created, and the agent has to work on the one they are on now.
+    const selectedUnit = this.computingUnitStatusService.getSelectedComputingUnitValue();
+    if (selectedUnit) {
+      wsMessage.computingUnitId = selectedUnit.computingUnit.cuid;
     }
 
     try {

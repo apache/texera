@@ -61,6 +61,7 @@ import {
   TOOL_NAME_GET_OPERATOR_SCHEMA,
   TOOL_NAME_LIST_OPERATOR_TYPES,
 } from "./tools/operator-tools";
+import { createGetExecutionTool, TOOL_NAME_GET_EXECUTION } from "./tools/execution-read-tools";
 import { createLoadSkillTool, TOOL_NAME_LOAD_SKILL } from "./tools/skill-tools";
 import { unexecutedToolCallsMessage } from "./util/context-utils";
 import { compileWorkflowAsync } from "../api/compile-api";
@@ -328,6 +329,10 @@ export class TexeraAgent {
           this.recordResult(opId, this.head, operatorInfo);
         }
       );
+      tools[TOOL_NAME_GET_EXECUTION] = createGetExecutionTool({
+        getRequest: getExecutionConfig,
+        getUserId: () => this.delegateConfig?.userInfo?.uid,
+      });
     }
 
     return tools;
@@ -573,9 +578,22 @@ export class TexeraAgent {
   }
 
   /**
-   * Point the delegate at the warehouse the workspace has selected now. The rest
-   * of the config is fixed at creation; this one travels per prompt because the
-   * user can pick (or first load) a warehouse after the agent exists (#7751).
+   * Point the delegate at the computing unit the workspace has selected now, so
+   * the agent executes on, and reads executions from, the unit the user is on.
+   * It travels per prompt like the warehouse, because the user can switch units
+   * after the agent exists.
+   */
+  setDelegateComputingUnit(computingUnitId: number): void {
+    if (!this.delegateConfig || this.delegateConfig.computingUnitId === computingUnitId) {
+      return;
+    }
+    this.delegateConfig = { ...this.delegateConfig, computingUnitId };
+  }
+
+  /**
+   * Point the delegate at the warehouse the workspace has selected now. It
+   * travels per prompt because the user can pick (or first load) a warehouse
+   * after the agent exists (#7751).
    */
   setDelegateWarehouse(warehouseId: number | undefined): void {
     if (!this.delegateConfig || this.delegateConfig.warehouseId === warehouseId) {
