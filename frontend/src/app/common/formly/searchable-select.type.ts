@@ -22,10 +22,18 @@ import { Component } from "@angular/core";
 import { ReactiveFormsModule } from "@angular/forms";
 import { FieldType, FieldTypeConfig, FormlyModule } from "@ngx-formly/core";
 import { FormlyFieldSelectProps, FormlySelectModule } from "@ngx-formly/core/select";
-import { NzSelectModule } from "ng-zorro-antd/select";
+import { NzSelectModule, NzSelectOptionInterface } from "ng-zorro-antd/select";
 
 interface SearchableSelectProps extends FormlyFieldSelectProps {
   multiple?: boolean;
+}
+
+// One formly select option; a group option carries its children in `group`.
+interface FormlySelectOption {
+  label: string;
+  value?: unknown;
+  disabled?: boolean;
+  group?: FormlySelectOption[];
 }
 
 @Component({
@@ -36,28 +44,58 @@ interface SearchableSelectProps extends FormlyFieldSelectProps {
       [formControl]="formControl"
       [formlyAttributes]="field"
       [nzMode]="props.multiple ? 'multiple' : 'default'"
+      [nzOptions]="nzOptionsFor(props.options | formlySelectOptions: field | async)"
+      (nzOpenChange)="onOpenChange($event)"
       nzShowSearch
       (ngModelChange)="props.change && props.change(field, $event)">
-      <ng-container *ngFor="let item of props.options | formlySelectOptions: field | async">
-        <nz-option-group
-          *ngIf="item.group"
-          [nzLabel]="item.label">
-          <nz-option
-            *ngFor="let child of item.group"
-            [nzValue]="child.value"
-            [nzDisabled]="child.disabled"
-            [nzLabel]="child.label">
-          </nz-option>
-        </nz-option-group>
-        <nz-option
-          *ngIf="!item.group"
-          [nzValue]="item.value"
-          [nzDisabled]="item.disabled"
-          [nzLabel]="item.label">
-        </nz-option>
-      </ng-container>
     </nz-select>
   `,
   imports: [CommonModule, ReactiveFormsModule, FormlyModule, FormlySelectModule, NzSelectModule],
 })
-export class SearchableSelectTypeComponent extends FieldType<FieldTypeConfig<SearchableSelectProps>> {}
+export class SearchableSelectTypeComponent extends FieldType<FieldTypeConfig<SearchableSelectProps>> {
+  // Whether the dropdown panel is open.
+  isOpen = false;
+
+  private lastOptions: FormlySelectOption[] | null = null;
+  private optionsVersion = 0;
+  private allNzOptions: NzSelectOptionInterface[] = [];
+  private memoKey = "";
+  private visibleNzOptions: NzSelectOptionInterface[] = [];
+
+  onOpenChange(open: boolean): void {
+    this.isOpen = open;
+  }
+
+  nzOptionsFor(options: FormlySelectOption[] | null): NzSelectOptionInterface[] {
+    // Rebuild the flattened list when the option list changes.
+    if (options !== this.lastOptions) {
+      this.lastOptions = options;
+      this.optionsVersion += 1;
+      this.allNzOptions = (options ?? []).flatMap(option =>
+        option.group
+          ? option.group.map(child => ({
+              label: child.label,
+              value: child.value,
+              disabled: child.disabled ?? false,
+              groupLabel: option.label,
+            }))
+          : [{ label: option.label, value: option.value, disabled: option.disabled ?? false }]
+      );
+    }
+    // Open: the whole list; closed: only the selected option(s). Memoized by open state, list and value.
+    const value = this.formControl.value;
+    const selectedKey = Array.isArray(value) ? value.join("\u0000") : String(value);
+    const key = `${this.isOpen}|${this.optionsVersion}|${selectedKey}`;
+    if (key === this.memoKey) {
+      return this.visibleNzOptions;
+    }
+    this.memoKey = key;
+    if (this.isOpen) {
+      this.visibleNzOptions = this.allNzOptions;
+    } else {
+      const selected = new Set(Array.isArray(value) ? value : value == null ? [] : [value]);
+      this.visibleNzOptions = this.allNzOptions.filter(option => selected.has(option.value));
+    }
+    return this.visibleNzOptions;
+  }
+}
