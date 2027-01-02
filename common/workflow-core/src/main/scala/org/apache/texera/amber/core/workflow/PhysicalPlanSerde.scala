@@ -233,19 +233,14 @@ object PhysicalPlanSerde {
   private def partitionToProto(
       operator: String
   )(partition: PartitionInfo): SerializedPartitionInfo = {
-    // An attribute that the user did not select is null. So is the list of a range without any.
-    def selected(names: List[String]): List[String] =
-      if (names == null || names.contains(null)) {
-        reject(s"Operator $operator lacks an attribute to partition on.")
-      } else names
+    if (partition.lacksAttribute) reject(s"Operator $operator lacks an attribute to partition on.")
     SerializedPartitionInfo(partition match {
-      case HashPartition(names) => Kind.Hash(SerializedHashPartition(selected(names)))
-      case RangePartition(names, min, max) =>
-        Kind.Range(SerializedRangePartition(selected(names), min, max))
-      case SinglePartition()    => Kind.Single(Empty())
-      case OneToOnePartition()  => Kind.OneToOne(Empty())
-      case BroadcastPartition() => Kind.Broadcast(Empty())
-      case UnknownPartition()   => Kind.Unknown(Empty())
+      case HashPartition(names)            => Kind.Hash(SerializedHashPartition(names))
+      case RangePartition(names, min, max) => Kind.Range(SerializedRangePartition(names, min, max))
+      case SinglePartition()               => Kind.Single(Empty())
+      case OneToOnePartition()             => Kind.OneToOne(Empty())
+      case BroadcastPartition()            => Kind.Broadcast(Empty())
+      case UnknownPartition()              => Kind.Unknown(Empty())
     })
   }
 
@@ -400,9 +395,10 @@ object PhysicalPlanSerde {
   private def partitionFromProto(what: String)(serialized: SerializedPartitionInfo): PartitionInfo =
     serialized.kind match {
       case Kind.Hash(hash) => HashPartition(hash.attributeNames.toList)
-      // not RangePartition.apply, which makes a range on no attribute an UnknownPartition
+      case Kind.Range(range) if range.attributeNames.isEmpty =>
+        reject(s"The plan has no attribute for the range of the $what.")
       case Kind.Range(range) =>
-        new RangePartition(range.attributeNames.toList, range.rangeMin, range.rangeMax)
+        RangePartition(range.attributeNames.toList, range.rangeMin, range.rangeMax)
       case Kind.Single(_)    => SinglePartition()
       case Kind.OneToOne(_)  => OneToOnePartition()
       case Kind.Broadcast(_) => BroadcastPartition()

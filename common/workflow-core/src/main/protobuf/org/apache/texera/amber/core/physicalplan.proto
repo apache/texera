@@ -144,6 +144,7 @@ message SerializedHashPartition {
 }
 
 message SerializedRangePartition {
+  // At least one.
   repeated string attributeNames = 1;
   int64 rangeMin = 2;
   int64 rangeMax = 3;

@@ -27,7 +27,8 @@ import org.apache.texera.common.compiler.WorkflowCompiler.{
   convertErrorListToWorkflowFatalErrorMap,
   inputsFromDifferentLoops,
   normalizeStateReferences,
-  unbindableStateReferences
+  unbindableStateReferences,
+  unselectedPartitionAttribute
 }
 import org.apache.texera.common.compiler.model.{LogicalPlan, LogicalPlanPojo}
 import org.apache.texera.amber.core.executor.OpExecWithCode
@@ -40,6 +41,7 @@ import org.apache.texera.amber.core.virtualidentity.OperatorIdentity
 import org.apache.texera.amber.core.workflow.{
   ExecutablePhysicalPlan,
   GlobalPortIdentity,
+  InputPort,
   PhysicalLink,
   PhysicalOp,
   PhysicalPlan,
@@ -168,15 +170,30 @@ object WorkflowCompiler {
       !input.dependencies.exists(carriesOnlyState)
     }
     Option.when(logicalOp.stateReferences.nonEmpty && exposed.nonEmpty) {
-      val inputs = exposed.map { input =>
-        if (input.displayName.nonEmpty) s"input '${input.displayName}'"
-        else s"input port ${input.id.id}"
-      }
       new IllegalArgumentException(
         s"${logicalOp.operatorInfo.userFriendlyName} refers to loop variables " +
-          s"(${formatReferences(logicalOp.stateReferences)}), but its ${inputs.mkString(" and ")} " +
+          s"(${formatReferences(logicalOp.stateReferences)}), but its ${formatInputs(exposed)} " +
           s"${if (exposed.size == 1) "is" else "are"} fed from outside the loop block, so " +
           "tuples from there can arrive before the loop state"
+      )
+    }
+  }
+
+  /**
+    * The engine cannot partition the tuples of an input on an attribute that is not selected. The
+    * editor does not ask for one: the user of a UDF can set an input port to a range, and select
+    * nothing.
+    */
+  private def unselectedPartitionAttribute(
+      logicalOp: LogicalOp,
+      physicalOps: Seq[PhysicalOp]
+  ): Option[Throwable] = {
+    val lacking = physicalOps
+      .flatMap(_.partitionRequirement.zip(logicalOp.operatorInfo.inputPorts))
+      .collect { case (Some(partition), input) if partition.lacksAttribute => input }
+    Option.when(lacking.nonEmpty) {
+      new IllegalArgumentException(
+        s"No attribute selected for the partition of ${formatInputs(lacking.distinct)}"
       )
     }
   }
@@ -240,6 +257,15 @@ object WorkflowCompiler {
   /** A descriptor's references as the compile errors name them: `/pointer -> $name, ...`. */
   private def formatReferences(references: Map[String, String]): String =
     references.toSeq.sorted.map { case (pointer, name) => s"$pointer -> $$$name" }.mkString(", ")
+
+  /** Inputs as the compile errors name them, by the name that the user gave the port, if any. */
+  private def formatInputs(inputs: Seq[InputPort]): String =
+    inputs
+      .map { input =>
+        if (input.displayName.nonEmpty) s"input '${input.displayName}'"
+        else s"input port ${input.id.id}"
+      }
+      .mkString(" and ")
 
   private def collectOutputSchemaFromPhysicalPlan(
       physicalPlan: PhysicalPlan,
@@ -393,6 +419,7 @@ class WorkflowCompiler(context: WorkflowContext, mode: CompilationMode) extends 
         // Before the code-generation check below: the first error per operator is reported, and
         // code generated from a placeholder may fail on it with a less specific message.
         unbindableStateReferences(logicalOp, physicalOps, binding).foreach(report)
+        unselectedPartitionAttribute(logicalOp, physicalOps).foreach(report)
 
         // **Check for Python-based operator errors during code generation**
         physicalOps.filter(_.isPythonBased).foreach { physicalOp =>

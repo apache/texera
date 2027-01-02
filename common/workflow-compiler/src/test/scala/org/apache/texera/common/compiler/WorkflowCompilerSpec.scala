@@ -51,6 +51,7 @@ import org.apache.texera.amber.core.workflow.{
   GlobalPortIdentity,
   InputPort,
   OutputPort,
+  PartitionInfo,
   PhysicalLink,
   PhysicalPlan,
   PhysicalPlanRoundTrip,
@@ -74,13 +75,19 @@ import org.apache.texera.amber.operator.sort.{SortCriteriaUnit, SortOpDesc, Sort
 import org.apache.texera.amber.operator.source.scan.csv.CSVScanSourceOpDesc
 import org.apache.texera.amber.operator.source.scan.text.TextInputSourceOpDesc
 import org.apache.texera.amber.operator.udf.UiUDFParameter
+import org.apache.texera.amber.operator.udf.java.JavaUDFOpDesc
 import org.apache.texera.amber.operator.udf.python.{
   LambdaAttributeUnit,
   PythonLambdaFunctionOpDesc,
   PythonUDFOpDescV2
 }
 import org.apache.texera.amber.operator.udf.r.RUDFOpDesc
-import org.apache.texera.amber.operator.{LogicalOp, PythonOperatorDescriptor, TestOperators}
+import org.apache.texera.amber.operator.{
+  LogicalOp,
+  PortDescription,
+  PythonOperatorDescriptor,
+  TestOperators
+}
 import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.decoderExpression
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 import org.scalatest.flatspec.AnyFlatSpec
@@ -1189,6 +1196,57 @@ class WorkflowCompilerSpec extends AnyFlatSpec {
     assert(result.operatorIdToError(udf.operatorIdentifier).message.contains(datasetPath))
     assert(result.physicalPlan.isEmpty)
     assert(result.executablePhysicalPlan.isEmpty)
+  }
+
+  it should "report a UDF whose input is partitioned on an attribute that is not selected" in {
+    def compiled(
+        udf: LogicalOp,
+        partition: String,
+        compiler: WorkflowCompiler,
+        port: String = ""
+    ) = {
+      val csv = csvOp(TestOperators.CountrySalesSmallCsvPath)
+      val partitionInfo = objectMapper.readValue(partition, classOf[PartitionInfo])
+      udf.inputPorts = List(PortDescription("input-0", port, false, false, partitionInfo))
+      compiler.compile(pojo(List(csv, udf), List(linked(csv, udf))))
+    }
+    val udfs = Seq(pythonUdfOp(""), rUdfOp(""), new JavaUDFOpDesc)
+    val compilers = Seq(newCompiler(), compilerForExecution())
+    for {
+      udf <- udfs
+      compiler <- compilers
+      // as the editor sends a range without an attribute, and a row of one that is not selected
+      partition <- Seq(
+        """{"type": "range"}""",
+        """{"type": "range", "rangeAttributeNames": []}""",
+        """{"type": "hash", "hashAttributeNames": [null]}"""
+      )
+    } {
+      val result = compiled(udf, partition, compiler)
+      assert(result.operatorIdToError.keySet == Set(udf.operatorIdentifier))
+      assert(
+        result.operatorIdToError(udf.operatorIdentifier).message ==
+          "java.lang.IllegalArgumentException: No attribute selected for the partition of " +
+            "input port 0"
+      )
+      assert(result.physicalPlan.isEmpty)
+      // The operators after the UDF still know what it sends them.
+      assert(result.operatorIdToOutputSchemas(udf.operatorIdentifier).values.forall(_.isDefined))
+    }
+    for {
+      udf <- udfs
+      compiler <- compilers
+      partition <- Seq(
+        """{"type": "range", "rangeAttributeNames": ["Units Sold"], "rangeMin": 0, "rangeMax": 9}""",
+        """{"type": "hash", "hashAttributeNames": []}"""
+      )
+    } assert(compiled(udf, partition, compiler).operatorIdToError.isEmpty)
+
+    val named = compiled(udfs.head, """{"type": "range"}""", compilers.head, port = "left")
+    assert(
+      named.operatorIdToError.values.head.message
+        .endsWith("No attribute selected for the partition of input 'left'")
+    )
   }
 
   it should "find the errors of all operators, the cause of a chain of errors first" in {

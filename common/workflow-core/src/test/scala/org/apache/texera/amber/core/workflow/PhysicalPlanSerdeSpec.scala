@@ -275,7 +275,6 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
       HashPartition(List("a", "b")),
       HashPartition(),
       new RangePartition(List("a"), -5L, 5L),
-      new RangePartition(List.empty, 0L, 0L),
       SinglePartition(),
       OneToOnePartition(),
       BroadcastPartition(),
@@ -513,8 +512,7 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
     Seq(
       HashPartition(List("a", null)),
       new RangePartition(List(null), 0L, 1L),
-      // what the port of a UDF has when its range names no attribute: {"type": "range"}
-      new RangePartition(null, 0L, 0L)
+      new RangePartition(List.empty, 0L, 1L)
     ).foreach(partition =>
       assert(
         serializeRejection(operator("op").withPartitionRequirement(List(Some(partition)))) ==
@@ -697,6 +695,11 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
             .partition := SerializedPartitionInfo.defaultInstance
         )
       ) == "The plan has no partition requirement of operator udf-main."
+    )
+    assert(
+      lacking(
+        _.update(_.operators(3).outputPartitionRule.fixed.range.attributeNames := Nil)
+      ) == "The plan has no attribute for the range of the output partition of operator udf-main."
     )
     assert(
       lacking(_.update(_.operators(3).inputPorts(0).optionalPort := None)) ==
