@@ -28,7 +28,7 @@ import org.apache.texera.auth.{AuthFeatures, RequestLoggingFilter, RoleAnnotatio
 import org.apache.texera.common.config.{DefaultsConfig, StorageConfig}
 import org.apache.texera.dao.{SiteSettings, SqlServer}
 import org.apache.texera.dao.jooq.generated.Tables.SITE_SETTINGS
-import org.apache.texera.service.resource.{ConfigResource, HealthCheckResource}
+import org.apache.texera.service.resource.{ConfigResource, HealthCheckResource, PagesResource}
 import org.eclipse.jetty.server.session.SessionHandler
 
 import java.nio.file.Path
@@ -65,6 +65,7 @@ class ConfigService extends Application[ConfigServiceConfiguration] with LazyLog
     AuthFeatures.register(environment)
 
     environment.jersey.register(new ConfigResource)
+    environment.jersey.register(classOf[PagesResource])
 
     RoleAnnotationEnforcer.enforce(environment.jersey.getResourceConfig, "ConfigService")
 

@@ -1,0 +1,179 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Texera page",
+  "description": "A configurable page: an ordered list of blocks.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "blocks"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "title": "Schema version",
+      "description": "The page format's version. This schema reads version 1.",
+      "const": 1
+    },
+    "blocks": {
+      "type": "array",
+      "title": "Blocks",
+      "description": "The page's sections, top to bottom.",
+      "maxItems": 50,
+      "items": {
+        "$ref": "#/definitions/block"
+      }
+    }
+  },
+  "definitions": {
+    "imageSource": {
+      "type": "string",
+      "title": "Image",
+      "description": "An https: URL, or a path under assets/ on this site (no '..', no '//').",
+      "maxLength": 2048,
+      "pattern": "^(https://[A-Za-z0-9][!-~]*|assets/(?!.*(\\.\\.|//))[A-Za-z0-9_-][A-Za-z0-9._/-]*)$"
+    },
+    "markdown": {
+      "type": "string",
+      "title": "Text",
+      "description": "Markdown: headings, paragraphs, lists, bold, italics and links. Raw HTML is not rendered.",
+      "minLength": 1,
+      "maxLength": 20000
+    },
+    "layout": {
+      "type": "object",
+      "title": "Layout",
+      "description": "How the block sits on the page.",
+      "additionalProperties": false,
+      "properties": {
+        "spaceTop": {
+          "type": "string",
+          "title": "Space above",
+          "description": "Space above the block: none, s (10 px), m (20 px) or l (40 px).",
+          "enum": [
+            "none",
+            "s",
+            "m",
+            "l"
+          ],
+          "default": "none"
+        },
+        "spaceBottom": {
+          "type": "string",
+          "title": "Space below",
+          "description": "Space below the block: none, s (10 px), m (20 px) or l (40 px).",
+          "enum": [
+            "none",
+            "s",
+            "m",
+            "l"
+          ],
+          "default": "none"
+        }
+      }
+    },
+    "ContentConfig": {
+      "type": "object",
+      "title": "Content",
+      "description": "Rich text.",
+      "additionalProperties": false,
+      "properties": {
+        "markdown": {
+          "$ref": "#/definitions/markdown"
+        }
+      },
+      "required": [
+        "markdown"
+      ]
+    },
+    "ImageConfig": {
+      "type": "object",
+      "title": "Image",
+      "description": "One image.",
+      "additionalProperties": false,
+      "properties": {
+        "src": {
+          "$ref": "#/definitions/imageSource"
+        },
+        "alt": {
+          "type": "string",
+          "title": "Alt text",
+          "description": "Describes the image for screen readers.",
+          "minLength": 1,
+          "maxLength": 300
+        }
+      },
+      "required": [
+        "src",
+        "alt"
+      ]
+    },
+    "ContentBlock": {
+      "type": "object",
+      "title": "Content",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "config"
+      ],
+      "properties": {
+        "type": {
+          "const": "content"
+        },
+        "config": {
+          "$ref": "#/definitions/ContentConfig"
+        },
+        "layout": {
+          "$ref": "#/definitions/layout"
+        }
+      }
+    },
+    "ImageBlock": {
+      "type": "object",
+      "title": "Image",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "config"
+      ],
+      "properties": {
+        "type": {
+          "const": "image"
+        },
+        "config": {
+          "$ref": "#/definitions/ImageConfig"
+        },
+        "layout": {
+          "$ref": "#/definitions/layout"
+        }
+      }
+    },
+    "block": {
+      "type": "object",
+      "title": "Block",
+      "description": "One section of the page.",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "title": "Type",
+          "description": "Which kind of block this is.",
+          "enum": [
+            "content",
+            "image"
+          ]
+        }
+      },
+      "oneOf": [
+        {
+          "$ref": "#/definitions/ContentBlock"
+        },
+        {
+          "$ref": "#/definitions/ImageBlock"
+        }
+      ]
+    }
+  }
+}

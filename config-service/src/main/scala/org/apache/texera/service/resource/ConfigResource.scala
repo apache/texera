@@ -35,6 +35,7 @@ import org.apache.texera.common.config.{
 }
 import org.apache.texera.dao.{SiteSettings, SqlServer}
 import org.apache.texera.dao.jooq.generated.Tables.SITE_SETTINGS
+import org.apache.texera.service.pages.{PageDefaults, PageValidator}
 import org.jooq.Condition
 import org.jooq.impl.DSL
 
@@ -217,6 +218,15 @@ class ConfigResource {
         .status(Response.Status.BAD_REQUEST)
         .entity(s"Unknown setting key '$keyParam'")
         .build()
+    }
+    if (PageDefaults.isPageKey(keyParam)) {
+      val errors = PageValidator.validate(setting.settingValue)
+      if (errors.nonEmpty) {
+        return Response
+          .status(Response.Status.BAD_REQUEST)
+          .entity(Map("errors" -> errors))
+          .build()
+      }
     }
     SiteSettings.upsert(ctx, keyParam, setting.settingValue, currentUser.getName)
     Response.ok().build()
