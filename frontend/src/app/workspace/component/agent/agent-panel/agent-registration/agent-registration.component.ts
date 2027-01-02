@@ -22,7 +22,7 @@ import { AgentService, ModelType } from "../../../../service/agent/agent.service
 import { NotificationService } from "../../../../../common/service/notification/notification.service";
 import { WorkflowActionService } from "../../../../service/workflow-graph/model/workflow-action.service";
 import { ComputingUnitStatusService } from "../../../../../common/service/computing-unit/computing-unit-status/computing-unit-status.service";
-import { ComputingUnitState } from "../../../../../common/type/computing-unit-connection.interface";
+import { isComputingUnitSelectable } from "../../../../../common/util/computing-unit.util";
 import { Subject, takeUntil } from "rxjs";
 import { NgIf, NgFor } from "@angular/common";
 import { NzSpinComponent } from "ng-zorro-antd/spin";
@@ -81,7 +81,7 @@ export class AgentRegistrationComponent implements OnInit, OnDestroy {
       .getStatus()
       .pipe(takeUntil(this.destroy$))
       .subscribe(status => {
-        this.computingUnitConnected = status === ComputingUnitState.Running;
+        this.computingUnitConnected = isComputingUnitSelectable(status);
       });
 
     this.agentService

@@ -107,6 +107,11 @@
   white-space: nowrap;
 }
 
+.computing-unit-name .stopped-label {
+  flex-shrink: 0;
+  color: grey;
+}
+
 .computing-unit-terminate-icon {
   margin-left: auto;
   flex-shrink: 0;

@@ -689,6 +689,19 @@ describe("WorkflowExecutionHistoryComponent", () => {
       expect(options.nzData).toEqual({ workflowRuntimeStatistics: stats });
       expect(component.modalRef).toBe(modalRef);
     });
+
+    it("shows an error when the stats cannot be loaded", async () => {
+      await setup();
+      executionsService.retrieveWorkflowRuntimeStatistics.mockReturnValue(throwError(() => new Error("403")));
+      const createSpy = vi.spyOn(TestBed.inject(NzModalService), "create");
+
+      component.showRuntimeStatistics(2, 5);
+
+      expect(notificationService.error).toHaveBeenCalledWith(
+        "Cannot load runtime statistics: the computing unit may be stopped or terminated"
+      );
+      expect(createSpy).not.toHaveBeenCalled();
+    });
   });
 
   describe("display helpers", () => {

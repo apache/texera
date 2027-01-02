@@ -38,6 +38,8 @@ import {
 } from "../../../../../common/type/workflow-computing-unit";
 import { WorkflowComputingUnitManagingService } from "../../../../../common/service/computing-unit/workflow-computing-unit/workflow-computing-unit-managing.service";
 import {
+  canStartComputingUnit,
+  canStopComputingUnit,
   ComputingUnitMetadataComponent,
   parseResourceUnit,
   parseResourceNumber,
@@ -309,6 +311,17 @@ export class UserComputingUnitListItemComponent implements OnInit {
   }
 
   formatRelativeTime = formatRelativeTime;
+
+  canStart = canStartComputingUnit;
+  canStop = canStopComputingUnit;
+
+  startUnit(): void {
+    this.computingUnitActionsService.start(this.entry);
+  }
+
+  stopUnit(): void {
+    this.computingUnitActionsService.confirmAndStop(this.entry);
+  }
 
   public async onClickOpenShareAccess(cuid: number): Promise<void> {
     this.computingUnitActionsService.openShareAccessModal(cuid, false);

@@ -262,7 +262,7 @@ export class WorkflowResultExportService {
     if (!this.config.env.exportExecutionResultEnabled) {
       return;
     }
-    if (unit === null) {
+    if (unit?.status !== "Running") {
       this.notificationService.error("Cannot export result: computing unit is not available");
       return;
     }

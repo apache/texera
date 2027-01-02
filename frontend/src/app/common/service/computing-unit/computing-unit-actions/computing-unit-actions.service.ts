@@ -89,6 +89,32 @@ export class ComputingUnitActionsService {
     throw new Error("Unsupported computing unit type");
   }
 
+  start(unit: DashboardWorkflowComputingUnit): void {
+    this.computingUnitStatusService.startComputingUnit(unit.computingUnit.cuid).subscribe({
+      error: (err: unknown) =>
+        this.notificationService.error(`Failed to start computing unit: ${extractErrorMessage(err)}`),
+    });
+  }
+
+  confirmAndStop(unit: DashboardWorkflowComputingUnit): void {
+    this.modalService.confirm({
+      nzTitle: "Stop Computing Unit",
+      // Rendered as HTML, so the name is escaped as in confirmAndTerminate.
+      nzContent: `
+      <p>Are you sure you want to stop <strong>${escapeHtml(unit.computingUnit.name)}</strong>? You can start it again.</p>
+      <p><strong>Warning:</strong> Its running workflows and Python environments will be lost.</p>
+    `,
+      nzOkText: "Stop",
+      nzOnOk: () => {
+        this.computingUnitStatusService.stopComputingUnit(unit.computingUnit.cuid).subscribe({
+          error: (err: unknown) =>
+            this.notificationService.error(`Failed to stop computing unit: ${extractErrorMessage(err)}`),
+        });
+      },
+      nzCancelText: "Cancel",
+    });
+  }
+
   /** Runs `onTerminated` once the unit is terminated, and not if the modal is cancelled or the termination fails. */
   confirmAndTerminate(cuid: number, unit: DashboardWorkflowComputingUnit, onTerminated?: () => void): void {
     if (!unit.computingUnit.uri) {

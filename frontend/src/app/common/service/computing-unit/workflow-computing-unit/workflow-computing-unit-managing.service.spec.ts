@@ -134,6 +134,13 @@ describe("WorkflowComputingUnitManagingService", () => {
     flushHttpRequest(httpMock, `${api}/${COMPUTING_UNIT_BASE_URL}/9/terminate`, "DELETE", {});
   });
 
+  it("stopComputingUnit() and startComputingUnit() PUT to their endpoints", () => {
+    service.stopComputingUnit(9).subscribe();
+    flushHttpRequest(httpMock, `${api}/${COMPUTING_UNIT_BASE_URL}/9/stop`, "PUT", {});
+    service.startComputingUnit(9).subscribe();
+    flushHttpRequest(httpMock, `${api}/${COMPUTING_UNIT_BASE_URL}/9/start`, "PUT", {});
+  });
+
   it("getComputingUnitLimitOptions() GETs the limits endpoint", () => {
     service.getComputingUnitLimitOptions().subscribe();
     flushHttpRequest(httpMock, `${api}/${COMPUTING_UNIT_BASE_URL}/limits`, "GET", {

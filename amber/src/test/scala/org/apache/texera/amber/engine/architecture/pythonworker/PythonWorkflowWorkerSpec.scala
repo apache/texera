@@ -440,12 +440,6 @@ class PythonWorkflowWorkerSpec
     chosenPythonBin(worker.underlyingActor) shouldBe PythonUtils.getPythonExecutable
   }
 
-  it should "fall back to the default interpreter when the environment has no interpreter on disk" in {
-    val worker = newWorker(config(pveName = "absent-env", cuid = Some(FixtureCuid)))
-
-    chosenPythonBin(worker.underlyingActor) shouldBe PythonUtils.getPythonExecutable
-  }
-
   it should "select the virtual environment's interpreter when one exists" in {
     val pveName = "present-env"
     val python = venvPython(FixtureCuid, pveName)
@@ -693,6 +687,26 @@ class PythonWorkflowWorkerSpec
       probe.watch(s.worker)
       probe.expectTerminated(s.worker, 15.seconds)
     } finally stopQuietly(s)
+  }
+
+  for ((pveName, why) <- Seq("absent-env" -> "is missing", "../absent" -> "has an invalid name")) {
+    it should s"fail without starting Python when the named environment $why" in {
+      val name = s"py-env-${pveName.filter(_.isLetter)}"
+      val s = supervise(held => new ObservedWorker(failureConfig(name, pveName), held))
+      try {
+        val failure = s.failures.expectMsgType[Throwable](15.seconds)
+        failure shouldBe a[WorkflowRuntimeException]
+        failure.getMessage shouldBe
+          s"Python environment '$pveName' does not exist on this computing unit. " +
+            "Create it, or choose another environment."
+        failure.asInstanceOf[WorkflowRuntimeException].relatedWorkerId shouldBe
+          Some(ActorVirtualIdentity(name))
+        // Registered first, so the coordinator can name the operator.
+        s.registrations.expectMsgType[WorkflowActor.RegisterActorRef](15.seconds).id shouldBe
+          ActorVirtualIdentity(name)
+        readPrivate[Process](s.instance.get, "pythonServerProcess") shouldBe null
+      } finally stopQuietly(s)
+    }
   }
 
   it should "stop without leaving a thread waiting when Python never reports its port" in {

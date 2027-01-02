@@ -22,22 +22,22 @@ package org.apache.texera.service.util
 import com.typesafe.scalalogging.LazyLogging
 import io.dropwizard.lifecycle.Managed
 import org.apache.texera.service.resource.ComputingUnitManagingResource
-import org.apache.texera.service.resource.ComputingUnitManagingResource.TerminatedComputingUnitInfo
+import org.apache.texera.service.resource.ComputingUnitManagingResource.StoppedComputingUnitInfo
 
 import java.util.concurrent.{Executors, ScheduledExecutorService, TimeUnit}
 
 /**
-  * Periodically terminates Kubernetes computing units whose last workflow execution activity is
+  * Periodically stops Kubernetes computing units whose last workflow execution activity is
   * older than the idle timeout, reclaiming pods their owners have stopped using.
   *
-  * @param idleTimeoutMinutes Idle time (in minutes) after which a unit is terminated.
+  * @param idleTimeoutMinutes Idle time (in minutes) after which a unit without a GPU is stopped.
   * @param intervalMinutes    Delay (in minutes) between cleanup rounds.
   */
 class IdleComputingUnitCleanupJob(
     idleTimeoutMinutes: Long,
     intervalMinutes: Long,
-    terminateIdleComputingUnits: Long => List[TerminatedComputingUnitInfo] =
-      ComputingUnitManagingResource.terminateIdleKubernetesComputingUnits
+    stopIdleComputingUnits: Long => List[StoppedComputingUnitInfo] =
+      ComputingUnitManagingResource.stopIdleKubernetesComputingUnits
 ) extends Managed
     with LazyLogging {
 
@@ -75,28 +75,27 @@ class IdleComputingUnitCleanupJob(
     }
 
   /**
-    * Runs a single cleanup round. Logs each terminated unit with its owner so a user who lost a
-    * computing unit can be traced in the logs. Idempotent: units already terminated are not
+    * Runs a single cleanup round. Logs each stopped unit with its owner so a user who lost a
+    * computing unit can be traced in the logs. Idempotent: units already stopped are not
     * revisited, and failures are retried on the next round.
     *
-    * @return The units terminated in this round.
+    * @return The units stopped in this round.
     */
-  private[util] def runCleanupOnce(): List[TerminatedComputingUnitInfo] = {
-    val terminated = terminateIdleComputingUnits(idleTimeoutMinutes)
-    if (terminated.nonEmpty) {
-      val terminatedDetails = terminated
+  private[util] def runCleanupOnce(): List[StoppedComputingUnitInfo] = {
+    val stopped = stopIdleComputingUnits(idleTimeoutMinutes)
+    if (stopped.nonEmpty) {
+      val stoppedDetails = stopped
         .map(unit =>
-          // Same owner_* keys the manual termination path logs, so both are grepped alike; the
-          // sweep has no acting user, which is what reason=GARBAGE_COLLECTED already says.
+          // Same owner_* keys the manual paths log, so all are grepped alike.
           s"cuid=${unit.cuid}, name=${unit.name}, owner_uid=${unit.uid}, " +
-            s"owner=${unit.username.getOrElse("unknown")}, reason=${unit.reason.getLiteral}"
+            s"owner=${unit.username.getOrElse("unknown")}"
         )
         .mkString("; ")
       logger.info(
-        s"Terminated ${terminated.size} idle Kubernetes computing unit(s): $terminatedDetails"
+        s"Stopped ${stopped.size} idle Kubernetes computing unit(s): $stoppedDetails"
       )
     }
-    terminated
+    stopped
   }
 
   override def stop(): Unit = {

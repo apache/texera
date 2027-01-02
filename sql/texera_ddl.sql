@@ -251,6 +251,8 @@ CREATE TABLE IF NOT EXISTS workflow_computing_unit
     creation_time      TIMESTAMP  NOT NULL DEFAULT CURRENT_TIMESTAMP,
     terminate_time     TIMESTAMP  DEFAULT NULL,
     termination_reason workflow_computing_unit_termination_reason_enum DEFAULT NULL,
+    -- Set while the unit is stopped: it has no pod, but can be started again.
+    stop_time          TIMESTAMP  DEFAULT NULL,
     type               workflow_computing_unit_type_enum,
     uri                TEXT NOT NULL DEFAULT '',
     resource           TEXT DEFAULT '',

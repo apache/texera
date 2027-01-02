@@ -21,6 +21,7 @@ package org.apache.texera.service.util
 import io.fabric8.kubernetes.client.KubernetesClientException
 import jakarta.ws.rs.NotFoundException
 import org.apache.texera.common.config.KubernetesConfig
+import org.apache.texera.dao.jooq.generated.Tables.WORKFLOW_COMPUTING_UNIT
 import org.apache.texera.dao.jooq.generated.enums.{
   WorkflowComputingUnitTerminationReasonEnum,
   WorkflowComputingUnitTypeEnum
@@ -36,6 +37,7 @@ import org.apache.texera.service.resource.ComputingUnitState.{
   Failed,
   Pending,
   Running,
+  Stopped,
   Terminating,
   Unknown
 }
@@ -97,6 +99,9 @@ object ComputingUnitHelpers {
       snapshot: => Option[PodStatusSnapshot]
   ): (ComputingUnitState, Option[String]) =
     unit.getType match {
+      // The unit can start again only once its old pod is gone.
+      case WorkflowComputingUnitTypeEnum.kubernetes if unit.getStopTime != null =>
+        (if (snapshot.exists(_.terminating)) Terminating else Stopped, None)
       case WorkflowComputingUnitTypeEnum.local      => (Running, None)
       case WorkflowComputingUnitTypeEnum.kubernetes => kubernetesStatusAndReason(snapshot)
       case _                                        => (Pending, None)
@@ -278,12 +283,13 @@ object ComputingUnitHelpers {
     }
   }
 
-  /** A Kubernetes unit whose pod is absent from `podSnapshots` (deleted or TTL GC-ed). */
+  /** A Kubernetes unit that nobody stopped, but whose pod is absent from `podSnapshots`. */
   private def isVanished(
       unit: WorkflowComputingUnit,
       podSnapshots: Map[String, PodStatusSnapshot]
   ): Boolean =
-    isKubernetes(unit) && !podSnapshots.contains(KubernetesClient.generatePodName(unit.getCuid))
+    isKubernetes(unit) && unit.getStopTime == null &&
+      !podSnapshots.contains(KubernetesClient.generatePodName(unit.getCuid))
 
   /** Partition into `(live, vanished)` by `podSnapshots`. Pure (no I/O), so it is unit-testable. */
   def partitionLiveUnits(
@@ -304,12 +310,20 @@ object ComputingUnitHelpers {
     val partitioned = partitionLiveUnits(units, podSnapshots)
     val vanished = partitioned._2
     if (vanished.nonEmpty) {
-      val now = new Timestamp(System.currentTimeMillis())
-      vanished.foreach { unit =>
-        unit.setTerminateTime(now)
-        unit.setTerminationReason(WorkflowComputingUnitTerminationReasonEnum.GARBAGE_COLLECTED)
-      }
-      dao.update(vanished.asJava)
+      // Checked again in the UPDATE, since the unit may have been stopped meanwhile.
+      dao
+        .configuration()
+        .dsl()
+        .update(WORKFLOW_COMPUTING_UNIT)
+        .set(WORKFLOW_COMPUTING_UNIT.TERMINATE_TIME, new Timestamp(System.currentTimeMillis()))
+        .set(
+          WORKFLOW_COMPUTING_UNIT.TERMINATION_REASON,
+          WorkflowComputingUnitTerminationReasonEnum.GARBAGE_COLLECTED
+        )
+        .where(WORKFLOW_COMPUTING_UNIT.CUID.in(vanished.map(_.getCuid).asJava))
+        .and(WORKFLOW_COMPUTING_UNIT.TERMINATE_TIME.isNull)
+        .and(WORKFLOW_COMPUTING_UNIT.STOP_TIME.isNull)
+        .execute()
     }
     partitioned._1
   }

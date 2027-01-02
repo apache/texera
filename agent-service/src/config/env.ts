@@ -33,6 +33,8 @@ export const EnvSchema = z.object({
   WORKFLOW_COMPILING_SERVICE_ENDPOINT: z.string().url().default("http://localhost:9090"),
   WORKFLOW_EXECUTION_SERVICE_ENDPOINT: z.string().url().default("http://localhost:8085"),
   EXECUTION_ENDPOINT_TEMPLATE: z.string().optional(),
+  // Called to start a stopped computing unit before a run. Only needed with EXECUTION_ENDPOINT_TEMPLATE.
+  COMPUTING_UNIT_MANAGING_SERVICE_ENDPOINT: z.string().url().optional(),
 
   // The secret the dashboard service signs login tokens with (HS256). The same
   // variable overrides it there, and the default here is the one in

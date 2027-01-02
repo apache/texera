@@ -42,6 +42,7 @@ import org.scalatest.BeforeAndAfterAll
 
 import java.net.{URI, URLEncoder}
 import java.nio.charset.StandardCharsets
+import java.sql.Timestamp
 import java.util
 
 class AccessControlResourceSpec
@@ -96,6 +97,12 @@ class AccessControlResourceSpec
   // as "no URI recorded" and refused.
   private val testCUBlankUri = makeCU(4, "test-cu-blank-uri", Some("   "))
 
+  // Units without a pod, though their URI is still recorded.
+  private val testCUStopped = makeCU(7, "test-cu-stopped", Some(testRecordedUri))
+  testCUStopped.setStopTime(new Timestamp(1000000L))
+  private val testCUTerminated = makeCU(8, "test-cu-terminated", Some(testRecordedUri))
+  testCUTerminated.setTerminateTime(new Timestamp(1000000L))
+
   // A routable computing unit on which testUser1 holds READ (not WRITE). Every other
   // fixture grants WRITE, so this is the only unit whose privilege header can tell a
   // real lookup apart from a hard-coded WRITE.
@@ -125,13 +132,14 @@ class AccessControlResourceSpec
     computingUnitDao.insert(testCU)
     computingUnitDao.insert(testCUNoUri)
     computingUnitDao.insert(testCUBlankUri)
+    computingUnitDao.insert(testCUStopped, testCUTerminated)
     computingUnitDao.insert(testCUReadOnly)
     // Deliberately inserted with NO computing_unit_user_access row for testUser1.
     computingUnitDao.insert(testCUNoAccess)
 
     // Grant testUser1 WRITE access to every test computing unit so the routing
     // logic (not the access check) is what each routing test exercises.
-    Seq(testCU, testCUNoUri, testCUBlankUri).foreach { cu =>
+    Seq(testCU, testCUNoUri, testCUBlankUri, testCUStopped, testCUTerminated).foreach { cu =>
       computingUnitOfUserDao.insert(
         new ComputingUnitUserAccess(cu.getCuid, testUser1.getUid, PrivilegeEnum.WRITE)
       )
@@ -229,6 +237,12 @@ class AccessControlResourceSpec
 
   it should "refuse the connection when the recorded URI is blank" in {
     assertForbidden(mockRequest(testPath, Some(testCUBlankUri.getCuid.toString)).get())
+  }
+
+  it should "refuse the connection to a stopped or terminated computing unit" in {
+    Seq(testCUStopped, testCUTerminated).foreach { cu =>
+      assertForbidden(mockRequest(testPath, Some(cu.getCuid.toString)).get())
+    }
   }
 
   /**

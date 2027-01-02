@@ -45,6 +45,9 @@ object KubernetesConfig {
   val computingUnitIdleTimeoutMinutes: Long =
     conf.getLong("kubernetes.computing-unit-idle-timeout-minutes")
 
+  val computingUnitGpuIdleTimeoutMinutes: Long =
+    conf.getLong("kubernetes.computing-unit-gpu-idle-timeout-minutes")
+
   val computingUnitIdleCheckIntervalMinutes: Long =
     conf.getLong("kubernetes.computing-unit-idle-check-interval-minutes")
 

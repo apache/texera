@@ -37,10 +37,14 @@ import org.apache.texera.service.resource.ComputingUnitState.{
   Failed,
   Pending,
   Running,
+  Stopped,
   Terminating,
   Unknown
 }
 import org.mockito.Mockito.{mock, when}
+
+import java.sql.Timestamp
+import java.time.Instant
 
 class ComputingUnitHelpersSpec extends DatabaseFlatSpec() {
 
@@ -54,6 +58,12 @@ class ComputingUnitHelpersSpec extends DatabaseFlatSpec() {
 
   private def kubernetesUnit(cuid: Int, uid: Int = 0): WorkflowComputingUnit =
     testUnit(cuid, uid, WorkflowComputingUnitTypeEnum.kubernetes)
+
+  private def stoppedUnit(cuid: Int, uid: Int = 0): WorkflowComputingUnit = {
+    val unit = kubernetesUnit(cuid, uid)
+    unit.setStopTime(new Timestamp(0L))
+    unit
+  }
 
   // A null-type unit (the enum has only local/kubernetes) exercises the "unknown" branch.
   private def untypedUnit(): WorkflowComputingUnit = new WorkflowComputingUnit()
@@ -185,6 +195,24 @@ class ComputingUnitHelpersSpec extends DatabaseFlatSpec() {
       unit,
       Map(KubernetesClient.generatePodName(8) -> snapshotOf(podWithPhase("Pending")))
     ) shouldBe ((Pending, None))
+  }
+
+  it should "return Stopped for a stopped unit once its pod is gone, and Terminating until then" in {
+    val unit = stoppedUnit(12)
+    val podSnapshots = Map(
+      KubernetesClient.generatePodName(12) -> snapshotOf(terminatingPod(podWithPhase("Running")))
+    )
+    ComputingUnitHelpers.getComputingUnitStatusAndReason(unit, Map.empty) shouldBe ((Stopped, None))
+    ComputingUnitHelpers.getComputingUnitStatusAndReason(unit, podSnapshots) shouldBe
+      ((Terminating, None))
+  }
+
+  // A failed start can leave a pod that nobody deletes. As Terminating, the unit could never start.
+  it should "return Stopped for a stopped unit whose pod is not being deleted" in {
+    ComputingUnitHelpers.getComputingUnitStatusAndReason(
+      stoppedUnit(13),
+      Map(KubernetesClient.generatePodName(13) -> snapshotOf(podWithPhase("Running")))
+    ) shouldBe ((Stopped, None))
   }
 
   it should "treat a null phase as not Running" in {
@@ -408,6 +436,29 @@ class ComputingUnitHelpersSpec extends DatabaseFlatSpec() {
     statusAndReasonOf(podWithPhase("Succeeded")) shouldBe ((Pending, None))
   }
 
+  "PodStatusSnapshot" should "take the times of the pod and its containers from the pod" in {
+    val running = new PodBuilder()
+      .withNewMetadata()
+      .withCreationTimestamp("2026-08-20T01:00:00Z")
+      .endMetadata()
+      .withNewStatus()
+      .addNewContainerStatus()
+      .withNewState()
+      .withNewRunning()
+      .withStartedAt("2026-08-20T01:02:03Z")
+      .endRunning()
+      .endState()
+      .endContainerStatus()
+      .endStatus()
+      .build()
+
+    snapshotOf(running).createdAt shouldBe Some(Instant.parse("2026-08-20T01:00:00Z"))
+    snapshotOf(running).containers.map(_.runningSince) shouldBe
+      Seq(Some(Instant.parse("2026-08-20T01:02:03Z")))
+    snapshotOf(waitingContainerPod("Pending", "ImagePullBackOff")).containers
+      .map(_.runningSince) shouldBe Seq(None)
+  }
+
   "getComputingUnitMetrics(unit, podMetrics)" should "return NaN metrics for a local unit" in {
     ComputingUnitHelpers.getComputingUnitMetrics(localUnit(), Map.empty) shouldBe
       WorkflowComputingUnitMetrics("NaN", "NaN")
@@ -464,6 +515,13 @@ class ComputingUnitHelpersSpec extends DatabaseFlatSpec() {
     val (live, vanished) = ComputingUnitHelpers.partitionLiveUnits(List(failed), podSnapshots)
 
     live.map(_.getCuid) shouldBe List(22)
+    vanished shouldBe empty
+  }
+
+  it should "treat a stopped unit as live although it has no pod" in {
+    val (live, vanished) = ComputingUnitHelpers.partitionLiveUnits(List(stoppedUnit(23)), Map.empty)
+
+    live.map(_.getCuid) shouldBe List(23)
     vanished shouldBe empty
   }
 
@@ -648,6 +706,23 @@ class ComputingUnitHelpersSpec extends DatabaseFlatSpec() {
       WorkflowComputingUnitTerminationReasonEnum.GARBAGE_COLLECTED
     computingUnitDao.fetchOneByCuid(600).getTerminateTime shouldBe null
     computingUnitDao.fetchOneByCuid(602).getTerminateTime shouldBe null
+  }
+
+  it should "not terminate a unit that was stopped after the caller read it" in {
+    userDao.insert(testUser("erin", "erin@example.com", uid = 620, avatar = null))
+    val unit = stoppedUnit(620, 620)
+    unit.setName("stopped-meanwhile")
+    computingUnitDao.insert(unit)
+    val readBeforeTheStop = kubernetesUnit(620, 620)
+
+    ComputingUnitHelpers.reconcileVanishedKubernetesUnits(
+      computingUnitDao,
+      List(readBeforeTheStop),
+      Map.empty
+    )
+
+    computingUnitDao.fetchOneByCuid(620).getTerminateTime shouldBe null
+    computingUnitDao.fetchOneByCuid(620).getStopTime should not be null
   }
 
   it should "not terminate a unit whose pod is present but in a failure state" in {

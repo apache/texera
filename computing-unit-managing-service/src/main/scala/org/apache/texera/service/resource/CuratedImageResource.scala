@@ -223,6 +223,16 @@ object CuratedImageResource extends LazyLogging {
   }
 
   /**
+    * The image to restart a unit with: the last version that passed the check, even if a newer
+    * check still runs or has failed.
+    */
+  def lastGoodRefFor(ctx: DSLContext, iid: Int): Option[String] =
+    if (!CuratedImageConfig.enabled) None
+    else
+      Option(ctx.select(SOURCE_REF, SOURCE_DIGEST).from(CU_IMAGE).where(IID.eq(iid)).fetchOne())
+        .flatMap(r => pinnedRefOf(r.get(SOURCE_REF), r.get(SOURCE_DIGEST)))
+
+  /**
     * Brings the pre-pulls into line with the ready images: adds the missing, repoints the
     * stale, removes the rest. Reaping here is what makes them reapable at all -- every
     * other removal path can be interrupted between the database write and the cluster

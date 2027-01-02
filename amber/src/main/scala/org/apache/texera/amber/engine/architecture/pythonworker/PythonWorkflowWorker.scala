@@ -57,6 +57,9 @@ object PythonWorkflowWorker {
   /** Sent to the worker when its Flight client thread stops on an exception. */
   private[pythonworker] final case class PythonClientFailed(cause: Throwable)
 
+  /** Sent to the worker when the Python environment its operator names is missing. */
+  private[pythonworker] final case class PythonEnvironmentMissing(error: WorkflowRuntimeException)
+
   /**
     * How long a client failure waits for a still-running process to exit before it is reported
     * as a client failure. A killed process's connection can close a moment before the JVM records
@@ -234,6 +237,7 @@ class PythonWorkflowWorker(
           s"Flight client for Python worker ${workerConfig.workerId.name} stopped: $cause"
         }
       throw new WorkflowRuntimeException(message, cause, Some(workerConfig.workerId))
+    case PythonWorkflowWorker.PythonEnvironmentMissing(error) => throw error
   }
 
   override def receiveCreditMessages: Receive = {
@@ -277,7 +281,11 @@ class PythonWorkflowWorker(
   // and the worker registers with its parent before any failure of Python can be reported.
   override def initState(): Unit = {
     startProxyServer()
-    startPythonProcess()
+    // Thrown from here, the error would reach the user wrapped and without its operator.
+    try startPythonProcess()
+    catch {
+      case e: WorkflowRuntimeException => self ! PythonWorkflowWorker.PythonEnvironmentMissing(e)
+    }
     startProxyClient()
   }
 
@@ -312,15 +320,25 @@ class PythonWorkflowWorker(
     })
   }
 
-  // Returns the Python executable path for the selected PVE,
-  // or falls back to the default Python binary.
+  // Returns the Python executable path for the selected PVE, or the default Python binary
+  // when none is selected. Throws if the selected PVE is missing.
   private def choosePythonBin(): String = {
     val fallback = PythonUtils.getPythonExecutable
     val pveName = workerConfig.pveName.trim
 
     workerConfig.cuid
       .filter(_ => pveName.nonEmpty)
-      .flatMap(cuid => PveManager.getPythonBin(cuid, pveName))
+      .map(cuid =>
+        PveManager
+          .getPythonBin(cuid, pveName)
+          .getOrElse(
+            throw new WorkflowRuntimeException(
+              s"Python environment '$pveName' does not exist on this computing unit. " +
+                "Create it, or choose another environment.",
+              Some(workerConfig.workerId)
+            )
+          )
+      )
       .map(_.toString)
       .getOrElse(fallback)
   }

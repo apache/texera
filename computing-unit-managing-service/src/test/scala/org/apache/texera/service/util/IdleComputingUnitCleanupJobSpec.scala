@@ -19,26 +19,24 @@
 
 package org.apache.texera.service.util
 
-import org.apache.texera.dao.jooq.generated.enums.WorkflowComputingUnitTerminationReasonEnum
-import org.apache.texera.service.resource.ComputingUnitManagingResource.TerminatedComputingUnitInfo
+import org.apache.texera.service.resource.ComputingUnitManagingResource.StoppedComputingUnitInfo
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 /**
   * Spec for [[IdleComputingUnitCleanupJob]]. The sweep it runs is covered by
   * `ComputingUnitIdleCleanupSpec`; what is pinned here is the job's own contract — it forwards
-  * the configured timeout, reports what it terminated, and never lets a failing round cancel the
+  * the configured timeout, reports what it stopped, and never lets a failing round cancel the
   * fixed-delay schedule.
   */
 class IdleComputingUnitCleanupJobSpec extends AnyFlatSpec with Matchers {
 
-  private def terminatedUnit(cuid: Int, username: Option[String]) =
-    TerminatedComputingUnitInfo(
+  private def stoppedUnit(cuid: Int, username: Option[String]) =
+    StoppedComputingUnitInfo(
       cuid = cuid,
       name = s"unit-$cuid",
       uid = 7,
-      username = username,
-      reason = WorkflowComputingUnitTerminationReasonEnum.GARBAGE_COLLECTED
+      username = username
     )
 
   "IdleComputingUnitCleanupJob" should "reject a non-positive timeout or interval at construction" in {
@@ -48,14 +46,14 @@ class IdleComputingUnitCleanupJobSpec extends AnyFlatSpec with Matchers {
     assertThrows[IllegalArgumentException](new IdleComputingUnitCleanupJob(1440, -1))
   }
 
-  "runCleanupOnce" should "pass the configured idle timeout to the sweep and return what it terminated" in {
+  "runCleanupOnce" should "pass the configured idle timeout to the sweep and return what it stopped" in {
     var seenTimeouts = List.empty[Long]
     val job = new IdleComputingUnitCleanupJob(
       idleTimeoutMinutes = 1440,
       intervalMinutes = 60,
-      terminateIdleComputingUnits = timeout => {
+      stopIdleComputingUnits = timeout => {
         seenTimeouts = seenTimeouts :+ timeout
-        List(terminatedUnit(1, Some("owner")), terminatedUnit(2, None))
+        List(stoppedUnit(1, Some("owner")), stoppedUnit(2, None))
       }
     )
 
@@ -63,7 +61,7 @@ class IdleComputingUnitCleanupJobSpec extends AnyFlatSpec with Matchers {
     seenTimeouts shouldBe List(1440L)
   }
 
-  it should "return empty when the sweep terminates nothing" in {
+  it should "return empty when the sweep stops nothing" in {
     val job = new IdleComputingUnitCleanupJob(1440, 60, _ => List.empty)
     job.runCleanupOnce() shouldBe empty
   }

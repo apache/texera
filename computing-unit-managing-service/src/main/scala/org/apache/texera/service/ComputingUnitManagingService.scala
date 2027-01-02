@@ -110,7 +110,7 @@ class ComputingUnitManagingService extends Application[ComputingUnitManagingServ
       "ComputingUnitManagingService"
     )
 
-    // Periodically terminate Kubernetes computing units their owners have stopped using
+    // Periodically stop Kubernetes computing units their owners have stopped using
     registerIdleComputingUnitCleanup(
       environment,
       KubernetesConfig.kubernetesComputingUnitEnabled &&

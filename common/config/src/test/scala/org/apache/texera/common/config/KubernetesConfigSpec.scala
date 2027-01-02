@@ -77,10 +77,13 @@ class KubernetesConfigSpec extends AnyFlatSpec with Matchers {
       KubernetesConfig.computingUnitIdleCleanupEnabled shouldBe false
     )
     ifUnset("KUBERNETES_COMPUTING_UNIT_IDLE_TIMEOUT_MINUTES")(
-      KubernetesConfig.computingUnitIdleTimeoutMinutes shouldBe 1440
+      KubernetesConfig.computingUnitIdleTimeoutMinutes shouldBe 15
+    )
+    ifUnset("KUBERNETES_COMPUTING_UNIT_GPU_IDLE_TIMEOUT_MINUTES")(
+      KubernetesConfig.computingUnitGpuIdleTimeoutMinutes shouldBe 1
     )
     ifUnset("KUBERNETES_COMPUTING_UNIT_IDLE_CHECK_INTERVAL_MINUTES")(
-      KubernetesConfig.computingUnitIdleCheckIntervalMinutes shouldBe 60
+      KubernetesConfig.computingUnitIdleCheckIntervalMinutes shouldBe 1
     )
   }
 
