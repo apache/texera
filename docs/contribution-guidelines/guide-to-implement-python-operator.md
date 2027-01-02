@@ -74,7 +74,7 @@ class ProcessTableOperator(UDFTableOperator):
 ## **Convert the UDF into a Python Native Operator**
 
 Next we convert the `Treemap Visualizer` UDF into a native operator.
-As described in the[page for Java native operator](/docs/contribution-guidelines/guide-to-implement-java-operator/), a native operator requires the definitions of a descriptor (Desc), an executor (Exec), and a configuration (OpConfig). A Python native operator also requires these definitions, with some unique tweaks. We use the `Treemap Visualization` operator as an example to elaborate the differences:
+As described in the[page for Java native operator](/docs/contribution-guidelines/guide-to-implement-java-operator/), a native operator requires the definitions of a descriptor (Desc) and an executor (Exec). A Python native operator also requires these definitions, with some unique tweaks. We use the `Treemap Visualization` operator as an example to elaborate the differences:
 ### Operator Descriptor (Desc)
 * Operator infomation<br>
     The operator information is the same as a Java native operator, which contains the name, description, group, input port, and output port information.
@@ -100,8 +100,6 @@ As described in the[page for Java native operator](/docs/contribution-guidelines
     ```
 ### Executor (Exec)
 In all Python native operators, the executor is simply the `PythonUDFExecutor`. 
-### Operator Configuration
-In a Python native operator, it shares the same configuration as a Java native operator.
 ### Registration
 It has the same process as a Java native operator.
 
