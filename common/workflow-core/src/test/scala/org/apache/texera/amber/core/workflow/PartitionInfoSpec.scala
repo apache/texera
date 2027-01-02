@@ -258,6 +258,35 @@ class PartitionInfoSpec extends AnyFlatSpec {
   }
 
   // ---------------------------------------------------------------------------
+  // What the editor sends for the port of a UDF
+  // ---------------------------------------------------------------------------
+
+  private def sent(json: String): PartitionInfo =
+    objectMapper.readValue(json, classOf[PartitionInfo])
+
+  "PartitionInfo.lacksAttribute" should "be true while an attribute is not selected" in {
+    Seq(
+      """{"type": "range"}""",
+      """{"type": "range", "rangeAttributeNames": []}""",
+      """{"type": "range", "rangeAttributeNames": ["a", null], "rangeMin": 0, "rangeMax": 9}""",
+      """{"type": "hash", "hashAttributeNames": [null]}"""
+    ).foreach(json => assert(sent(json).lacksAttribute, json))
+  }
+
+  it should "be false when every attribute is selected, or none is needed" in {
+    Seq(
+      """{"type": "range", "rangeAttributeNames": ["a"], "rangeMin": 0, "rangeMax": 9}""",
+      """{"type": "hash", "hashAttributeNames": ["a", "b"]}""",
+      // on every attribute
+      """{"type": "hash", "hashAttributeNames": []}""",
+      """{"type": "hash"}""",
+      """{"type": "single"}""",
+      """{"type": "broadcast"}""",
+      """{"type": "none"}"""
+    ).foreach(json => assert(!sent(json).lacksAttribute, json))
+  }
+
+  // ---------------------------------------------------------------------------
   // Polymorphic JSON serialization (the @JsonTypeInfo / @JsonSubTypes contract)
   // ---------------------------------------------------------------------------
 

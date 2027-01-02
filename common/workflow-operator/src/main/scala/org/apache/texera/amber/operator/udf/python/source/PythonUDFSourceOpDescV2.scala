@@ -80,7 +80,8 @@ class PythonUDFSourceOpDescV2 extends SourceOperatorDescriptor with PythonUdfUiP
 
   override def getPhysicalOp(
       workflowId: WorkflowIdentity,
-      executionId: ExecutionIdentity
+      executionId: ExecutionIdentity,
+      locators: Map[String, String]
   ): PhysicalOp = {
     require(workers >= 1, "Need at least 1 worker.")
 
@@ -94,7 +95,7 @@ class PythonUDFSourceOpDescV2 extends SourceOperatorDescriptor with PythonUdfUiP
           )
         trimmed
       }
-    val codeWithParameters = injectUiParameters(code)
+    val codeWithParameters = injectUiParameters(code, locators)
 
     val physicalOp = PhysicalOp
       .sourcePhysicalOp(
@@ -111,7 +112,7 @@ class PythonUDFSourceOpDescV2 extends SourceOperatorDescriptor with PythonUdfUiP
       )
       .withLocationPreference(Option.empty)
       .withPveName(pveName)
-      .withExecutionTimeBinding(executionBinding(code))
+      .withRepositoryMounts(repositoryMounts(locators))
 
     if (workers > 1) {
       physicalOp

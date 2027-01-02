@@ -115,7 +115,6 @@ case "\$url" in
         if [ -n "\${STUB_FAIL_INIT:-}" ]; then printf '{"code":400,"message":"Dataset not found"}'
         else printf '{"missingParts":[1],"completedPartsCount":0}'; fi ;;
     *type=finish*)                 printf '{"message":"upload finished"}' ;;
-    *type=abort*)                  printf '{"message":"aborted"}' ;;
     */version/create)
         if [ -n "\${STUB_FAIL_VERSION:-}" ]; then printf '{"code":500}'
         else printf '{"datasetVersion":{"dvid":1}}'; fi ;;

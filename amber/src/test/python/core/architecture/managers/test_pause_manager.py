@@ -48,9 +48,6 @@ class TestPauseManager:
     def pause_manager(self, input_queue, state_manager):
         return PauseManager(input_queue, state_manager)
 
-    def test_it_can_init(self, pause_manager):
-        pass
-
     def test_it_is_not_paused_initially(self, pause_manager):
         assert not pause_manager.is_paused()
 

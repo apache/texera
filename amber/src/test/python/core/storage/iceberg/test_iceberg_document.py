@@ -308,10 +308,7 @@ class TestIcebergDocument:
         # Test get_after for various offsets
         offsets = [0, len(sample_items) // 2, len(sample_items) - 1]
         for offset in offsets:
-            if offset < len(sample_items):
-                expected_items = sample_items[offset:]
-            else:
-                expected_items = []
+            expected_items = sample_items[offset:]
 
             retrieved_items = list(iceberg_document.get_after(offset))
             assert retrieved_items == expected_items, (

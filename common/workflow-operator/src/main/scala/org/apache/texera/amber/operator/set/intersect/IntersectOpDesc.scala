@@ -32,7 +32,7 @@ class IntersectOpDesc extends LogicalOp with StandaloneCodeGenerator {
   ): PhysicalOp = {
     executorPhysicalOp(workflowId, executionId, classOf[IntersectOpExec], descString = "")
       .withPartitionRequirement(List(Option(HashPartition()), Option(HashPartition())))
-      .withDerivePartition(_ => HashPartition())
+      .withOutputPartitionRule(PartitionRule.Fixed(HashPartition()))
   }
 
   override def operatorInfo: OperatorInfo =

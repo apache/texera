@@ -32,7 +32,7 @@ import org.apache.texera.amber.operator.visualization.pieChart.PieChartOpDesc
 import org.apache.texera.amber.translator.WorkflowToPythonTranslator
 import org.apache.texera.amber.translator.verify.tags.IntegrationTest
 import org.apache.texera.common.compiler.model.{LogicalLink, LogicalPlan, LogicalPlanPojo}
-import org.apache.texera.common.compiler.{CompilationErrorHandling, WorkflowCompiler}
+import org.apache.texera.common.compiler.{CompilationMode, WorkflowCompiler}
 import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
@@ -62,11 +62,11 @@ class TranslatedPlanRunSpec extends AnyFlatSpec with Matchers {
   private val python =
     sys.env.get("UDF_PYTHON_PATH").filter(_.nonEmpty).getOrElse("python3.12")
 
-  private def csvSource(id: String, file: String = CsvName): CSVScanSourceOpDesc = {
+  private def csvSource(id: String): CSVScanSourceOpDesc = {
     val op = new CSVScanSourceOpDesc
     // The generated read strips this to its basename, and run() below gives the
     // script the temp directory as its cwd, so the plain name resolves.
-    op.fileName = Some(file)
+    op.fileName = Some(CsvName)
     op.setOperatorId(id)
     op
   }
@@ -74,23 +74,13 @@ class TranslatedPlanRunSpec extends AnyFlatSpec with Matchers {
   private def link(from: LogicalOp, to: LogicalOp): LogicalLink =
     LogicalLink(from.operatorIdentifier, PortIdentity(0), to.operatorIdentifier, PortIdentity(0))
 
-  private def run(csv: String, ops: List[LogicalOp], links: List[LogicalLink]): (Path, String) =
-    run(Map(CsvName -> csv), ops, links)
-
-  /** Translates the plan, writes it next to the CSVs it reads, and runs it.
+  /** Translates the plan, writes it next to the CSV it reads, and runs it.
     * Returns the directory it ran in, which holds whatever files it wrote, and
     * what it printed.
     */
-  private def run(
-      csvs: Map[String, String],
-      ops: List[LogicalOp],
-      links: List[LogicalLink]
-  ): (Path, String) = {
+  private def run(csv: String, ops: List[LogicalOp], links: List[LogicalLink]): (Path, String) = {
     val dir = Files.createTempDirectory("translated-plan-")
-    csvs.foreach {
-      case (name, content) =>
-        Files.write(dir.resolve(name), content.getBytes(StandardCharsets.UTF_8))
-    }
+    Files.write(dir.resolve(CsvName), csv.getBytes(StandardCharsets.UTF_8))
 
     // The service compiles before translating, so a column's declared type
     // reaches the operator that needs it. The compiler reads the source from
@@ -101,11 +91,10 @@ class TranslatedPlanRunSpec extends AnyFlatSpec with Matchers {
     }
     val schemas = new WorkflowCompiler(
       new WorkflowContext(workflowId = WorkflowIdentity(0)),
-      TestOperators.fixtureFileResolver
+      CompilationMode.Editing(TestOperators.fixtureFileResolver)
     )
       .compile(
-        LogicalPlanPojo(ops, links, opsToViewResult = List.empty, opsToReuseResult = List.empty),
-        CompilationErrorHandling.Lenient
+        LogicalPlanPojo(ops, links, opsToViewResult = List.empty, opsToReuseResult = List.empty)
       )
       .operatorIdToOutputSchemas
     val script = new WorkflowToPythonTranslator().translate(LogicalPlan(ops, links), schemas)

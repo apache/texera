@@ -68,7 +68,7 @@ async function createAgent(): Promise<string> {
 }
 
 interface Collector {
-  waitFor(predicate: (m: any) => boolean, timeoutMs?: number): Promise<any>;
+  waitFor(predicate: (m: any) => boolean): Promise<any>;
 }
 
 // Attaches a message listener immediately (before `open`) so no frame — not even
@@ -92,7 +92,7 @@ function collect(ws: WebSocket): Collector {
     }
   });
   return {
-    waitFor(predicate, timeoutMs = 2000) {
+    waitFor(predicate) {
       const found = buffer.find(predicate);
       if (found) return Promise.resolve(found);
       return new Promise((resolve, reject) => {
@@ -111,7 +111,7 @@ function collect(ws: WebSocket): Collector {
             waiters.splice(idx, 1);
             reject(new Error("timed out waiting for a matching WS frame"));
           }
-        }, timeoutMs);
+        }, 2000);
       });
     },
   };
@@ -339,15 +339,13 @@ describe(`WS ${API}/agents/:id/react`, () => {
 
     ws.send(JSON.stringify({ type: "WsClientPromptCommand", content: "hello" }));
 
-    const generating = await messages.waitFor(m => m.type === "WsServerStatusEvent" && m.state === "GENERATING");
-    expect(generating.state).toBe("GENERATING");
+    await messages.waitFor(m => m.type === "WsServerStatusEvent" && m.state === "GENERATING");
 
     const step = await messages.waitFor(m => m.type === "WsServerStepEvent");
     expect(step.step.content).toBe("done");
     expect("operatorResults" in step).toBe(false);
 
-    const resting = await messages.waitFor(m => m.type === "WsServerStatusEvent" && m.state === "AVAILABLE");
-    expect(resting.state).toBe("AVAILABLE");
+    await messages.waitFor(m => m.type === "WsServerStatusEvent" && m.state === "AVAILABLE");
   });
 
   test("a failed run emits an error frame and still returns to a resting status", async () => {
@@ -371,8 +369,7 @@ describe(`WS ${API}/agents/:id/react`, () => {
 
     // The end-of-run status frame must still fire after a failure, so the client
     // is not left stuck on GENERATING.
-    const resting = await messages.waitFor(m => m.type === "WsServerStatusEvent" && m.state === "AVAILABLE");
-    expect(resting.state).toBe("AVAILABLE");
+    await messages.waitFor(m => m.type === "WsServerStatusEvent" && m.state === "AVAILABLE");
   });
 
   test("a prompt sent while a run is in flight is rejected, not interleaved (#8711)", async () => {

@@ -83,7 +83,7 @@ def test_python_ui_parameter_value_contract(case):
 
 
 @pytest.fixture(scope="module")
-def plugin_fixtures():
+def plugin_fixtures(tmp_path_factory):
     requested = os.getenv("TEXERA_R_INTEGRATION") == "1"
     if importlib.util.find_spec("texera_r") is None:
         if requested:
@@ -103,13 +103,17 @@ def plugin_fixtures():
                 "Generate compiler fixtures with Test/runMain UiParameterIntegrationFixtures first."
             )
         pytest.skip("Compiler integration fixtures have not been generated.")
-    data = Path("/tmp/texera-r-ui-contract-data")
-    model = Path("/tmp/texera-r-ui-contract-model")
-    data.mkdir(exist_ok=True)
-    model.mkdir(exist_ok=True)
+    mounts = tmp_path_factory.mktemp("mounts")
+    data = mounts / "dataset-1" / "d4t4"
+    model = mounts / "model-1" / "m0d3l"
+    data.mkdir(parents=True)
+    model.mkdir(parents=True)
     (data / "fixture.csv").write_text("id\n1\n2\n")
     (model / "model.txt").write_text("model fixture\n")
-    return json.loads(path.read_text())
+    with pytest.MonkeyPatch.context() as environment:
+        # As in a computing unit: the compiled code looks for its datasets and models here.
+        environment.setenv("TEXERA_MOUNT_IN_POD_ROOT", str(mounts))
+        yield json.loads(path.read_text())
 
 
 @pytest.mark.integration

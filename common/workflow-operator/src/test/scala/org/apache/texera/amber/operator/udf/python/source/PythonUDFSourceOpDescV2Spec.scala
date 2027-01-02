@@ -74,17 +74,8 @@ class PythonUDFSourceOpDescV2Spec extends AnyFlatSpec with UdfDescriptorSpecSupp
     expectInjectedPython(d)
   }
 
-  it should "leave a resource parameter to the execution" in {
-    val d = new PythonUDFSourceOpDescV2
-    d.code = sourceUdfCode
-    d.uiParameters = List(datasetParameter("DS", "/dataset/owner@x.com/ds/v1"))
-
-    buildPhysicalOp(d).executionTimeBinding should not be empty
-  }
-
   it should "reject a blank virtual-environment name when the default env is disabled" in {
     val d = new PythonUDFSourceOpDescV2
-    d.code = "yield"
     d.defaultEnv = false
     d.envName = "   "
     val ex = intercept[RuntimeException] { buildPhysicalOp(d) }
@@ -94,7 +85,6 @@ class PythonUDFSourceOpDescV2Spec extends AnyFlatSpec with UdfDescriptorSpecSupp
 
   it should "carry the trimmed virtual-environment name when the default env is disabled" in {
     val d = new PythonUDFSourceOpDescV2
-    d.code = "yield"
     d.defaultEnv = false
     d.envName = "  my-venv  "
     buildPhysicalOp(d).pveName shouldBe "my-venv"
@@ -102,7 +92,6 @@ class PythonUDFSourceOpDescV2Spec extends AnyFlatSpec with UdfDescriptorSpecSupp
 
   it should "mark the op parallelizable with the requested worker count when workers > 1" in {
     val d = new PythonUDFSourceOpDescV2
-    d.code = "yield"
     d.workers = 3
     val physical = buildPhysicalOp(d)
     physical.parallelizable shouldBe true

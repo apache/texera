@@ -24,6 +24,7 @@ import org.apache.texera.amber.pybuilder.PythonLexerUtils.updateTripleQuotedStri
 import org.apache.texera.amber.pybuilder.PythonTemplateBuilder
 import org.apache.texera.amber.pybuilder.PyStringTypes.EncodableString
 import org.apache.texera.amber.pybuilder.PythonTemplateBuilder.PythonTemplateBuilderStringContext
+import org.apache.texera.common.config.EnvironmentalVariable.ENV_MOUNT_IN_POD_ROOT
 
 import scala.util.matching.Regex
 
@@ -45,23 +46,36 @@ object PythonUdfUiParameterInjector {
   private val ReservedHookRegex: Regex =
     ("""(?m)^[ \t]+def\s+""" + Regex.quote(InjectedUiParametersHookMethodName) + """\s*\(""").r
 
-  private def buildInjectedParameterEntry(parameter: UiUDFParameter): PythonTemplateBuilder = {
-    val encodedValue: EncodableString = parameter.value
-    pyb"${parameter.attribute.getName}: $encodedValue"
+  private def buildInjectedParameterEntry(
+      parameter: UiUDFParameter,
+      mountPath: Option[String]
+  ): PythonTemplateBuilder = {
+    val encodedValue: EncodableString = mountPath.getOrElse(parameter.value)
+    val value =
+      if (mountPath.isEmpty) pyb"$encodedValue"
+      else pyb"""os.path.join(os.environ["$ENV_MOUNT_IN_POD_ROOT"], $encodedValue)"""
+    pyb"${parameter.attribute.getName}: " + value
   }
 
   private def buildInjectedParametersMap(
-      uiParameters: List[UiUDFParameter]
+      uiParameters: List[UiUDFParameter],
+      mountPaths: Map[String, String]
   ): PythonTemplateBuilder = {
-    val entries = uiParameters.iterator.map(buildInjectedParameterEntry)
+    val entries = uiParameters.iterator.map(parameter =>
+      buildInjectedParameterEntry(parameter, mountPaths.get(parameter.attribute.getName))
+    )
     entries.reduceOption((acc, entry) => acc + pyb", " + entry).getOrElse(pyb"")
   }
 
-  private def buildInjectedHookMethod(uiParameters: List[UiUDFParameter]): String = {
-    val injectedParametersMap = buildInjectedParametersMap(uiParameters)
+  private def buildInjectedHookMethod(
+      uiParameters: List[UiUDFParameter],
+      mountPaths: Map[String, String]
+  ): String = {
+    val injectedParametersMap = buildInjectedParametersMap(uiParameters, mountPaths)
 
     (pyb"""|@overrides
            |$InjectedUiParametersHookMethodHeader
+           |    import os
            |    return {""" +
       injectedParametersMap +
       pyb"""}
@@ -163,8 +177,15 @@ object PythonUdfUiParameterInjector {
     *
     * If `uiParameters` is empty, the code is returned unchanged. Throws [[RuntimeException]] when parameter metadata is
     * invalid, the user already defines the reserved hook method, or parameters are provided for an unsupported class.
+    *
+    * @param mountPaths the mount path of each dataset or model that was looked up, by the name of
+    *                   its parameter (see `UdfUiParameterSupport.injectParameterValues`)
     */
-  def inject(code: String, uiParameters: List[UiUDFParameter]): String = {
+  def inject(
+      code: String,
+      uiParameters: List[UiUDFParameter],
+      mountPaths: Map[String, String] = Map.empty
+  ): String = {
     val parameters = Option(uiParameters).getOrElse(List.empty)
     UiUdfParameterContract.validate(parameters)
 
@@ -174,7 +195,7 @@ object PythonUdfUiParameterInjector {
       return userCode
     }
 
-    val hookMethod = buildInjectedHookMethod(parameters)
+    val hookMethod = buildInjectedHookMethod(parameters, mountPaths)
     injectHookIntoUserClass(userCode, hookMethod)
   }
 }

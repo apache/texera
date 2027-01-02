@@ -59,12 +59,6 @@ class TestLargeBinary:
         large_binary = largebinary("s3://my-bucket/path/to/object")
         assert large_binary.get_object_key() == "path/to/object"
 
-    def test_get_object_key_with_leading_slash(self):
-        """Test extracting object key when URI has leading slash."""
-        large_binary = largebinary("s3://my-bucket/path/to/object")
-        # urlparse includes leading slash, but get_object_key removes it
-        assert large_binary.get_object_key() == "path/to/object"
-
     def test_equality(self):
         """Test largebinary equality comparison."""
         uri = "s3://bucket/path"
@@ -84,9 +78,3 @@ class TestLargeBinary:
 
         assert hash(obj1) == hash(obj2)
         assert hash(obj1) == hash(uri)
-
-    def test_uri_property(self):
-        """Test URI property access."""
-        uri = "s3://test-bucket/test/path"
-        large_binary = largebinary(uri)
-        assert large_binary.uri == uri

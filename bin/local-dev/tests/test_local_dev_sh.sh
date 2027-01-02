@@ -1490,7 +1490,7 @@ rc=0
 _node_run "$_ny_dir/logs" _proxy_target_url _spawn_native <<< '_spawn_native frontend-react /dev/null' >/dev/null || rc=$?
 _check "_spawn_native: missing directory fails without launching" "$rc" 1
 got=$(_node_run "$_ny_dir/logs" _proxy_target_url _spawn_native start_one <<'EOF'
-LOG_DIR=/logs; _require_host_lan_ip() { :; }; svc_running_pid() { :; }; phase_set() { :; }
+LOG_DIR=/logs; svc_running_pid() { :; }; phase_set() { :; }
 phase_clear() { echo "phase cleared"; }; tui_step() { :; }; tui_err() { echo "err: $*"; }
 yarn() { :; }
 start_one frontend-react; echo "rc=$?"
@@ -1582,7 +1582,6 @@ _check "svc_in_checkout: docker service → 0" "$(_ic postgres)" 0
 got=$(_node_run "$_ic_dir" svc_in_checkout tui_wait_panel <<'EOF'
 SKIP_LIST=''; SYM_OK=ok SYM_ERR=err
 listen_pid_for_port() { [[ "$1" == 4200 ]] && echo 4242; :; }
-docker_svc_state() { :; }
 sleep() { :; }
 tui_wait_panel; echo "rc=$?"
 EOF
