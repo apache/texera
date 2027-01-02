@@ -107,7 +107,10 @@ message SerializedPhysicalOp {
   repeated SerializedInputPort inputPorts = 7;
   repeated SerializedOutputPort outputPorts = 8;
   bool isOneToManyOp = 9;
-  bool requiresMaterializedExecution = 10;
+  // Was requiresMaterializedExecution, removed before the format's first release: a plan with a loop
+  // runs in the execution mode it asks for.
+  reserved 10;
+  reserved "requiresMaterializedExecution";
   bool isLoopStart = 11;
   bool isLoopEnd = 12;
   // Absent: as many workers as the engine gives an operator by default.

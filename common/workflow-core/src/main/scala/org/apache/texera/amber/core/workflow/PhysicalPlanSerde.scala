@@ -218,7 +218,6 @@ object PhysicalPlanSerde {
           SerializedOutputPort(Some(port), Some(positionOf(schemaToProto(name, schema))))
       },
       isOneToManyOp = op.isOneToManyOp,
-      requiresMaterializedExecution = op.requiresMaterializedExecution,
       isLoopStart = op.isLoopStart,
       isLoopEnd = op.isLoopEnd,
       suggestedWorkerNum = op.suggestedWorkerNum,
@@ -381,7 +380,6 @@ object PhysicalPlanSerde {
       outputPorts = outputPorts.toMap,
       propagateSchema = noSchemaPropagation,
       isOneToManyOp = serialized.isOneToManyOp,
-      requiresMaterializedExecution = serialized.requiresMaterializedExecution,
       isLoopStart = serialized.isLoopStart,
       isLoopEnd = serialized.isLoopEnd,
       suggestedWorkerNum = serialized.suggestedWorkerNum,

@@ -19,7 +19,7 @@
 
 package org.apache.texera.amber.core.workflow
 
-import org.apache.texera.amber.core.executor.OpExecInitInfo
+import org.apache.texera.amber.core.executor.{OpExecInitInfo, OpExecWithCode}
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema}
 import org.apache.texera.amber.core.virtualidentity.{
   ExecutionIdentity,
@@ -280,5 +280,182 @@ class PhysicalPlanSpec extends AnyFlatSpec {
 
   "PhysicalPlan" should "compare structurally" in {
     assert(PhysicalPlan(Set.empty, Set.empty) == PhysicalPlan(Set.empty, Set.empty))
+  }
+
+  // ----- loops -----
+
+  private def loopStart(name: String): PhysicalOp = physicalOp(name).copy(isLoopStart = true)
+
+  private def loopEnd(name: String): PhysicalOp = physicalOp(name).copy(isLoopEnd = true)
+
+  private def planOf(operators: PhysicalOp*)(links: (String, String)*): PhysicalPlan =
+    links.foldLeft(PhysicalPlan(operators.toSet, Set.empty)) {
+      case (plan, (from, to)) => plan.addLink(link(from, to))
+    }
+
+  "PhysicalPlan.loops" should "count a side branch inside its loop and a consumer past Loop End outside" in {
+    // src -> S -> a -> E -> join, and a -> side -> join.
+    val plan = planOf(
+      physicalOp("src"),
+      loopStart("S"),
+      physicalOp("a"),
+      loopEnd("E"),
+      physicalOp("side"),
+      physicalOp("join")
+    )("src" -> "S", "S" -> "a", "a" -> "E", "E" -> "join", "a" -> "side", "side" -> "join")
+
+    assert(
+      plan.loops == List(
+        PhysicalLoop(opId("S"), Set(opId("E")), Set(opId("S"), opId("a"), opId("E"), opId("side")))
+      )
+    )
+  }
+
+  it should "give a Loop Start that no Loop End closes no loop" in {
+    val plan = planOf(physicalOp("src"), loopStart("S"), physicalOp("a"))("src" -> "S", "S" -> "a")
+
+    assert(plan.loops.isEmpty)
+    assert(plan.getBlockingAndDependeeLinks == Set(link("src", "S")))
+  }
+
+  "PhysicalPlan.getBlockingAndDependeeLinks" should "materialize a loop's boundary and leave its body free" in {
+    // src -> S -> a -> E -> out: Loop End's own blocking port is not set here, so the cut past
+    // it comes from the loop alone.
+    val plan = planOf(
+      physicalOp("src"),
+      loopStart("S"),
+      physicalOp("a"),
+      loopEnd("E"),
+      physicalOp("out")
+    )("src" -> "S", "S" -> "a", "a" -> "E", "E" -> "out")
+
+    assert(plan.getBlockingAndDependeeLinks == Set(link("src", "S"), link("E", "out")))
+  }
+
+  it should "materialize every input and the outputs of a body operator that a link from outside its loop also feeds" in {
+    // src -> S -> u -> E, and other -> u: other runs once, u reads both inputs through storage, as
+    // in a materialized run, rather than other's rows while Loop Start is still reading src, and
+    // u's consumers replay the loop state ahead of other's rows.
+    val plan = planOf(
+      physicalOp("src"),
+      physicalOp("other"),
+      loopStart("S"),
+      physicalOp("u"),
+      loopEnd("E")
+    )("src" -> "S", "S" -> "u", "other" -> "u", "u" -> "E")
+
+    assert(
+      plan.getBlockingAndDependeeLinks ==
+        Set(link("src", "S"), link("other", "u"), link("S", "u"), link("u", "E"))
+    )
+  }
+
+  it should "materialize only the outputs of a body operator whose outside input is the one it reads first" in {
+    // src -> S -> the join's probe port, other -> its build port, and the join -> E: the join
+    // reads other's rows to the end before Loop Start's state and rows reach its probe port, as
+    // in a materialized run.
+    val join = physicalOp("join").withInputPorts(
+      List(
+        InputPort(PortIdentity(0)),
+        InputPort(PortIdentity(1), dependencies = List(PortIdentity(0)))
+      )
+    )
+    val plan = PhysicalPlan(
+      Set(physicalOp("src"), physicalOp("other"), loopStart("S"), join, loopEnd("E")),
+      Set.empty
+    ).addLink(link("src", "S"))
+      .addLink(link("other", "join"))
+      .addLink(PhysicalLink(opId("S"), PortIdentity(0), opId("join"), PortIdentity(1)))
+      .addLink(link("join", "E"))
+
+    assert(
+      plan.getBlockingAndDependeeLinks ==
+        Set(link("src", "S"), link("other", "join"), link("join", "E"))
+    )
+  }
+
+  it should "materialize the outputs of a body operator that sends a state when its input ends" in {
+    // src -> S -> udf -> f -> E: the UDF's code sends a state from produce_state_on_finish, after
+    // the rows it has sent, so f reads them through storage, which replays the state first.
+    val udf = physicalOp("udf").copy(opExecInitInfo =
+      OpExecWithCode("def produce_state_on_finish(self, port):\n    return State({})", "python")
+    )
+    val plan = planOf(physicalOp("src"), loopStart("S"), udf, physicalOp("f"), loopEnd("E"))(
+      "src" -> "S",
+      "S" -> "udf",
+      "udf" -> "f",
+      "f" -> "E"
+    )
+
+    assert(plan.getBlockingAndDependeeLinks == Set(link("src", "S"), link("udf", "f")))
+  }
+
+  it should "materialize every input and the outputs of a body operator that merges two links from inside its loop" in {
+    // src -> S -> a -> m -> E, and S -> b -> m: a state that only a sends can reach m after rows
+    // from b, so m reads both inputs through storage, as in a materialized run, and m's consumers
+    // read through storage too, which replays the state first.
+    val plan = planOf(
+      physicalOp("src"),
+      loopStart("S"),
+      physicalOp("a"),
+      physicalOp("b"),
+      physicalOp("m"),
+      loopEnd("E")
+    )("src" -> "S", "S" -> "a", "S" -> "b", "a" -> "m", "b" -> "m", "m" -> "E")
+
+    assert(
+      plan.getBlockingAndDependeeLinks ==
+        Set(link("src", "S"), link("a", "m"), link("b", "m"), link("m", "E"))
+    )
+  }
+
+  it should "leave the outputs of a body operator that reads one input before the other pipelined" in {
+    // src -> S -> a -> join -> E, and S -> b -> join: the join reads its build input, from a,
+    // to the end before its first probe row from b.
+    val join = physicalOp("join").withInputPorts(
+      List(
+        InputPort(PortIdentity(0)),
+        InputPort(PortIdentity(1), dependencies = List(PortIdentity(0)))
+      )
+    )
+    val plan = PhysicalPlan(
+      Set(physicalOp("src"), loopStart("S"), physicalOp("a"), physicalOp("b"), join, loopEnd("E")),
+      Set.empty
+    ).addLink(link("src", "S"))
+      .addLink(link("S", "a"))
+      .addLink(link("S", "b"))
+      .addLink(link("a", "join"))
+      .addLink(PhysicalLink(opId("b"), PortIdentity(0), opId("join"), PortIdentity(1)))
+      .addLink(link("join", "E"))
+
+    assert(plan.getBlockingAndDependeeLinks == Set(link("src", "S"), link("a", "join")))
+  }
+
+  it should "materialize the links between an outer loop's operators and an inner loop's" in {
+    // src -> S1 -> S2 -> a -> E2 -> b -> E1
+    val plan = planOf(
+      physicalOp("src"),
+      loopStart("S1"),
+      loopStart("S2"),
+      physicalOp("a"),
+      loopEnd("E2"),
+      physicalOp("b"),
+      loopEnd("E1")
+    )("src" -> "S1", "S1" -> "S2", "S2" -> "a", "a" -> "E2", "E2" -> "b", "b" -> "E1")
+
+    assert(
+      plan.loops.toSet == Set(
+        PhysicalLoop(opId("S2"), Set(opId("E2")), Set(opId("S2"), opId("a"), opId("E2"))),
+        PhysicalLoop(
+          opId("S1"),
+          Set(opId("E1")),
+          Set(opId("S1"), opId("S2"), opId("a"), opId("E2"), opId("b"), opId("E1"))
+        )
+      )
+    )
+    assert(
+      plan.getBlockingAndDependeeLinks ==
+        Set(link("src", "S1"), link("S1", "S2"), link("E2", "b"))
+    )
   }
 }

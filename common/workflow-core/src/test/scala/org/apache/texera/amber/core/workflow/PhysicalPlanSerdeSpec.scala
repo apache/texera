@@ -147,10 +147,7 @@ class PhysicalPlanSerdeSpec extends AnyFlatSpec {
     )
   )
   private val localAgg = withPorts(
-    operator("agg", "localAgg").copy(
-      requiresMaterializedExecution = true,
-      isLoopStart = true
-    ),
+    operator("agg", "localAgg").copy(isLoopStart = true),
     inputs = Seq(InputPort(port0) -> keyOnly),
     outputs = Seq(OutputPort(internalPort) -> keyOnly)
   )

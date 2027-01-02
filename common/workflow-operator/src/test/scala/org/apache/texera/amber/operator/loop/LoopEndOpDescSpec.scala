@@ -133,10 +133,17 @@ class LoopEndOpDescSpec extends AnyFlatSpec with LoopOpDescSpecMixin {
     assertNonParallelizable(desc().getPhysicalOp(workflowId, executionId))
   }
 
-  "LoopEndOpDesc.getPhysicalOp" should "require materialized execution" in {
-    // The loop back-edge is the cross-region materialized state channel, so the
-    // scheduler forces a fully-materialized schedule (PhysicalOp.requiresMaterializedExecution).
-    desc().getPhysicalOp(workflowId, executionId).requiresMaterializedExecution shouldBe true
+  "LoopEndOpDesc.getPhysicalOp" should "make its output port blocking" in {
+    // Loop End's output is complete only when its loop finishes, so the link out of it is always
+    // materialized and its consumers run after the loop.
+    desc()
+      .getPhysicalOp(workflowId, executionId)
+      .outputPorts
+      .values
+      .map(_._1.blocking)
+      .toList shouldBe
+      List(true)
+    desc().operatorInfo.outputPorts.map(_.blocking) shouldBe List(true)
   }
 
   it should "mark the physical op as a loop end, not a loop start" in {

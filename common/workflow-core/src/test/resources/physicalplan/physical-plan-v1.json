@@ -161,7 +161,6 @@
           "schema": 0
         }
       ],
-      "requiresMaterializedExecution": true,
       "isLoopStart": true
     },
     {

@@ -19,6 +19,8 @@
 
 package org.apache.texera.amber.core.state
 
+import com.fasterxml.jackson.core.StreamReadConstraints
+import com.fasterxml.jackson.core.json.{JsonReadFeature, JsonWriteFeature}
 import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.node.NullNode
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema, Tuple}
@@ -29,8 +31,15 @@ import scala.jdk.CollectionConverters.IteratorHasAsScala
 
 final case class State(values: Map[String, Any]) {
 
+  // The JSON this state was read from, written back as it was: a state that crosses the JVM
+  // between two Python workers, as on a pipelined link, keeps Python's encoding exactly, the order
+  // of a dict's keys and an integer beyond 64 bits included. A state built on the JVM has none, a
+  // loop state a JVM operator sends on included. Transient, so a state serialized to another node
+  // carries its values only; deserialization leaves the field null.
+  @transient private var readFrom: Option[String] = None
+
   def toJson: String =
-    objectMapper.writeValueAsString(State.toJsonValue(values))
+    Option(readFrom).flatten.getOrElse(State.mapper.writeValueAsString(State.toJsonValue(values)))
 
   def toTuple(
       loopCounter: Long = 0L,
@@ -69,10 +78,34 @@ object State {
     new Attribute(LoopStartId, AttributeType.STRING)
   )
 
+  /**
+    * State JSON as Python's `json` writes it: NaN and the infinities are bare tokens, and no string,
+    * such as encoded bytes, dict key or number has a size limit. A JVM worker reads every state
+    * that crosses it, one between two Python operators of a pipelined region included.
+    */
+  private val mapper = {
+    val copy = objectMapper
+      .copy()
+      .configure(JsonReadFeature.ALLOW_NON_NUMERIC_NUMBERS.mappedFeature(), true)
+      .configure(JsonWriteFeature.WRITE_NAN_AS_STRINGS.mappedFeature(), false)
+    copy.getFactory.setStreamReadConstraints(
+      StreamReadConstraints
+        .builder()
+        .maxStringLength(Int.MaxValue)
+        .maxNameLength(Int.MaxValue)
+        .maxNumberLength(Int.MaxValue)
+        .build()
+    )
+    copy
+  }
+
   def fromJson(payload: String): State =
-    fromJsonValue(objectMapper.readTree(payload)) match {
-      case values: Map[?, ?] => State(values.asInstanceOf[Map[String, Any]])
-      case _                 => throw new IllegalArgumentException("State JSON must contain an object")
+    fromJsonValue(mapper.readTree(payload)) match {
+      case values: Map[?, ?] =>
+        val state = State(values.asInstanceOf[Map[String, Any]])
+        state.readFrom = Some(payload)
+        state
+      case _ => throw new IllegalArgumentException("State JSON must contain an object")
     }
 
   def fromTuple(row: Tuple): State = fromJson(row.getField[String](Content))

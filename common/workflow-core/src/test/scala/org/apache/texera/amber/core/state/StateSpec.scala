@@ -22,6 +22,8 @@ package org.apache.texera.amber.core.state
 import org.scalatest.flatspec.AnyFlatSpec
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 
+import java.io.{ByteArrayInputStream, ByteArrayOutputStream, ObjectInputStream, ObjectOutputStream}
+
 class StateSpec extends AnyFlatSpec {
 
   "State" should "json-round-trip an empty state" in {
@@ -210,6 +212,61 @@ class StateSpec extends AnyFlatSpec {
       val error = intercept[IllegalArgumentException](State.fromJson(s"""{"config":$value}"""))
       assert(error.getMessage.contains("payload"))
     }
+  }
+
+  it should "write a state read from Python's json back as it was read" in {
+    // Python's json writes NaN and the infinities as bare tokens, and an integer of any size: a
+    // state that crosses the JVM between two Python workers keeps that text exactly, the order of
+    // its five keys included, while the JVM reads the values as before.
+    val pythonEmitted =
+      """{"nan":NaN,"best":Infinity,"low":-Infinity,"big":1180591620717411303424,"i":2}"""
+    val decoded = State.fromJson(pythonEmitted)
+    assert(decoded.values("nan").asInstanceOf[Double].isNaN)
+    assert(decoded.values("best") == Double.PositiveInfinity)
+    assert(decoded.values("low") == Double.NegativeInfinity)
+    assert(decoded.values("i") == 2L)
+    assert(decoded.toJson == pythonEmitted)
+    assert(decoded.toTuple().getField[String]("content") == pythonEmitted)
+  }
+
+  it should "write NaN and the infinities of a state built on the JVM as Python's json does" in {
+    val encoded =
+      State(
+        Map(
+          "nan" -> Double.NaN,
+          "best" -> Double.PositiveInfinity,
+          "low" -> Double.NegativeInfinity
+        )
+      ).toJson
+    for (token <- List("NaN", "Infinity", "-Infinity")) {
+      assert(encoded.contains(s":$token"), s"$token is written bare: $encoded")
+    }
+    assert(State.fromJson(encoded).values("best") == Double.PositiveInfinity)
+  }
+
+  it should "read a string longer than Jackson's default limit, such as large encoded bytes" in {
+    val length = 20000001
+    val decoded = State.fromJson(s"""{"blob":"${"a" * length}"}""")
+    assert(decoded.values("blob").asInstanceOf[String].length == length)
+  }
+
+  it should "read a dict key longer than Jackson's default limit" in {
+    val key = "k" * 50001
+    assert(State.fromJson(s"""{"cache":{"$key":1}}""").values("cache") == Map(key -> 1L))
+  }
+
+  it should "write a state from its values once it has been serialized" in {
+    // A state sent to another node is serialized without the JSON it was read from.
+    val decoded = State.fromJson("""{"big":1180591620717411303424,"i":2}""")
+    val bytes = new ByteArrayOutputStream()
+    val out = new ObjectOutputStream(bytes)
+    out.writeObject(decoded)
+    out.close()
+    val copy = new ObjectInputStream(new ByteArrayInputStream(bytes.toByteArray))
+      .readObject()
+      .asInstanceOf[State]
+    assert(copy == decoded)
+    assert(copy.toJson == State(decoded.values).toJson)
   }
 
   it should "reject non-object state content" in {

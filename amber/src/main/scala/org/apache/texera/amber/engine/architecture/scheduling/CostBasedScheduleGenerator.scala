@@ -49,23 +49,6 @@ import scala.jdk.CollectionConverters._
 import scala.util.control.Breaks.{break, breakable}
 import scala.util.{Failure, Success, Try}
 
-object CostBasedScheduleGenerator {
-
-  /**
-    * The execution mode to schedule under: MATERIALIZED when any operator in
-    * `physicalPlan` requires it (e.g. the loop operators, whose back-edge is a
-    * cross-region materialized state channel), otherwise the requested mode.
-    */
-  private[scheduling] def effectiveExecutionMode(
-      physicalPlan: PhysicalPlan,
-      requestedMode: ExecutionMode
-  ): ExecutionMode =
-    if (physicalPlan.operators.exists(_.requiresMaterializedExecution))
-      ExecutionMode.MATERIALIZED
-    else
-      requestedMode
-}
-
 class CostBasedScheduleGenerator(
     workflowContext: WorkflowContext,
     initialPhysicalPlan: PhysicalPlan,
@@ -85,10 +68,7 @@ class CostBasedScheduleGenerator(
   )
 
   private[scheduling] val allowPipelined: Boolean =
-    CostBasedScheduleGenerator.effectiveExecutionMode(
-      physicalPlan,
-      workflowContext.workflowSettings.executionMode
-    ) == ExecutionMode.PIPELINED
+    workflowContext.workflowSettings.executionMode == ExecutionMode.PIPELINED
 
   private val matchedResults: Map[GlobalPortIdentity, CachedResult] =
     workflowContext.matchedResults
@@ -433,6 +413,20 @@ class CostBasedScheduleGenerator(
           isAcyclic = false
       }
     })
+    if (isAcyclic && physicalPlan.loops.nonEmpty) {
+      // The schedule holds Loop End's consumers behind each side branch (RegionPlan.withLoopBarriers).
+      // Those dispatch-only links can close a cycle, as when one region feeds both a side branch and
+      // a consumer of Loop End, so a plan they close one in is unschedulable.
+      val regionPlan =
+        RegionPlan(regionDAG.vertexSet().asScala.toSet, regionDAG.edgeSet().asScala.toSet)
+      val withBarriers =
+        regionPlan.withLoopBarriers(regionPlan.loopIterations(physicalPlan.loops))
+      val regionOf = regionPlan.regions.map(region => region.id -> region).toMap
+      (withBarriers.regionLinks -- regionPlan.regionLinks).foreach { barrier =>
+        regionGraph.addEdge(regionOf(barrier.fromRegionId), regionOf(barrier.toRegionId), barrier)
+      }
+      isAcyclic = Try(withBarriers.dag).isSuccess
+    }
     if (isAcyclic) Left(regionDAG)
     else Right(regionGraph)
   }
@@ -451,22 +445,7 @@ class CostBasedScheduleGenerator(
     */
   private def createRegionDAGSearchResult(): SearchResult = {
     val searchResultFuture: Future[SearchResult] = Future {
-      val requestedMode = workflowContext.workflowSettings.executionMode
-      val effectiveMode =
-        CostBasedScheduleGenerator.effectiveExecutionMode(physicalPlan, requestedMode)
-      if (effectiveMode != requestedMode) {
-        // Surface the silent coercion: the user asked for one mode but an
-        // operator (e.g. a loop) forces materialized scheduling.
-        val requiringOps = physicalPlan.operators
-          .filter(_.requiresMaterializedExecution)
-          .map(_.id.logicalOpId.id)
-        logger.warn(
-          s"WID: ${workflowContext.workflowId.id}, EID: ${workflowContext.executionId.id}, " +
-            s"overriding requested execution mode $requestedMode with $effectiveMode: " +
-            s"operator(s) ${requiringOps.toSeq.sorted.mkString(", ")} require materialized execution."
-        )
-      }
-      effectiveMode match {
+      workflowContext.workflowSettings.executionMode match {
         case ExecutionMode.MATERIALIZED =>
           getFullyMaterializedSearchState
         case ExecutionMode.PIPELINED =>
@@ -498,6 +477,20 @@ class CostBasedScheduleGenerator(
       s"WID: ${workflowContext.workflowId.id}, EID: ${workflowContext.executionId.id}, search time: " +
         s"${searchResult.searchTimeNanoSeconds / 1e6} ms."
     )
+
+    // A plan that runs any operator has at least one region (one whose results are all reused
+    // runs none). No search finds one when the loop barriers close a cycle in every plan, as when
+    // two loops each take the other's result in a side branch.
+    if (
+      searchResult.regionDAG.vertexSet().isEmpty &&
+      searchResult.state.retainedOperators(physicalPlan, requiredOutputs).nonEmpty
+    ) {
+      throw new IllegalStateException(
+        "No schedulable region plan exists for this workflow: a loop holds the consumers of its " +
+          "Loop End until its side branches finish, and here those consumers and side branches " +
+          "wait on each other, as when two loops each take the other's result in a side branch."
+      )
+    }
     searchResult
   }
 

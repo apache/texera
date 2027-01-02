@@ -106,7 +106,11 @@ class NetworkSender(StoppableQueueBlockingRunnable):
         elif isinstance(data_payload, StateFrame):
             data_header = PythonDataHeader(tag=to, payload_type="State")
             columns = State.to_columns(
-                data_payload.frame.to_json(),
+                (
+                    data_payload.frame.to_json()
+                    if data_payload.content is None
+                    else data_payload.content
+                ),
                 data_payload.loop_counter,
                 data_payload.loop_start_id,
             )

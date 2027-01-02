@@ -23,7 +23,7 @@ from loguru import logger
 from pyarrow import Table
 from queue import Queue
 from threading import Thread
-from typing import Iterable, Iterator
+from typing import Iterable, Iterator, Optional
 from typing import Union
 
 from core.architecture.packaging.input_manager import (
@@ -201,6 +201,7 @@ class OutputManager:
         loop_counter: int = 0,
         loop_start_id: str = "",
         port_id=None,
+        content: Optional[str] = None,
     ) -> None:
         # When port_id is omitted the same state row is fanned out to
         # every output port's state table. This mirrors the
@@ -209,7 +210,7 @@ class OutputManager:
         # (and every worker reading the materialization) needs the full
         # set.
         element = PortStorageWriterElement(
-            data_tuple=state.to_tuple(loop_counter, loop_start_id)
+            data_tuple=state.to_tuple(loop_counter, loop_start_id, content)
         )
         if port_id is None:
             for writer_queue, _, _ in self._port_state_writers.values():
@@ -224,8 +225,9 @@ class OutputManager:
         Called only for the inner Loop End of a nested loop, on the first state
         of the enclosing loop a worker takes, so once per outer iteration (see
         the ``MainLoop._process_state_frame`` call site).
-        Truncating live storage is safe because loop workflows run in
-        MATERIALIZED mode, so no reader observes the intermediate truncation.
+        Truncating live storage is safe because Loop End's output port is
+        blocking: its readers run in later regions, after the loop, so no
+        reader observes the intermediate truncation.
 
         Preconditions, checked so misuse fails loudly: the operator has
         exactly one output port, and ``set_up_port_storage_writer`` has
@@ -329,6 +331,7 @@ class OutputManager:
         state: State,
         loop_counter: int = 0,
         loop_start_id: str = "",
+        content: Optional[str] = None,
     ) -> Iterable[typing.Tuple[ActorVirtualIdentity, DataPayload]]:
         return chain(
             *(
@@ -340,6 +343,7 @@ class OutputManager:
                                 payload,
                                 loop_counter=loop_counter,
                                 loop_start_id=loop_start_id,
+                                content=content,
                             )
                             if isinstance(payload, State)
                             else self.tuple_to_frame(payload)

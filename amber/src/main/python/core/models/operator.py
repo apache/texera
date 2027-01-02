@@ -85,8 +85,8 @@ def _same_on_the_jvm(earlier: Any, later: Any) -> bool:
     Python takes ``True`` for ``1``. An integer is read as a 64-bit long,
     wrapped past that, and an integer and a floating-point number are compared
     as two doubles, where Python compares them exactly. NaN is the same as
-    NaN, as ``State.sameValue`` takes two NaNs, though no NaN that Python
-    writes reaches a JVM operator yet: ``State.fromJson`` rejects it.
+    NaN, as ``State.sameValue`` takes two NaNs; the JVM reads the bare NaN
+    Python writes as a Double NaN.
     """
 
     def as_read(number: Union[int, float]) -> Union[int, float]:

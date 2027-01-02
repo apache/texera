@@ -29,10 +29,12 @@ import org.apache.texera.amber.operator.metadata.{OperatorGroupConstants, Operat
 /**
   * Shared base for the Loop Start / Loop End operator descriptors. Both are
   * single-worker, non-parallelizable CONTROL operators that code-gen a Python
-  * class from user expressions and require MATERIALIZED execution (the loop
-  * back-edge is a cross-region materialized state channel). Subclasses supply
-  * the operator name/description, the generated Python body, and -- for Loop
-  * End -- whether output storage is reused across region re-executions.
+  * class from user expressions. They run in either execution mode: the
+  * scheduler materializes the link into Loop Start and Loop End's output (see
+  * PhysicalPlan.getBlockingAndDependeeLinks), and may pipeline the body.
+  * Subclasses supply the operator name/description, the generated Python body,
+  * and -- for Loop End -- whether output storage is reused across region
+  * re-executions and whether the output port is blocking.
   */
 abstract class LoopOpDesc extends LogicalOp {
 
@@ -56,6 +58,13 @@ abstract class LoopOpDesc extends LogicalOp {
     * storage on region re-execution; Loop Start does not.
     */
   protected def reuseStorage: Boolean = false
+
+  /**
+    * Loop End's output is complete only when its loop finishes, so its output
+    * port is blocking: the link out of it is always materialized, and its
+    * consumers run after the loop. Loop Start's output may pipeline into the body.
+    */
+  protected def outputBlocking: Boolean = false
 
   /**
     * Marks the Loop Start operator; the scheduler resolves each Loop Start's
@@ -94,10 +103,6 @@ abstract class LoopOpDesc extends LogicalOp {
       // WorkerConfig forces workerCount = 1 for non-parallelizable ops, which
       // keeps the loop state and accumulated table on a single worker.
       .withParallelizable(false)
-      // A loop's back-edge is the cross-region materialized state channel, so
-      // the loop operators only run correctly under a fully-materialized
-      // schedule; the scheduler forces it when this flag is set.
-      .withRequiresMaterializedExecution(true)
       .copy(isLoopStart = isLoopStart, isLoopEnd = !isLoopStart)
 
   override def operatorInfo: OperatorInfo =
@@ -111,8 +116,9 @@ abstract class LoopOpDesc extends LogicalOp {
       // see disallowMultiInputLinks.
       inputPorts = List(InputPort(disallowMultiLinks = disallowMultiInputLinks)),
       // Loop End reuses its output storage across region re-executions (it
-      // accumulates across the iterations of its own loop); the flag is
-      // declared on the output port and the region scheduler reads it there.
-      outputPorts = List(OutputPort(reuseStorage = reuseStorage))
+      // accumulates across the iterations of its own loop), and its output is
+      // blocking; both flags are declared on the output port and the region
+      // scheduler reads them there.
+      outputPorts = List(OutputPort(blocking = outputBlocking, reuseStorage = reuseStorage))
     )
 }
