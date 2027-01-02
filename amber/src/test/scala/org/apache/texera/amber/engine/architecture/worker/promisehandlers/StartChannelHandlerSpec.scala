@@ -71,7 +71,8 @@ import scala.util.control.ControlThrowable
   *      (`inputManager.currentChannelId`), because `produceStateOnStart` is a per-port callback;
   *   2. forwards the marker downstream over the data channels, unaligned, so the whole downstream
   *      region sees the channel start;
-  *   3. asks the operator for a boundary state and emits it if there is one.
+  *   3. sends on the loop's states the worker emitted before it had an output port, then asks
+  *      the operator for a boundary state and emits it if there is one.
   *
   * Step 2 precedes step 3 deliberately: a failing operator must not stop the marker from
   * propagating, or the downstream workers would never learn the channel started. Everything the
@@ -160,6 +161,8 @@ class StartChannelHandlerSpec extends AnyFlatSpec {
     *                            worker, which is how a failure *inside* `emitState` is simulated.
     * @param downstreamChannels  data channels to wire up; empty models a sink worker, which has no
     *                            downstream data channel at all.
+    * @param outputPortLater     leaves the worker without its output port until `addOutputPort`,
+    *                            as the engine does while it runs the input ports others depend on.
     */
   private class Fixture(
       executor: OperatorExecutor,
@@ -167,7 +170,8 @@ class StartChannelHandlerSpec extends AnyFlatSpec {
       downstreamChannels: Seq[(String, ChannelIdentity)] = Seq(
         "first" -> firstDownstreamChannelId,
         "second" -> secondDownstreamChannelId
-      )
+      ),
+      outputPortLater: Boolean = false
   ) {
     val sent: ArrayBuffer[WorkflowFIFOMessage] = ArrayBuffer()
 
@@ -195,9 +199,13 @@ class StartChannelHandlerSpec extends AnyFlatSpec {
     // By default two downstream data channels, so "reaches every data channel" is distinguishable
     // from "reaches one of them", plus one control channel that must stay marker-free. Registering
     // a partitioning is also what creates the output buffer `emitState` writes to.
-    dp.outputManager.addPort(outputPortId, outputSchema, None)
-    downstreamChannels.foreach { case (name, channelId) => addDownstream(name, channelId) }
+    if (!outputPortLater) addOutputPort()
     dp.outputGateway.addOutputChannel(coordinatorChannelId)
+
+    def addOutputPort(): Unit = {
+      dp.outputManager.addPort(outputPortId, outputSchema, None)
+      downstreamChannels.foreach { case (name, channelId) => addDownstream(name, channelId) }
+    }
 
     private def addDownstream(name: String, channelId: ChannelIdentity): Unit =
       dp.outputManager.addPartitionerWithPartitioning(
@@ -371,6 +379,29 @@ class StartChannelHandlerSpec extends AnyFlatSpec {
     assert(fixture.indexOfFirstState >= 0)
     // Every marker precedes every state, so no downstream channel receives state before the marker.
     assert(fixture.indexOfLastMarker < fixture.indexOfFirstState)
+  }
+
+  it should "send on the states the worker emitted before it had an output port, after the marker and once" in {
+    // An operator that reads one input port before another runs that port before it has any output
+    // port, so a state it emits there waits. The first channel to start once the worker has its
+    // output port sends each such state on, with its loop envelope, after the marker and before the
+    // operator's own boundary state; a later start sends it no more.
+    val held = State(Map("i" -> 0L))
+    val own = State(Map("boundary" -> "start"))
+    val fixture = new Fixture(new RecordingExecutor(_ => Some(own)), outputPortLater = true)
+    fixture.dp.outputManager.emitState(held, 1L, "outer-loop")
+    fixture.addOutputPort()
+
+    fixture.startChannel()
+    fixture.startChannel()
+
+    assert(fixture.indexOfFirstMarker == 0)
+    assert(fixture.sent(1).payload.isInstanceOf[EmbeddedControlMessage])
+    assert(
+      fixture.emittedStates == Seq.fill(2)(StateFrame(held, 1L, "outer-loop")) ++
+        Seq.fill(4)(StateFrame(own, 0L, ""))
+    )
+    assert(fixture.consoleMessages.isEmpty)
   }
 
   it should "emit nothing at all on a sink worker with no data channels" in {

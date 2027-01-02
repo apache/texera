@@ -532,17 +532,12 @@ class MainLoop(StoppableQueueBlockingRunnable):
         # is caught too. Every name the worker holds goes on with the value it
         # holds, so an equal value of another type (2.0 for 2) changes
         # nothing. The names the output adds are held from now on, so a later
-        # state that gives one of them another value fails on arrival; but
-        # what the worker sends before it has output ports reaches no one (an
-        # operator that reads one input port before another), so the names
-        # added then are not held, and process_state may give them another
-        # value on the next port.
+        # state that gives one of them another value fails on arrival. That
+        # holds before the worker has output ports too, as what it sends then
+        # goes on once it has them (OutputManager.emit_state).
         held = self._loop_values.setdefault(depth, {})
         sent = {**arriving, **handed, **(output or {})}
-        if self.context.output_manager.is_missing_output_ports():
-            _check_once(held, sent, _change)
-        else:
-            _merge_once(held, sent, _change)
+        _merge_once(held, sent, _change)
         return State({name: held.get(name, value) for name, value in sent.items()})
 
     def _emit_batches(self, batches) -> None:
@@ -729,9 +724,8 @@ class MainLoop(StoppableQueueBlockingRunnable):
         value, and otherwise add the names it does not hold. Return whether to
         process it: not when it is a copy, every name it carries having arrived
         on this port at this depth before. The first state on a port is
-        processed, even when the worker holds all of its values: an operator
-        that reads one input port before another, before it has output ports,
-        sends what it processes on the first port to no one.
+        processed, even when the worker holds all of its values, so that
+        process_state sees a loop's state on each port it reaches.
         """
         _merge_once(self._loop_values.setdefault(depth, {}), state)
         key = (depth, self.context.tuple_processing_manager.get_input_port_id())
@@ -745,6 +739,11 @@ class MainLoop(StoppableQueueBlockingRunnable):
         self._send_ecm_to_data_channels(
             "StartChannel", EmbeddedControlMessageType.NO_ALIGNMENT
         )
+        # A loop's states the worker sent before it had an output port, on an
+        # input port that another depends on, go on ahead of what it sends
+        # from this channel.
+        for held in self.context.output_manager.take_held_states():
+            self._emit_and_save_state(*held)
         self.process_input_state()
 
     def _process_end_channel(self) -> None:
