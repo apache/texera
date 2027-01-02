@@ -19,21 +19,23 @@
 """Run the generated provider lookup and request loop against a stubbed HF API.
 
 Reads {"source": <generated operator Python>, "model": <model id>,
-"cases": [{"task": ..., "hub": {"status": <int>, "body": <json>} | {"raise": true}}, ...]}
-on stdin and writes {"results": [{"posts": [{"url": ..., "model": ...}, ...]}, ...]}
-on stdout.
+"cases": [{"task": ..., "hub": {"status": <int>, "body": <json>} | {"raise": true},
+"rows": [{"<provider>": {"status": <int>, "body": <json>} | {"raise": true}}, ...]}, ...]}
+on stdin and writes {"results": [{"rows": [{"posts": [...],
+"status": <int|null>, "summary": <str|null>}, ...]}, ...]} on stdout.
 
-`_resolve_providers`, `_post_with_fallback` and `_post_pipeline` are lifted out
-of the source and run on their own (the generated module depends on the
-pytexera runtime). Only `requests` is replaced: GET answers with the case's Hub
-response, POST records the URL and model it was sent and answers 200, so no
-request leaves the machine.
+`open`, `_resolve_providers`, `_post_with_fallback` and `_post_pipeline` are
+lifted out of the source and run on their own (the generated module depends on
+the pytexera runtime). Only `requests` is replaced: GET answers with the case's
+Hub response, POST records the URL and model it was sent and answers from the
+current row's response map (defaulting to 200), so no request leaves the machine.
 """
 
+import base64
 import json
 import sys
 
-WANTED = ("_resolve_providers", "_post_with_fallback", "_post_pipeline")
+WANTED = ("open", "_resolve_providers", "_post_with_fallback", "_post_pipeline")
 CONSTANTS = ("PROVIDER_COST_PRIORITY", "CHAT_ROUTES", "CHAT_TASKS")
 
 
@@ -77,9 +79,25 @@ class FakeResponse:
 
 
 class FakeRequests:
+    ROUTER_PREFIX = "https://router.huggingface.co/"
+
     def __init__(self, hub):
         self.hub = hub
-        self.posts = []
+        self.row_posts = []
+        self.row_responses = {}
+
+    def begin_row(self, responses):
+        self.row_posts = []
+        self.row_responses = responses
+
+    def _match_response(self, url):
+        if url in self.row_responses:
+            return self.row_responses[url]
+        if url.startswith(self.ROUTER_PREFIX):
+            provider = url[len(self.ROUTER_PREFIX) :].split("/", 1)[0]
+            if provider in self.row_responses:
+                return self.row_responses[provider]
+        return self.row_responses.get("default", {})
 
     def get(self, url, **kwargs):
         if self.hub.get("raise"):
@@ -87,8 +105,11 @@ class FakeRequests:
         return FakeResponse(self.hub["status"], self.hub.get("body", {}))
 
     def post(self, url, json=None, **kwargs):
-        self.posts.append({"url": url, "model": (json or {}).get("model", "")})
-        return FakeResponse(200, {})
+        self.row_posts.append({"url": url, "model": (json or {}).get("model", "")})
+        outcome = self._match_response(url)
+        if outcome.get("raise"):
+            raise ConnectionError(outcome.get("error", "provider unreachable"))
+        return FakeResponse(outcome.get("status", 200), outcome.get("body", {}))
 
 
 def main():
@@ -96,15 +117,21 @@ def main():
     source = request["source"]
     body = "\n".join(lift_constant(source, n) for n in CONSTANTS)
     body += "\n" + "\n".join(lift(source, n) for n in WANTED)
-    module = "class Operator:\n%s\n" % body
+    module = (
+        "class Operator:\n"
+        "    def decode_python_template(self, data):\n"
+        "        return base64.b64decode(data).decode('utf-8')\n"
+        "%s\n" % body
+    )
     model = request["model"]
 
     results = []
     for case in request["cases"]:
         fake = FakeRequests(case["hub"])
-        namespace = {"requests": fake}
+        namespace = {"base64": base64, "requests": fake}
         exec(compile(module, "<generated>", "exec"), namespace)  # noqa: S102 - the point of the probe
         op = namespace["Operator"]()
+        op.open()
         op.TASK = case["task"]
         op.MODEL_ID = model
         if case["task"] in ("text-generation", "image-text-to-text"):
@@ -112,8 +139,20 @@ def main():
         else:
             payload = {"inputs": "hi"}
         providers = op._resolve_providers("token")
-        op._post_with_fallback(providers, {}, {}, payload, False, "hi")
-        results.append({"posts": fake.posts})
+        row_results = []
+        for row_spec in case.get("rows", [{}]):
+            fake.begin_row(row_spec)
+            resp, summary = op._post_with_fallback(
+                providers, {}, {}, payload, False, "hi"
+            )
+            row_results.append(
+                {
+                    "posts": list(fake.row_posts),
+                    "status": resp.status_code if resp is not None else None,
+                    "summary": summary,
+                }
+            )
+        results.append({"rows": row_results})
     json.dump({"results": results}, sys.stdout)
 
 
