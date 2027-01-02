@@ -1,0 +1,122 @@
+# Licensed to the Apache Software Foundation (ASF) under one
+# or more contributor license agreements.  See the NOTICE file
+# distributed with this work for additional information
+# regarding copyright ownership.  The ASF licenses this file
+# to you under the Apache License, Version 2.0 (the
+# "License"); you may not use this file except in compliance
+# with the License.  You may obtain a copy of the License at
+#
+#   http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing,
+# software distributed under the License is distributed on an
+# "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+# KIND, either express or implied.  See the License for the
+# specific language governing permissions and limitations
+# under the License.
+
+# Texera telemetry alert rules (Prometheus / vmalert rule-group format).
+#
+# vmalert evaluates these against VictoriaMetrics and forwards firing alerts
+# to Alertmanager. Every expression is built ONLY from metrics the engine
+# already emits (common/observability/.../WorkflowMetrics.scala); the names
+# below carry the Prometheus remote-write translation the collector applies:
+#
+#   OTel instrument                     VictoriaMetrics series
+#   texera.workflow.completions  (Sum)  texera_workflow_completions_total
+#   texera.workflow.cancellations(Sum)  texera_workflow_cancellations_total
+#   texera.workflow.active     (Gauge)  texera_workflow_active
+#   texera.workflow.duration (Hist, s)  texera_workflow_duration_seconds_bucket
+#
+#   texera.outcome        -> label texera_outcome      (success|failure)
+#   texera.workflow.kind  -> label texera_workflow_kind
+#
+# Dots become underscores, monotonic counters gain `_total`, and the
+# "s"-unit histogram gains `_seconds`. Do NOT add a rule for a metric the
+# engine does not emit yet (e.g. per-UDF or HTTP-server metrics on other
+# branches): a rule over an absent series silently never fires.
+groups:
+  - name: texera-workflows
+    # Evaluated at the vmalert default interval against the whole deployment
+    # (no per-job split: workflow metrics originate in the coordinator).
+    rules:
+      - alert: TexeraWorkflowFailureSpike
+        # More than a quarter of the runs that finished on their own failed
+        # over the last 10m. `texera_workflow_completions_total` counts both
+        # successes and self-terminating failures, so it is the right
+        # denominator; the volume guard keeps a single failure in a quiet
+        # window from tripping the alert.
+        expr: |
+          (
+            sum(rate(texera_workflow_completions_total{texera_outcome="failure"}[10m]))
+            /
+            sum(rate(texera_workflow_completions_total[10m]))
+          ) > 0.25
+          and
+          sum(increase(texera_workflow_completions_total[10m])) >= 5
+        for: 10m
+        labels:
+          severity: warning
+          component: engine
+        annotations:
+          summary: "Texera workflow failure rate above 25%"
+          description: >-
+            More than 25% of workflow runs that finished on their own have
+            failed over the last 10 minutes (at least 5 completions in the
+            window). Check the coordinator logs and recent workflow changes.
+      - alert: TexeraWorkflowP95RuntimeHigh
+        # 95th-percentile end-to-end runtime over 5 minutes. histogram_quantile
+        # needs the bucket series grouped by the `le` boundary label.
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum(rate(texera_workflow_duration_seconds_bucket[15m])) by (le)
+          ) > 300
+        for: 15m
+        labels:
+          severity: warning
+          component: engine
+        annotations:
+          summary: "Texera workflow p95 runtime above 5 minutes"
+          description: >-
+            The 95th-percentile end-to-end workflow runtime has exceeded 300s
+            for 15 minutes; executions are running far slower than usual.
+      - alert: TexeraWorkflowsStuck
+        # Runs are in progress but nothing is completing or being cancelled:
+        # the engine accepted work it is not finishing. `texera_workflow_active`
+        # is an observable gauge sampled from the live registry, so a nonzero
+        # value with no completion/cancellation deltas is a real stall.
+        expr: |
+          sum(texera_workflow_active) > 0
+          and
+          sum(increase(texera_workflow_completions_total[30m])) == 0
+          and
+          sum(increase(texera_workflow_cancellations_total[30m])) == 0
+        for: 15m
+        labels:
+          severity: warning
+          component: engine
+        annotations:
+          summary: "Texera workflows in progress but none finishing"
+          description: >-
+            At least one workflow has stayed active while no workflow has
+            completed or been cancelled in the last 30 minutes; the engine is
+            likely stalled.
+  - name: texera-telemetry-pipeline
+    rules:
+      - alert: TexeraWorkflowTelemetryMissing
+        # The active-executions gauge is observed on every metric collection,
+        # so its complete absence means the coordinator is down or the metrics
+        # pipeline (service -> collector -> VictoriaMetrics) is broken. This is
+        # the one rule that fires on missing data rather than bad data.
+        expr: absent_over_time(texera_workflow_active[10m])
+        for: 5m
+        labels:
+          severity: critical
+          component: pipeline
+        annotations:
+          summary: "No Texera workflow metrics reaching VictoriaMetrics"
+          description: >-
+            texera_workflow_active has reported no samples for 10 minutes; the
+            coordinator or the metrics pipeline (collector / VictoriaMetrics) is
+            likely down.
