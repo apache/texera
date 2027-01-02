@@ -44,6 +44,10 @@ import java.util.Comparator
 object LocalHadoopIcebergCatalog {
 
   private var catalog: Option[Catalog] = None
+  private var warehouseDir: Option[Path] = None
+
+  /** The temp directory behind the shared catalog; call `ensure()` first. */
+  def warehouse: Path = synchronized(warehouseDir.get)
 
   /**
     * Installs the shared local catalog, additionally registering it under each of
@@ -70,6 +74,7 @@ object LocalHadoopIcebergCatalog {
         }
         val created = IcebergUtil.createHadoopCatalog("wfcore-test", warehouse)
         catalog = Some(created)
+        warehouseDir = Some(warehouse)
         IcebergCatalogInstance.replaceInstance(created)
         created
       }
