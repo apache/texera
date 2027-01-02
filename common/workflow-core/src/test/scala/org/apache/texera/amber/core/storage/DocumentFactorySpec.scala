@@ -39,7 +39,7 @@ import org.scalatest.flatspec.AnyFlatSpec
 import org.scalatest.matchers.should.Matchers
 
 import java.net.URI
-import java.nio.file.{Files, Paths}
+import java.nio.file.Files
 import java.util.UUID
 
 /**
@@ -151,7 +151,7 @@ class DocumentFactorySpec extends AnyFlatSpec with Matchers with BeforeAndAfterA
     val resource = doc.asInstanceOf[OnVersionedFileResource]
     resource.getRepositoryName() shouldBe "model-1"
     resource.getVersionHash() shouldBe versionHash
-    resource.getFileRelativePath() shouldBe Paths.get("weights", "model.pt").toString
+    resource.getFileRelativePath() shouldBe "weights/model.pt"
   }
 
   it should "return a ReadonlyLocalFileDocument for the file scheme" in {

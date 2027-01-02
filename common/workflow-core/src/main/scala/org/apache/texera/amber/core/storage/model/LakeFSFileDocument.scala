@@ -28,8 +28,7 @@ import org.apache.texera.amber.core.storage.util.VersionedFileStorageClient
 import java.io.{File, IOException, InputStream}
 import java.net._
 import java.nio.charset.StandardCharsets
-import java.nio.file.{Files, Path, Paths, StandardOpenOption}
-import scala.jdk.CollectionConverters.IteratorHasAsScala
+import java.nio.file.{Files, StandardOpenOption}
 import scala.util.Using
 
 object LakeFSFileDocument {
@@ -82,18 +81,17 @@ private[storage] class LakeFSFileDocument(uri: URI, val resourceType: ResourceTy
     with LazyLogging {
 
   private val presignEndpoint: String = LakeFSFileDocument.presignEndpointOf(resourceType)
-  // Utility function to parse and decode URI segments into individual components
-  private def parseUri(uri: URI): (String, String, Path) = {
-    val segments = Paths.get(uri.getPath).iterator().asScala.map(_.toString).toArray
+  // LakeFS object keys use forward slashes on every platform.
+  private def parseUri(uri: URI): (String, String, String) = {
+    val segments = uri.getPath.split("/").filter(_.nonEmpty)
     if (segments.length < 3)
       throw new IllegalArgumentException("URI format is incorrect")
 
     // parse uri to (repositoryName, versionHash, fileRelativePath)
     val repositoryName = segments(0)
     val versionHash = URLDecoder.decode(segments(1), StandardCharsets.UTF_8)
-    val decodedRelativeSegments =
-      segments.drop(2).map(part => URLDecoder.decode(part, StandardCharsets.UTF_8))
-    val fileRelativePath = Paths.get(decodedRelativeSegments.head, decodedRelativeSegments.tail: _*)
+    val fileRelativePath =
+      segments.drop(2).map(part => URLDecoder.decode(part, StandardCharsets.UTF_8)).mkString("/")
 
     (repositoryName, versionHash, fileRelativePath)
   }
@@ -207,7 +205,7 @@ private[storage] class LakeFSFileDocument(uri: URI, val resourceType: ResourceTy
 
   override def getVersionHash(): String = versionHash
 
-  override def getFileRelativePath(): String = fileRelativePath.toString
+  override def getFileRelativePath(): String = fileRelativePath
 }
 
 /**
