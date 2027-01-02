@@ -209,6 +209,22 @@ class IntervalOpExecSpec extends AnyFlatSpec {
         )
       }
   }
+
+  Seq(
+    ("left", (10 to 1 by -1).toArray, Array(1, 5, 8)),
+    ("right", (1 to 10).toArray, Array(8, 5, 1)),
+    ("left and right", Array(4, 9, 1, 7, 10, 2, 6, 3, 8, 5), Array(5, 8, 1))
+  ).foreach {
+    case (side, leftInput, rightInput) =>
+      it should s"find every match when the $side input is not sorted" in {
+        testJoin[Int](
+          dataType = AttributeType.INTEGER,
+          leftInput = leftInput,
+          rightInput = rightInput
+        )
+      }
+  }
+
   it should "work with Timestamp value int [] interval" in {
     testJoin[Timestamp](
       includeLeftBound = false,

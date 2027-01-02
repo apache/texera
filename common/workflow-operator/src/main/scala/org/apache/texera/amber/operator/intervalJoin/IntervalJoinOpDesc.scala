@@ -34,9 +34,8 @@ import org.apache.texera.amber.operator.metadata.annotations.{
 import org.apache.texera.amber.operator.metadata.{OperatorGroupConstants, OperatorInfo}
 import org.apache.texera.amber.util.JSONUtils.objectMapper
 
-/** This Operator have two assumptions:
-  * 1. The tuples in both inputs come in ascending order
-  * 2. The left input join key takes as points, join condition is: left key in the range of (right key, right key + constant)
+/** The left input join key takes as points, join condition is: left key in the range of (right key, right key + constant).
+  * The inputs can come in any order.
   */
 @JsonSchemaInject(json = """
 {
@@ -92,11 +91,6 @@ class IntervalJoinOpDesc extends LogicalOp with StandaloneCodeGenerator {
       workflowId: WorkflowIdentity,
       executionId: ExecutionIdentity
   ): PhysicalOp = {
-    val partitionRequirement = List(
-      Option(HashPartition(List(leftAttributeName))),
-      Option(HashPartition(List(rightAttributeName)))
-    )
-
     executorPhysicalOp(workflowId, executionId, classOf[IntervalJoinOpExec])
       .withPropagateSchema(
         SchemaPropagationFunc(inputSchemas => {
@@ -118,7 +112,8 @@ class IntervalJoinOpDesc extends LogicalOp with StandaloneCodeGenerator {
           Map(operatorInfo.outputPorts.head.id -> outputSchema)
         })
       )
-      .withPartitionRequirement(partitionRequirement)
+      // matching keys usually differ, so hashing them would send matching rows to different workers
+      .withParallelizable(false)
   }
 
   override def operatorInfo: OperatorInfo =
@@ -139,8 +134,7 @@ class IntervalJoinOpDesc extends LogicalOp with StandaloneCodeGenerator {
 
   // Inner interval join: left point in [rightKey, rightKey + constant], bounds
   // toggled by include{Left,Right}Bound. Cross-join + mask computes the full
-  // result (no sorted-input assumption, unlike the exec). Runtime dtype check
-  // picks numeric vs pd.DateOffset (unit from timeIntervalType).
+  // result. Runtime dtype check picks numeric vs pd.DateOffset (unit from timeIntervalType).
   //
   // Both keys are read off the merged frame rather than copied into columns of
   // the operator's own naming, which would overwrite an input column that

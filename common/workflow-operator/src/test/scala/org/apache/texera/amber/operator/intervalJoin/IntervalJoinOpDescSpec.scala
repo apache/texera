@@ -28,7 +28,7 @@ import org.apache.texera.amber.util.PythonTestSupport.{
 }
 
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema, Tuple}
-import org.apache.texera.amber.core.workflow.{HashPartition, PortIdentity}
+import org.apache.texera.amber.core.workflow.PortIdentity
 import org.apache.texera.amber.operator.OperatorDescSpec
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.util.JSONUtils.objectMapper
@@ -72,7 +72,7 @@ class IntervalJoinOpDescSpec extends OperatorDescSpec {
   }
 
   "IntervalJoinOpDesc.getPhysicalOp" should
-    "wire IntervalJoinOpExec, carry port identities, and require HashPartition on each join key" in {
+    "wire IntervalJoinOpExec, carry port identities, and run on one worker" in {
     val op = configured()
     val physical = op.getPhysicalOp(workflowId, executionId)
     expectJvmExecutor(
@@ -80,10 +80,8 @@ class IntervalJoinOpDescSpec extends OperatorDescSpec {
       "org.apache.texera.amber.operator.intervalJoin.IntervalJoinOpExec"
     ) should not be empty
     assertDeclaredPorts(op, physical)
-    physical.partitionRequirement shouldBe List(
-      Option(HashPartition(List("lk"))),
-      Option(HashPartition(List("rk")))
-    )
+    physical.parallelizable shouldBe false
+    physical.partitionRequirement shouldBe empty
   }
 
   "IntervalJoinOpDesc schema propagation" should
@@ -295,8 +293,7 @@ class IntervalJoinOpDescSpec extends OperatorDescSpec {
   // The engine adds the constant in the key's declared type: an INTEGER bound
   // is an Int sum, with the constant cut to 32 bits, and wraps past
   // Int.MaxValue, and a LONG one wraps past Long.MaxValue. Each case feeds the
-  // right row first and the left rows in ascending order, as the executor
-  // assumes.
+  // right row first.
   it should "add the constant in the key's declared type as the engine does" taggedAs NeedsPythonPackages in {
     val python = configuredPython().getOrElse(
       cancel("No runnable python executable (udf.conf python.path, python3, python, py)")
