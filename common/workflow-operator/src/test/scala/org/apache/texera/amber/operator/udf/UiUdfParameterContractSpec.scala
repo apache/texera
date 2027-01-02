@@ -37,10 +37,19 @@ class UiUdfParameterContractSpec extends AnyFlatSpec with Matchers {
         .inject("class ProcessTupleOperator(UDFOperatorV2):\n    pass\n", parameters)
     ),
     "java" -> ((parameters: List[UiUDFParameter]) => {
-      val field =
-        if (Option(parameters).exists(_.nonEmpty))
-          "@org.apache.texera.amber.operator.udf.java.UiParameter(\"x\") String x;"
-        else ""
+      // The declaration the row's metadata was read from: javac checks the two against each other.
+      val field = Option(parameters)
+        .getOrElse(Nil)
+        .headOption
+        .map { parameter =>
+          val resource = Option(parameter)
+            .flatMap(p => Option(p.inputType))
+            .filter(_.nonEmpty)
+            .map(kind => s""", resource="$kind"""")
+            .getOrElse("")
+          s"""@org.apache.texera.amber.operator.udf.java.UiParameter(value="x"$resource) String x;"""
+        }
+        .getOrElse("")
       JavaUdfUiParameterInjector.inject(s"class JavaUDFOpExec { $field }", parameters)
     }),
     "r" -> ((parameters: List[UiUDFParameter]) =>
