@@ -41,8 +41,11 @@ class WorkflowContext(
     var warehouse: Option[String] = None,
     // Saved results found for output ports of this run, keyed by port; operators that read
     // those ports may read the saved results instead (a port's own operator, if it runs,
-    // still computes it). Set on the computing unit by the cache lookup before scheduling; no
-    // request type carries it, so the editor cannot supply it. Empty means the scheduler
-    // runs exactly as it does without a cache.
+    // still computes it). The scheduler reads them from the context that the computing unit
+    // makes of the deserialized plan. So the cache lookup, which needs the compiled plan, puts
+    // them into the ExecutablePhysicalPlan before it is serialized: set on the context of the
+    // compiler after the compile, they would never reach the scheduler. No request type carries
+    // them, so the editor cannot supply them. Empty means the scheduler runs exactly as it does
+    // without a cache.
     var matchedResults: Map[GlobalPortIdentity, CachedResult] = Map.empty
 )

@@ -21,7 +21,12 @@ package org.apache.texera.amber.operator.udf.python
 
 import org.apache.texera.amber.core.executor.OpExecWithCode
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType, Schema}
-import org.apache.texera.amber.core.workflow.{PortIdentity, UnknownPartition}
+import org.apache.texera.amber.core.workflow.{
+  HashPartition,
+  PartitionRule,
+  PortIdentity,
+  UnknownPartition
+}
 import org.apache.texera.amber.operator.metadata.OperatorGroupConstants
 import org.apache.texera.amber.operator.udf.UdfDescriptorSpecSupport
 import org.scalatest.flatspec.AnyFlatSpec
@@ -62,27 +67,24 @@ class PythonUDFOpDescV2Spec extends AnyFlatSpec with UdfDescriptorSpecSupport {
     expectInvalidWorkerCount(new PythonUDFOpDescV2)(_.workers = 0)
   }
 
+  it should "leave the output partitioning unknown with one worker or several" in {
+    for (workers <- List(1, 2)) {
+      val d = new PythonUDFOpDescV2
+      d.workers = workers
+      withClue(s"workers = $workers: ") {
+        val rule = buildPhysicalOp(d).outputPartitionRule
+        rule shouldBe PartitionRule.Fixed(UnknownPartition())
+        rule.outputPartition(List(HashPartition(List("k")))) shouldBe UnknownPartition()
+      }
+    }
+  }
+
   it should "inject configured UI parameters into the generated Python code" in {
     val d = new PythonUDFOpDescV2
     d.code = tupleUdfCode
     d.uiParameters = List(uiParameter("count", "7"))
 
     expectInjectedPython(d)
-  }
-
-  it should "defer nothing when no parameter names a resource" in {
-    val d = new PythonUDFOpDescV2
-    d.code = tupleUdfCode
-    d.uiParameters = List(uiParameter("count", "7"))
-    buildPhysicalOp(d).executionTimeBinding shouldBe None
-  }
-
-  it should "leave a resource parameter to the execution, compiling without resolving it" in {
-    val d = new PythonUDFOpDescV2
-    d.code = tupleUdfCode
-    d.uiParameters = List(datasetParameter("DS", "/dataset/owner@x.com/ds/v1"))
-    // Resolving needs a database, which this suite has none of, so compiling must not try.
-    buildPhysicalOp(d).executionTimeBinding should not be empty
   }
 
   it should "refuse a resource parameter whose version was never chosen" in {

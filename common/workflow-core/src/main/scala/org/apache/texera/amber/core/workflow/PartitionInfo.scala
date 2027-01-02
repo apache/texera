@@ -53,6 +53,9 @@ sealed abstract class PartitionInfo {
     if (this == other) this else UnknownPartition()
   }
 
+  /** Whether it lacks an attribute to partition on, because the user has not selected it yet. */
+  def lacksAttribute: Boolean = false
+
 }
 
 /**
@@ -60,7 +63,14 @@ sealed abstract class PartitionInfo {
   * multiple nodes based on a hash function applied to specified attribute names.
   * If the list of attribute names is empty, hashing is applied to all attributes.
   */
-final case class HashPartition(hashAttributeNames: List[String] = List.empty) extends PartitionInfo
+final case class HashPartition(hashAttributeNames: List[String] = List.empty)
+    extends PartitionInfo {
+
+  // An attribute that is not selected is null.
+  override def lacksAttribute: Boolean =
+    hashAttributeNames == null || hashAttributeNames.contains(null)
+}
+
 object RangePartition {
 
   def apply(rangeAttributeNames: List[String], rangeMin: Long, rangeMax: Long): PartitionInfo = {
@@ -85,6 +95,10 @@ final case class RangePartition(rangeAttributeNames: List[String], rangeMin: Lon
   override def merge(other: PartitionInfo): PartitionInfo = {
     UnknownPartition()
   }
+
+  // Unlike a hash, a range needs an attribute. If none is selected, the list is null or empty.
+  override def lacksAttribute: Boolean =
+    rangeAttributeNames == null || rangeAttributeNames.isEmpty || rangeAttributeNames.contains(null)
 }
 
 /**
