@@ -387,14 +387,14 @@ class WorkflowVersionResourceSpec
 
   "insertVersion" should "create a version only when the content actually changed" in {
     // unchanged: the incoming content equals the stored row -> empty patch -> no version
-    WorkflowVersionResource.insertVersion(testWorkflow, testWorkflow, getDSLContext)
+    WorkflowVersionResource.insertVersion(testWorkflow, testWorkflow, getDSLContext) shouldBe false
     versionCount() shouldBe 0
 
     // changed: a different content produces a non-empty patch -> one version
     val edited = new Workflow
     edited.setWid(Integer.valueOf(testWorkflowWid))
     edited.setContent(createWorkflowContent("changed"))
-    WorkflowVersionResource.insertVersion(testWorkflow, edited, getDSLContext)
+    WorkflowVersionResource.insertVersion(testWorkflow, edited, getDSLContext) shouldBe true
     versionCount() shouldBe 1
   }
 

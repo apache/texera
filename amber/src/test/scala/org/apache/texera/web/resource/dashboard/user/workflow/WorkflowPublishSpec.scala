@@ -1548,6 +1548,21 @@ class WorkflowPublishSpec
     listingOf(ownerSession, wid).workflow.getLastModifiedTime shouldBe stored
   }
 
+  it should "date the public view by the latest save once the pin is dropped" in {
+    // The pinned version dates the public copy while a pin is in place. Dropping the pin falls back
+    // to the stored modification date, which a save now moves, so the public date does not jump
+    // back to the day the workflow was created.
+    val wid = createWorkflow("no_jump_back_on_unpin")
+    publishPinned(wid)
+    val pinnedAt = statusOf(wid).pinnedVersionTime.get
+    edit(wid, editedContent)
+
+    workflowResource.unpin(wid, ownerSession)
+    val shown = workflowResource.retrievePublicWorkflow(wid).lastModifiedTime
+    shown shouldBe workflowDao.fetchOneByWid(wid).getLastModifiedTime
+    shown.before(pinnedAt) shouldBe false
+  }
+
   behavior of "a pin and a save meeting on the row"
 
   it should "anchor what a concurrent save committed, not the draft it was halfway through" in {
