@@ -45,9 +45,12 @@ class UiUDFParameter {
   var value: String = ""
 
   /**
-    * The Texera resource the value names — "model" or "dataset" — or empty for free text.
-    * Inferred from the UDF's source (`value=Resource.MODEL`), like `attribute`. A resource value
-    * is a version path, turned into the directory that version is mounted at when the run starts.
+    * The Texera resource the value names — "model", "dataset" or "dataset_file" — or empty for free
+    * text. Inferred from the UDF's source (`value=Resource.MODEL`), like `attribute`, and picked in
+    * that resource's browser. A model's or dataset's value is a version path, turned into the
+    * directory that version is mounted at when the run starts; a dataset_file's is the path of one
+    * file inside a version, which a Python UDF receives as it stands (pytexera reads it through
+    * `DatasetFileDocument`). Only a Python UDF can name a dataset_file.
     */
   @JsonProperty()
   @JsonSchemaTitle("Input type")

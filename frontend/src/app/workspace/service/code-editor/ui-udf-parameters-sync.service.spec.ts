@@ -120,6 +120,37 @@ describe("UiUdfParametersSyncService", () => {
 
       expect(parametersChangedObserver).not.toHaveBeenCalled();
     });
+
+    // A dataset row's value is a version's own path, and a dataset-file row's is a file
+    // inside one; neither is rebuilt from the code.
+    it("should keep the chosen path while the row still names the same dataset resource", () => {
+      operator.operatorProperties.uiParameters = [row("dataset", "/dataset/owner/reads/v1")];
+      parserServiceMock.parse.mockReturnValue([row("dataset")]);
+      const parametersChangedObserver = observeParameterChanges();
+
+      service.syncStructureFromCode(operatorId, code);
+
+      expect(parametersChangedObserver).not.toHaveBeenCalled();
+
+      operator.operatorProperties.uiParameters = [row("dataset_file", "/dataset/owner/reads/v1/query.h5ad")];
+      parserServiceMock.parse.mockReturnValue([row("dataset_file")]);
+
+      service.syncStructureFromCode(operatorId, code);
+
+      expect(parametersChangedObserver).not.toHaveBeenCalled();
+    });
+
+    // A version is not a file: the path a version picker left behind would answer a file
+    // parameter with a directory, so switching between the two kinds clears it.
+    it("should drop the version when a dataset row starts naming a file inside one", () => {
+      operator.operatorProperties.uiParameters = [row("dataset", "/dataset/owner/reads/v1")];
+      parserServiceMock.parse.mockReturnValue([row("dataset_file")]);
+      const parametersChangedObserver = observeParameterChanges();
+
+      service.syncStructureFromCode(operatorId, code);
+
+      expect(parametersChangedObserver).toHaveBeenCalledWith({ operatorId, parameters: [row("dataset_file", "")] });
+    });
   });
 
   it("should not replay a previous parameter change to a late subscriber", () => {

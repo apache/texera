@@ -19,7 +19,7 @@
 
 package org.apache.texera.amber.operator.udf.python
 
-import org.apache.texera.amber.operator.udf.UiUDFParameter
+import org.apache.texera.amber.operator.udf.{UiUDFParameter, UiUdfParameterContract}
 
 import org.apache.texera.amber.core.tuple.{Attribute, AttributeType}
 import org.apache.texera.amber.util.JSONUtils.objectMapper
@@ -46,12 +46,14 @@ class UiUDFParameterSpec extends AnyFlatSpec with Matchers {
 
   it should "name no resource by default, and round-trip the one it names" in {
     (new UiUDFParameter).inputType shouldBe ""
-    val p = new UiUDFParameter
-    p.attribute = new Attribute("MODEL", AttributeType.STRING)
-    p.inputType = "model"
-    objectMapper
-      .readValue(objectMapper.writeValueAsString(p), classOf[UiUDFParameter])
-      .inputType shouldBe "model"
+    for (kind <- UiUdfParameterContract.resourceInputTypes.values) {
+      val p = new UiUDFParameter
+      p.attribute = new Attribute("RESOURCE", AttributeType.STRING)
+      p.inputType = kind
+      objectMapper
+        .readValue(objectMapper.writeValueAsString(p), classOf[UiUDFParameter])
+        .inputType shouldBe kind
+    }
   }
 
   it should "default value to the empty string when the JSON omits it" in {

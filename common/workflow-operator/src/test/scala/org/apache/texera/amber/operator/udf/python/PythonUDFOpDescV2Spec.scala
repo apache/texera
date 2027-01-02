@@ -85,12 +85,27 @@ class PythonUDFOpDescV2Spec extends AnyFlatSpec with UdfDescriptorSpecSupport {
     buildPhysicalOp(d).executionTimeBinding should not be empty
   }
 
+  it should "defer nothing for a dataset_file parameter: the file is read by its path" in {
+    val d = new PythonUDFOpDescV2
+    d.code = tupleUdfCode
+    d.uiParameters = List(datasetFileParameter("READS", "/dataset/owner@x.com/ds/v1/reads.csv"))
+    buildPhysicalOp(d).executionTimeBinding shouldBe None
+  }
+
   it should "refuse a resource parameter whose version was never chosen" in {
     val d = new PythonUDFOpDescV2
     d.code = tupleUdfCode
     d.uiParameters = List(datasetParameter("DS", "  "))
     val failure = the[RuntimeException] thrownBy buildPhysicalOp(d)
     failure.getMessage should include("No dataset selected for the parameter 'DS'")
+  }
+
+  it should "refuse a dataset_file parameter whose file was never chosen" in {
+    val d = new PythonUDFOpDescV2
+    d.code = tupleUdfCode
+    d.uiParameters = List(datasetFileParameter("READS", ""))
+    val failure = the[RuntimeException] thrownBy buildPhysicalOp(d)
+    failure.getMessage should include("No dataset_file selected for the parameter 'READS'")
   }
 
   it should "reject a blank virtual-environment name when the default env is disabled" in {

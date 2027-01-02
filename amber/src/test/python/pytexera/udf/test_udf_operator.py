@@ -316,6 +316,23 @@ class TestUiParameterSupport:
         assert operator.model_parameter.value == "/mnt/texera-mounts/model-1/abc123"
         assert operator.model_parameter.resource is Resource.MODEL
 
+    def test_dataset_file_parameter_receives_the_path_it_names(self):
+        operator = _make_param_op(
+            {"reads": "/dataset/me@x.com/reads/v2/query.h5ad"},
+            (
+                "file_parameter",
+                ("reads", AttributeType.STRING),
+                {"value": Resource.DATASET_FILE},
+            ),
+        )()
+
+        operator.open()
+
+        # The file's path reaches the UDF as picked and is never swapped for a mount
+        # directory, so it is readable on any deployment.
+        assert operator.file_parameter.value == "/dataset/me@x.com/reads/v2/query.h5ad"
+        assert operator.file_parameter.resource is Resource.DATASET_FILE
+
     def test_resource_parameter_rejects_anything_but_a_resource(self):
         operator = _PassthroughUdfOperator()
 
@@ -325,12 +342,20 @@ class TestUiParameterSupport:
     def test_resource_parameter_must_be_a_string(self):
         operator = _PassthroughUdfOperator()
 
-        # What the UDF receives is a directory path.
+        # What the UDF receives is a path.
         with pytest.raises(TypeError, match="must be AttributeType.STRING"):
             operator.UiParameter("MODEL", AttributeType.INT, value=Resource.DATASET)
+        with pytest.raises(TypeError, match="must be AttributeType.STRING"):
+            operator.UiParameter(
+                "READS", AttributeType.INT, value=Resource.DATASET_FILE
+            )
 
     def test_resource_kinds_match_the_frontend_and_backend(self):
-        assert {resource.value for resource in Resource} == {"model", "dataset"}
+        assert {resource.value for resource in Resource} == {
+            "model",
+            "dataset",
+            "dataset_file",
+        }
 
     def test_super_open_applies_injected_values_once(self):
         operator = SuperOpenParameterOperator()

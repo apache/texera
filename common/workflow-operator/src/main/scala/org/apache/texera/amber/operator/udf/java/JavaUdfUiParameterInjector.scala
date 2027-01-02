@@ -119,7 +119,7 @@ object JavaUdfUiParameterInjector {
 
   def inject(code: String, uiParameters: List[UiUDFParameter]): String = {
     val parameters = Option(uiParameters).getOrElse(Nil)
-    UiUdfParameterContract.validate(parameters)
+    UiUdfParameterContract.validate(parameters, "java")
     val source = Option(code).getOrElse("")
     if (parameters.isEmpty && !source.contains("UiParameter")) return source
     val compiler = ToolProvider.getSystemJavaCompiler

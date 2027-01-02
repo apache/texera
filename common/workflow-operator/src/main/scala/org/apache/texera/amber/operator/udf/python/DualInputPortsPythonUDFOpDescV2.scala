@@ -45,7 +45,8 @@ class DualInputPortsPythonUDFOpDescV2 extends LogicalOp with PythonUdfUiParamete
         "# \n" +
         "# Define UiParameter inside open() of ProcessTupleOperator, ProcessBatchOperator, or ProcessTableOperator.\n" +
         "# Example: self.count = self.UiParameter(\"count\", AttributeType.INT).value\n" +
-        "# Add value=Resource.MODEL or Resource.DATASET to pick a version; the value is its mount directory.\n" +
+        "# Add value=Resource.MODEL or Resource.DATASET to pick a version (the value is its mount directory), or\n" +
+        "# value=Resource.DATASET_FILE to pick a file in a dataset version (the value is the file's path).\n" +
         "# See the Python UDF operator documentation for supported types and behavior.\n" +
         "\n" +
         "from pytexera import *\n" +

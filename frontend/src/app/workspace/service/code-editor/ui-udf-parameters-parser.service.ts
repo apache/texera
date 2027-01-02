@@ -35,6 +35,7 @@ export {
   UiUdfParametersEditError,
   MODEL_INPUT_TYPE,
   DATASET_INPUT_TYPE,
+  DATASET_FILE_INPUT_TYPE,
 } from "./ui-udf-parameter";
 
 /** Selects a language parser; metadata policy lives in the shared parameter contract. */
