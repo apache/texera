@@ -20,9 +20,11 @@
 // Skills are guides the agent loads only when a task needs them, so the system prompt holds one line
 // per skill and not the guides themselves. They follow the Agent Skills format (agentskills.io): a
 // folder per skill under agent-service/skills, with a SKILL.md that starts with YAML frontmatter
-// (`name`, `description`) and continues with the instructions. The loading is the one the AI SDK's
-// guide to the format describes (ai-sdk.dev/cookbook/guides/agent-skills): the frontmatter is read
-// at startup, the prompt lists each name and description, and a tool returns the instructions.
+// (`name`, `description`) and continues with the instructions. Longer pages go into the skill's
+// references folder, and the instructions name them. The loading is the one the AI SDK's guide to
+// the format describes (ai-sdk.dev/cookbook/guides/agent-skills): the frontmatter is read at
+// startup, the prompt lists each name and description, and a tool returns the instructions. Unlike
+// there, the same tool also returns a page, so the agent needs no tool that reads files.
 
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -38,6 +40,12 @@ export interface Skill {
   description: string;
   /** The instructions: SKILL.md without its frontmatter. This is what `load_skill` returns. */
   body: string;
+  /**
+   * The pages of the skill's references folder, each by its path from the skill's folder, such as
+   * `references/security.md`. `load_skill` returns one when it is given that path. Absent when the
+   * skill has none.
+   */
+  files?: ReadonlyMap<string, string>;
 }
 
 /** Why a skill's folder gives no skill. `kind` says which rule of the format it breaks. */
@@ -53,6 +61,7 @@ export class SkillError extends Error {
 }
 
 const SKILL_FILE = "SKILL.md";
+const REFERENCES_DIR = "references";
 const FRONTMATTER_DELIMITER = "---";
 const MAX_NAME_LENGTH = 64;
 const MAX_DESCRIPTION_LENGTH = 1024;
@@ -87,18 +96,21 @@ const Frontmatter = z.object({
 });
 
 /**
+ * A file's text without a byte order mark and with plain line endings. They must not depend on how
+ * the file was checked out: the model reads it, and a provider's prompt cache compares bytes.
+ */
+function plainText(text: string): string {
+  return text.replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
+}
+
+/**
  * Parses one SKILL.md, and throws a SkillError when it is not a valid skill.
  *
  * Bun's YAML parser reads the frontmatter, so a value may be written in any way YAML has for text:
  * plain, in quotes, or over several lines. Of a key written twice, the parser keeps the last.
  */
 export function parseSkill(dirName: string, text: string): Skill {
-  // The body's line endings must not depend on how the file was checked out: the model reads it,
-  // and a provider's prompt cache compares bytes.
-  const lines = text
-    .replace(/^\uFEFF/, "")
-    .replace(/\r\n/g, "\n")
-    .split("\n");
+  const lines = plainText(text).split("\n");
   if (lines[0].trimEnd() !== FRONTMATTER_DELIMITER) {
     throw new SkillError("frontmatter", `${SKILL_FILE} does not start with a "${FRONTMATTER_DELIMITER}" line`);
   }
@@ -138,9 +150,40 @@ export function parseSkill(dirName: string, text: string): Skill {
 const serviceLog = createLogger("Skills");
 
 /**
- * Reads every `<dir>/<sub>/SKILL.md`. A skill that is not valid or cannot be read is left out with
- * a warning that names its directory, and the others still load. A directory that cannot be read
- * gives no skills and one warning: the service runs without skills rather than not at all.
+ * Reads the Markdown files directly in a skill's references folder. A file may be a link, as those of
+ * texera-docs are to pages of the repository's docs folder, so that there is one copy of each. A file
+ * that cannot be read, such as a link to a page that was moved, is left out with a warning that names
+ * it, and the skill and its other files still load. So does the skill when the folder cannot be read.
+ *
+ * The comment a file starts with is dropped: it is the license header, which the model has no use for.
+ */
+function readReferences(dir: string, skill: string, log: Pick<Logger, "warn">): Map<string, string> {
+  const files = new Map<string, string>();
+  let entries: string[];
+  try {
+    entries = readdirSync(join(dir, skill, REFERENCES_DIR)).sort();
+  } catch (err) {
+    log.warn({ skill, file: REFERENCES_DIR, err }, "skill file left out");
+    return files;
+  }
+  for (const entry of entries) {
+    if (!entry.endsWith(".md")) continue;
+    const file = `${REFERENCES_DIR}/${entry}`;
+    try {
+      const text = plainText(readFileSync(join(dir, skill, file), "utf8"));
+      files.set(file, text.replace(/^\s*<!--[\s\S]*?-->/, "").trim());
+    } catch (err) {
+      log.warn({ skill, file, err }, "skill file left out");
+    }
+  }
+  return files;
+}
+
+/**
+ * Reads every `<dir>/<sub>/SKILL.md`, and the pages in its references folder if it has one. A skill
+ * that is not valid or cannot be read is left out with a warning that names its directory, and the
+ * others still load. A directory that cannot be read gives no skills and one warning: the service
+ * runs without skills rather than not at all.
  *
  * A skill's directory may be a link to one. Its file has to be named exactly `SKILL.md`: the name
  * is looked up in the directory's listing and not opened by path, since a file system that ignores
@@ -170,7 +213,9 @@ export function loadSkills(dir: string, log: Pick<Logger, "warn"> = serviceLog):
         if (misnamed === undefined) continue;
         throw new SkillError("file-name", `its file is named ${misnamed}, and has to be named ${SKILL_FILE}`);
       }
-      skills.push(parseSkill(sub, readFileSync(join(dir, sub, SKILL_FILE), "utf8")));
+      const skill = parseSkill(sub, readFileSync(join(dir, sub, SKILL_FILE), "utf8"));
+      const references = files.includes(REFERENCES_DIR) ? readReferences(dir, sub, log) : undefined;
+      skills.push(references?.size ? { ...skill, files: references } : skill);
     } catch (err) {
       log.warn({ skill: sub, err }, "skill left out");
     }

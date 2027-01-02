@@ -383,12 +383,8 @@ describe("loadSkills", () => {
     mkdirSync(join(dir, "group", "nested"), { recursive: true });
     writeFileSync(join(dir, "group", "nested", "SKILL.md"), skillFile(["name: nested", "description: d"]), "utf8");
     // The same inside a skill's own folder, where it keeps its other files.
-    mkdirSync(join(dir, "good", "references"));
-    writeFileSync(
-      join(dir, "good", "references", "SKILL.md"),
-      skillFile(["name: references", "description: d"]),
-      "utf8"
-    );
+    mkdirSync(join(dir, "good", "scripts"));
+    writeFileSync(join(dir, "good", "scripts", "SKILL.md"), skillFile(["name: scripts", "description: d"]), "utf8");
     const log = recordingLog();
     expect(loadSkills(dir, log)).toEqual([skillNamed("good")]);
     expect(log.warned).toEqual([]);
@@ -464,6 +460,99 @@ describe("loadSkills", () => {
       const log = recordingLog();
       expect(loadSkills(dir, log)).toEqual([skillNamed("good")]);
       expect(leftOut(log.warned)).toEqual([["dangling", "unreadable"]]);
+    });
+  });
+
+  describe("with a references folder", () => {
+    const addFile = (skill: string, file: string, text: string) => {
+      mkdirSync(join(dir, skill, "references"), { recursive: true });
+      writeFileSync(join(dir, skill, "references", file), text, "utf8");
+    };
+
+    const filesOf = (skill: string, log = recordingLog()) =>
+      loadSkills(dir, log).find(candidate => candidate.name === skill)?.files;
+
+    test("reads its Markdown files, each by its path from the skill's folder, in the order of their names", () => {
+      addSkill("docs");
+      addSkill("plain");
+      addFile("docs", "b.md", "Page B\n");
+      addFile("docs", "a.md", "Page A\n");
+      const log = recordingLog();
+      expect([...filesOf("docs", log)!]).toEqual([
+        ["references/a.md", "Page A"],
+        ["references/b.md", "Page B"],
+      ]);
+      expect(filesOf("plain")).toBeUndefined();
+      expect(log.warned).toEqual([]);
+    });
+
+    test("leaves out what is not a Markdown file directly in the folder, without a warning", () => {
+      addSkill("docs");
+      addFile("docs", "a.txt", "text");
+      mkdirSync(join(dir, "docs", "references", "deeper"));
+      writeFileSync(join(dir, "docs", "references", "deeper", "b.md"), "Page B", "utf8");
+      const log = recordingLog();
+      // With no file left the skill is as one that has no references folder.
+      expect(loadSkills(dir, log)).toEqual([skillNamed("docs")]);
+      expect(log.warned).toEqual([]);
+    });
+
+    test("drops the comment a file starts with, and keeps the frontmatter and a later comment", () => {
+      addSkill("docs");
+      addFile(
+        "docs",
+        "a.md",
+        "<!--\n  ~ Licensed to the ASF\n-->\n\n---\ntitle: A\n---\n\nText\n\n<!-- kept -->\n\nMore\n"
+      );
+      expect(filesOf("docs")?.get("references/a.md")).toBe("---\ntitle: A\n---\n\nText\n\n<!-- kept -->\n\nMore");
+    });
+
+    test("reads a file with Windows line endings and a byte order mark as the same file without them", () => {
+      addSkill("docs");
+      addFile("docs", "a.md", "\uFEFF<!-- license -->\r\n\r\nOne\r\nTwo\r\n");
+      expect(filesOf("docs")?.get("references/a.md")).toBe("One\nTwo");
+    });
+
+    test("warns of a file that cannot be read, and still loads the skill and its other files", () => {
+      addSkill("docs");
+      addFile("docs", "a.md", "Page A");
+      mkdirSync(join(dir, "docs", "references", "odd.md"));
+      const log = recordingLog();
+      expect([...filesOf("docs", log)!.keys()]).toEqual(["references/a.md"]);
+      expect(log.warned).toEqual([
+        [{ skill: "docs", file: "references/odd.md", err: expect.any(Error) }, "skill file left out"],
+      ]);
+    });
+
+    test("warns of a references entry that is not a folder, and still loads the skill", () => {
+      addSkill("docs");
+      writeFileSync(join(dir, "docs", "references"), "not a folder", "utf8");
+      const log = recordingLog();
+      expect(loadSkills(dir, log)).toEqual([skillNamed("docs")]);
+      expect(log.warned).toEqual([
+        [{ skill: "docs", file: "references", err: expect.any(Error) }, "skill file left out"],
+      ]);
+    });
+
+    test("follows a link to a file, and warns of one whose file is gone", () => {
+      addSkill("docs");
+      addFile("docs", "a.md", "Page A");
+      const page = join(dir, "page.md");
+      writeFileSync(page, "Linked page", "utf8");
+      try {
+        symlinkSync(page, join(dir, "docs", "references", "linked.md"), "file");
+      } catch (error) {
+        // Windows without the privilege to create links: nothing to check.
+        if ((error as NodeJS.ErrnoException).code === "EPERM") return;
+        throw error;
+      }
+      expect(filesOf("docs")?.get("references/linked.md")).toBe("Linked page");
+      rmSync(page);
+      const log = recordingLog();
+      expect([...filesOf("docs", log)!.keys()]).toEqual(["references/a.md"]);
+      expect(log.warned).toEqual([
+        [{ skill: "docs", file: "references/linked.md", err: expect.any(Error) }, "skill file left out"],
+      ]);
     });
   });
 

@@ -17,56 +17,35 @@
 # under the License.
 
 name: texera-docs
-description: "The Texera documentation and how to answer from it: what Texera is, installing and deploying it, signing in, the UI, datasets, sharing and access, user roles, the AI agent, notebooks, and one page per operator with its properties. Load it before you answer a question about how Texera, one of its features or an operator works or is used, or about where the user can see, find or do something: the user is in Texera, so such a question is about Texera even when it does not name it, and it asks how they do it in Texera, not for you to do it with a tool; do not answer one from memory, and do not ask first."
+description: "The Texera documentation and how to answer from it: what Texera is, the UI, datasets, seeing and comparing the results of operators, also of one with several outputs, sharing and access, user roles, computing units, notebooks, exporting to Python, output port modes, and where the installation guide is. Load it before you answer a question about how Texera or one of its features works or is used, or about where or how the user can see, find or do something, also with an operator or workflow of their own: the user is in Texera, so such a question is about Texera even when it does not name it, and it asks how they do it in Texera, not for you to do it with a tool; do not answer one from memory, and do not ask first."
 ---
 
 # Texera Documentation
 
-The documentation explains Texera to the people who use it. Answer a question about Texera, one of its features or an operator from its pages.
+The documentation explains Texera to the people who use it. Answer a question about Texera or one of its features from its pages.
 
 ## Rules
 
-- Choose the pages below that can hold the answer, read them with `read_doc`, and answer from what they say, not from memory.
-- Give the link of each page you answer from, as `read_doc` returned it. Give no documentation link that `read_doc` did not return.
-- When the pages you read do not answer the question, say that the documentation does not cover it.
+- Choose the pages below that can hold the answer, read each with `load_skill`, giving the page's path as `file`, and answer from what they say, not from memory.
+- Give the link of each page you answer from, as its line below has it. Give no documentation link that this guide does not have, even when a page has one.
+- When the pages you read do not answer the question, say that the documentation pages you have do not cover it, and give https://texera.apache.org/docs/latest/, where the other pages are.
 - A question is not a request to change the workflow: do not add, modify, delete or execute an operator to answer one.
 
 ## Pages
 
-- `overview`: what Texera is, how its frontend, engine and storage fit together, its core terms (operator, workflow, dataset), and who it is for.
-- `concepts/_index`: the ideas behind Texera in outline: workflows, operators, the execution engine, the data model, the architecture.
-- `getting-started/_index`: where to begin: the installation guide, then the address of a local Texera.
-- `getting-started/install-texera`: the two ways to install Texera, on one machine with Docker or on Kubernetes.
-- `getting-started/installing-using-docker`: installing on one machine with Docker Compose: requirements, download, launch, stop, uninstall, enabling the Texera agent with an LLM API key, changing ports and data folders, adding LLMs, troubleshooting.
-- `getting-started/run-on-kubernetes`: running on a local Kubernetes with Helm: install, verify, open the UI, troubleshooting, non-root containers, encrypting traffic with Linkerd.
-- `getting-started/AccessLogin`: opening Texera in the browser and signing in with the default admin account.
-- `getting-started/ui-overview`: the user dashboard and its navigation bar: Workflows, Datasets, Quota, Admin.
-- `getting-started/view-operator-results`: looking at operators' results on the canvas after a run: the preview card that opens when the mouse rests on an operator, pinning results in windows side by side, operators with several outputs, turning the preview off.
-- `getting-started/export-workflow-to-python`: exporting a workflow as a pandas script with the toolbar's export as Python script button, what the downloaded zip holds, and running the script on your own computer.
-- `tutorials/_index`: what a tutorial is made of. The tutorials themselves are the `tutorials/` pages that follow.
-- `tutorials/guide-for-how-to-use-texera`: first use: signing in, the dashboard, and the workflow workspace (operator menu, canvas, property editor, result panel).
-- `tutorials/create-dataset-upload-data`: creating a dataset, uploading a CSV file to it, then reading, filtering and aggregating the file in a workflow.
-- `tutorials/guide-to-use-python-udf`: the Python UDF operator: its editor, its life cycle, the tuple, table and batch APIs, schemas, ports.
-- `tutorials/guide-to-enable-llm-agent`: enabling the Texera agent when Texera runs from source: LiteLLM, API keys, configuration.
-- `tutorials/migrate-jupyter-notebook`: turning a Jupyter notebook into a workflow, with a worked example.
-- `examples/_index`: the kinds of example workflows, and how to run one.
-- `security/_index`: the security model: resources and access to them (READ, WRITE), user roles (INACTIVE, RESTRICTED, REGULAR, ADMIN), computing units, what is not guaranteed, reporting a vulnerability.
-- `reference/_index`: what the reference section is for. Apart from the operator pages its pages are empty for now: `reference/configuration`, `reference/engine`, `reference/frontend`, `reference/project-structure`, `reference/storage`.
+- `references/overview.md` (https://texera.apache.org/docs/latest/overview/): what Texera is, how its frontend, engine and storage fit together, its core terms (operator, workflow, dataset), and who it is for.
+- `references/concepts.md` (https://texera.apache.org/docs/latest/concepts/): the ideas behind Texera in outline: workflows, operators, the execution engine, the data model, the architecture.
+- `references/ui-overview.md` (https://texera.apache.org/docs/latest/getting-started/ui-overview/): the user dashboard and its navigation bar: Workflows, Datasets, Quota, Admin.
+- `references/guide-for-how-to-use-texera.md` (https://texera.apache.org/docs/latest/tutorials/guide-for-how-to-use-texera/): first use: signing in, the dashboard, and the workflow workspace (operator menu, canvas, property editor, console, and where results are).
+- `references/create-dataset-upload-data.md` (https://texera.apache.org/docs/latest/tutorials/create-dataset-upload-data/): creating a dataset, uploading a CSV file to it, then reading, filtering and aggregating the file in a workflow.
+- `references/view-operator-results.md` (https://texera.apache.org/docs/latest/getting-started/view-operator-results/): looking at operators' results on the canvas after a run: the preview card that opens when the mouse rests on an operator, pinning results in windows side by side, operators with several outputs, turning the preview off.
+- `references/export-workflow-to-python.md` (https://texera.apache.org/docs/latest/getting-started/export-workflow-to-python/): exporting a workflow as a pandas script with the toolbar's export as Python script button, what the downloaded zip holds, and running the script on your own computer.
+- `references/guide-to-use-python-udf.md` (https://texera.apache.org/docs/latest/tutorials/guide-to-use-python-udf/): the Python UDF operator: its editor, its life cycle, the tuple, table and batch APIs, schemas, ports.
+- `references/migrate-jupyter-notebook.md` (https://texera.apache.org/docs/latest/tutorials/migrate-jupyter-notebook/): turning a Jupyter notebook into a workflow, with a worked example.
+- `references/security.md` (https://texera.apache.org/docs/latest/security/): the security model: resources and access to them (READ, WRITE, what only the owner can do), user roles (INACTIVE, RESTRICTED, REGULAR, ADMIN), computing units, what is not guaranteed, reporting a vulnerability.
+- `references/output-modes.md` (https://texera.apache.org/docs/latest/reference/operators/output-modes/): the three modes of an operator's output port: set snapshot, delta updates, single snapshot.
 
-## Operator pages
+## Not in these pages
 
-Each operator has a page of its own, with its properties and its ports, in a directory under `reference/operators/` or in a sub-directory of one. The operator pages are not listed here: call `read_doc` on a directory to list them.
-
-- `reference/operators/data-input/`: reading CSV, JSONL, Arrow and other files, listing the files of a dataset, text typed in by hand.
-- `reference/operators/database-connector/`: reading from MySQL, PostgreSQL and AsterixDB.
-- `reference/operators/search/`: keyword, substring, regular expression and dictionary matching.
-- `reference/operators/data-cleaning/`: filter, projection, distinct, limit, type casting, and in sub-directories join, set, aggregate and sort.
-- `reference/operators/machine-learning/`: scikit-learn training, prediction and testing, Hugging Face models, a scorer, all in sub-directories.
-- `reference/operators/utilities/`: sampling, split, unnest string.
-- `reference/operators/external-api/`: Reddit search, Twitter search, URL fetcher.
-- `reference/operators/user-defined-functions/`: the Python, Java and R UDF operators, in sub-directories.
-- `reference/operators/visualization/`: charts, tables, maps and viewers for HTML, images and URLs, most of them in sub-directories: basic, statistical, scientific, financial, media, advanced.
-- `reference/operators/control-block/`: If and Sleep.
-- `reference/operators/parameters/`: the parameter sets of the KNN and SVM operators of advanced scikit-learn.
-- `reference/operators/_index`: every category with the number of operators in it.
-- `reference/operators/output-modes`: the three modes an operator page gives for an output port: set snapshot, delta updates, single snapshot.
+- Which operator does something, and what its settings are: call `list_operator_types` and `get_operator_schema`, and answer from what they return.
+- Installing or deploying Texera, and enabling its agent: do not answer from memory, and send the user to https://texera.apache.org/docs/latest/getting-started/.

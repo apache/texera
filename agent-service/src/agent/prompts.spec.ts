@@ -59,7 +59,7 @@ describe("buildSystemPrompt", () => {
     expect(section).toBe(
       "## Skills\n\n" +
         "A skill is a guide for one kind of task. When a task matches a skill's line below, call `load_skill` " +
-        "with its name before you act; the guide then stays in the conversation, so load each skill once.\n" +
+        "with its name before you act; the guide then stays in the conversation, so load each guide once.\n" +
         skills.map(skill => `- ${skill.name}: ${skill.description}\n`).join("")
     );
     expect(section).toContain("- python-udf: How to write the code of a Python UDF operator");
@@ -76,7 +76,7 @@ describe("buildSystemPrompt", () => {
     ];
     const listed = buildSystemPrompt(skills);
     expect(listed).toEndWith(
-      "so load each skill once.\n- b-skill: Covers b. Load it before b.\n- a-skill: Covers a.\n"
+      "so load each guide once.\n- b-skill: Covers b. Load it before b.\n- a-skill: Covers a.\n"
     );
     expect(listed).not.toContain("BODY-A");
     expect(listed).not.toContain("BODY-B");
@@ -90,7 +90,7 @@ describe("buildSystemPrompt", () => {
     const listed = buildSystemPrompt([
       { name: "a-skill", description: "Covers `yield`  and **tables**.", body: "BODY-A" },
     ]);
-    expect(listed).toEndWith("so load each skill once.\n- a-skill: Covers `yield`  and **tables**.\n");
+    expect(listed).toEndWith("so load each guide once.\n- a-skill: Covers `yield`  and **tables**.\n");
   });
 
   test("says nothing about skills when there are none: no section, no load_skill, no principle", () => {

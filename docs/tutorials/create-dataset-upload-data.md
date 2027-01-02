@@ -32,15 +32,14 @@ We will first be creating a dataset and uploading the sales data to it. Then we 
   3. perform an aggregation.
 
 **1. Upload data by creating a Dataset**
- * Go to the Dataset tab and click the `dataset creation` icon to start creating the datasaet
- * Name the dataset as `Sales Dataset`, drag and drop the `CountrySalesData.csv` to the file uploading area
- * Click `Create`, the dataset we just created, along with the preview of `CountrySalesData.csv` is shown.
+ * Go to the Datasets page and click `Create Dataset`
+ * Name the dataset as `Sales Dataset` and click `Create`. The page of the new dataset opens
+ * In the `Versions & Files` tab, drag and drop the `CountrySalesData.csv` to the file uploading area under `Create New Version`
+ * When the upload is finished, click `Submit`. The new version, along with the preview of `CountrySalesData.csv`, is shown.
 ![2024-03-05 22 00 43](/images/github-assets/e17631b3-bf58-442f-af19-00f0ab704acb.png)
 
 **2. Read data in Workflow**  
- * On the left panel, go to the `environment` tab and click `Add Dataset` to add the `Sales Dataset` to current workflow. `CountrySalesData.csv` will be available to be previewed and loaded to the workflow.
-![2024-03-05 22 26 45](/images/github-assets/45e98e6b-fe6a-405c-bd24-22ee28ee3716.png)'
- * Drag and drop a `CSV File Scan` operator. On the right panel, input the file name `CountrySalesData.csv` and select the path from the drop down menu
+ * Drag and drop a `CSV File Scan` operator. On the right panel, click `Select File`, choose the `Sales Dataset`, its version and `CountrySalesData.csv`, and click `Select`
  * Run the workflow, you should be able to see the loaded sales data.
 ![2024-03-05 22 46 11](/images/github-assets/77389a4c-dd73-4179-b8c0-ebf10241b182.png)
 

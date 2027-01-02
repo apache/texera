@@ -67,8 +67,12 @@ Every resource is owned by a user. The owner controls the resource's visibility 
 granting access permissions:
 
 - **READ**: View the resource and its contents
-- **WRITE**: Modify, execute, delete, and share the resource
+- **WRITE**: Modify, execute, and share the resource
 - **NONE**: No access to the resource
+
+WRITE does not include deleting the workflow or the dataset itself: only its owner can do that. A user with WRITE can
+still delete files in a dataset and past executions of a workflow. Only the owner or an ADMIN can terminate a computing
+unit.
 
 Resources can be shared with specific users or made public. Public resources are visible to all users. Resource owners
 can modify access permissions at any time.
