@@ -37,13 +37,22 @@ import { ExecuteWorkflowService } from "../../service/execute-workflow/execute-w
 import { UI_PARAMETER_TYPES } from "../../service/code-editor/ui-udf-parameter";
 import type { AttributeType } from "../../types/workflow-compiling.interface";
 import { fieldOperatorID, renderedInFormView, renderedReadOnly } from "../../util/custom-formly-type";
-import { subFieldLabel, subFieldsInView } from "../../../common/formly/sub-field-view";
+import {
+  FormRowOverride,
+  rowOverrideReader,
+  subFieldLabel,
+  subFieldsInView,
+} from "../../../common/formly/sub-field-view";
 import { EditableLabelWrapperComponent } from "../../../common/formly/editable-label-wrapper/editable-label-wrapper.component";
 
 /**
  * A column of the table. `path` is the column's sub-field path in the row, which is also the path
  * the Form View's author names and hides it under -- the two are the same thing, so the column can
- * be looked up in what the form published (see sub-field-view).
+ * be looked up in what the form published (see sub-field-view). `canHide` is whether the author may
+ * keep the column out of a reader's form at all: never the value, which is the row itself (see
+ * keepValueInView). `formTrack` is the column's grid track on a Form View card, where the value
+ * takes the width and the locked name and type keep to theirs; the operator property panel keeps
+ * the stylesheet's tracks, measured for its own width.
  */
 type UiUdfParameterColumn = Readonly<{
   label: string;
@@ -51,16 +60,52 @@ type UiUdfParameterColumn = Readonly<{
   parentKey?: string;
   path: string;
   disabled: boolean;
+  canHide: boolean;
+  formTrack: string;
 }>;
 
-const VALUE_COLUMN: UiUdfParameterColumn = { label: "Value", key: "value", path: "value", disabled: false };
+const VALUE_COLUMN: UiUdfParameterColumn = {
+  label: "Value",
+  key: "value",
+  path: "value",
+  disabled: false,
+  canHide: false,
+  formTrack: "minmax(240px, 1fr)",
+};
 const RESOURCE_VALUE_EDITOR = "resourcevalue";
 const RESOURCE_INPUT_TYPES: ReadonlySet<string> = new Set([MODEL_INPUT_TYPE, DATASET_INPUT_TYPE]);
 
 /** The resource a row's value names, or "" for free text. */
 const resourceOf = (inputType?: string): string => (inputType && RESOURCE_INPUT_TYPES.has(inputType) ? inputType : "");
 
-/** Renders inferred UDF UI parameters with editable values and locked name/type columns. */
+/** A row as this widget reads it: what decides its value editor, and the parameter name that tells it apart. */
+type UiUdfParameterRow = Readonly<{ inputType?: string; attribute?: { attributeName?: string } }>;
+
+/**
+ * A row's own label control on a Form View card: the row's override, as the form hands it out, and
+ * the parameter it was read for -- the row's id, and the title's fallback.
+ */
+type UiUdfRowLabel = Readonly<{ parameter: string; override: FormRowOverride }>;
+
+/**
+ * Where a row's label control is kept: on the row's field (props), as the row's editor and resource
+ * are. formly populates the table through a detached instance of this component before the rendered
+ * one exists, so nothing kept on an instance at populate reaches the widget that draws the rows.
+ */
+const ROW_LABEL_PROP = "rowLabel";
+
+/** The row's label control, where a populate left one on the row's field. */
+function rowLabelOf(rowField: FormlyFieldConfig): UiUdfRowLabel | undefined {
+  const label = rowField.props?.[ROW_LABEL_PROP];
+  return label && typeof label === "object" ? (label as UiUdfRowLabel) : undefined;
+}
+
+/**
+ * Renders inferred UDF UI parameters with editable values and locked name/type columns. On a Form
+ * View card each row is also an input of its own: titled and hidden with the form's own label
+ * control, over the row's value, from the per-row override the form hands out (FormRowOverride),
+ * with the locked name and type still shown beside the value.
+ */
 @Component({
   selector: "texera-ui-udf-parameters",
   templateUrl: "./ui-udf-parameters.component.html",
@@ -82,11 +127,31 @@ export class UiUdfParametersComponent extends FieldArrayType<FormlyFieldConfig> 
   // The controls of the cells currently locked, and the controls that carry the hold hook (see keepLocked).
   private readonly lockedControls = new WeakSet<AbstractControl>();
   private readonly hookedControls = new WeakSet<AbstractControl>();
+  // Per answer of subFieldsInView, that answer with the value column put back (see columns).
+  private readonly columnsWithValue = new WeakMap<readonly UiUdfParameterColumn[], readonly UiUdfParameterColumn[]>();
 
+  /** For the template: the row's own label control (rowLabel) goes over this column's cell. */
+  readonly valueColumn = VALUE_COLUMN;
   readonly fieldColumns: UiUdfParameterColumn[] = [
     VALUE_COLUMN,
-    { label: "Name", key: "attributeName", parentKey: "attribute", path: "attribute.attributeName", disabled: true },
-    { label: "Type", key: "attributeType", parentKey: "attribute", path: "attribute.attributeType", disabled: true },
+    {
+      label: "Name",
+      key: "attributeName",
+      parentKey: "attribute",
+      path: "attribute.attributeName",
+      disabled: true,
+      canHide: true,
+      formTrack: "200px",
+    },
+    {
+      label: "Type",
+      key: "attributeType",
+      parentKey: "attribute",
+      path: "attribute.attributeType",
+      disabled: true,
+      canHide: true,
+      formTrack: "160px",
+    },
   ];
 
   /**
@@ -98,9 +163,40 @@ export class UiUdfParametersComponent extends FieldArrayType<FormlyFieldConfig> 
    *
    * Read live rather than fixed at populate: the form publishes its decisions on the field, which
    * this widget is handed after its first check.
+   *
+   * The value column is in view whatever the form published for it: it is the row itself, and the
+   * rows would have no input left without it (see keepValueInView). Put back under the same
+   * identity rule, per answer, so the header's ngFor does not redraw either.
    */
   get columns(): readonly UiUdfParameterColumn[] {
-    return this.draftVisible ? this.fieldColumns : subFieldsInView(this.field ?? {}, this.fieldColumns);
+    if (this.draftVisible) return this.fieldColumns;
+    const inView = subFieldsInView(this.field ?? {}, this.fieldColumns);
+    if (inView.includes(VALUE_COLUMN)) return inView;
+    let withValue = this.columnsWithValue.get(inView);
+    if (!withValue) {
+      withValue = [VALUE_COLUMN, ...inView];
+      this.columnsWithValue.set(inView, withValue);
+    }
+    return withValue;
+  }
+
+  /**
+   * The rows' grid tracks on a Form View card, following the columns in view (a hidden column
+   * would leave a gap otherwise): the card is many times wider than the operator property panel
+   * the stylesheet's tracks were measured for, so the value takes the width and the locked name
+   * and type keep to theirs. The panel keeps the stylesheet's.
+   */
+  get gridTemplate(): string | null {
+    return this.onFormView ? this.columns.map(column => column.formTrack).join(" ") : null;
+  }
+
+  /**
+   * Whether the table has a heading to show. On a form where a reader is left with the value
+   * alone, every row is already titled by its own label control (rowLabel), and a lone "Value"
+   * over them would title what the titles title.
+   */
+  get headerShown(): boolean {
+    return !(rowOverrideReader(this.field ?? {}) && this.columns.length <= 1);
   }
 
   readonly addParameterTypeOptions = UI_PARAMETER_TYPES;
@@ -179,7 +275,90 @@ export class UiUdfParametersComponent extends FieldArrayType<FormlyFieldConfig> 
     // column's "editable" below must not undo it.
     const locked = field.props?.disabled === true;
     field.fieldGroup?.forEach((rowField, index) => this.configureRowFields(rowField, rows[index]?.inputType, locked));
+    if (renderedInFormView(field)) this.keepValueInView(field);
+    this.configureRowLabels(field, rows);
     this.hostColumnLabels(field);
+  }
+
+  /**
+   * The value is the row itself: with it hidden the rows would have no input left. So its heading
+   * offers no eye (canHide), and an override hiding it -- stored while the heading still offered
+   * one -- is not followed: the column stays in view (columns) and its cells are drawn, unfaded,
+   * whatever the form's walk marked them.
+   */
+  private keepValueInView(field: FormlyFieldConfig): void {
+    field.fieldGroup?.forEach(rowField => {
+      const cell = this.getColumnField(rowField, VALUE_COLUMN);
+      if (!cell) return;
+      cell.hide = false;
+      if (cell.props?.["authorHidden"] === true) cell.props = { ...cell.props, authorHidden: false };
+    });
+  }
+
+  /**
+   * On a Form View card each row is an input of its own: titled and hidden by the form's own label
+   * control -- a name box and an eye while authoring, the author's title for a reader -- from the
+   * row's override, which the form keeps under the parameter's name and hands out through the
+   * per-row reader it leaves on the field (the panel leaves none). The control is kept on the row's
+   * field (ROW_LABEL_PROP), and across populates while the mode holds: it has the author's edits since the last full re-read, and
+   * the form's reader, built at that re-read, has not seen them (a write replaces the binding it
+   * reads). A row populated under another parameter, or in the other mode, reads afresh.
+   */
+  private configureRowLabels(field: FormlyFieldConfig, rows: ReadonlyArray<UiUdfParameterRow | undefined>): void {
+    const overrideOf = rowOverrideReader(field);
+    if (!overrideOf) return;
+    field.fieldGroup?.forEach((rowField, index) => {
+      const parameter = rows[index]?.attribute?.attributeName;
+      if (!parameter) {
+        rowField.props = { ...rowField.props, [ROW_LABEL_PROP]: undefined };
+        return;
+      }
+      const kept = rowLabelOf(rowField);
+      const fresh = overrideOf(parameter);
+      const override =
+        kept?.parameter === parameter && kept.override.authoring === fresh.authoring ? kept.override : fresh;
+      rowField.props = { ...(rowField.props ?? {}), [ROW_LABEL_PROP]: { parameter, override } };
+    });
+  }
+
+  /** The row's own label control, where the form left a reader for one and the row names its parameter. */
+  rowLabel(index: number): UiUdfRowLabel | undefined {
+    const rowField = this.field?.fieldGroup?.[index];
+    return rowField && rowLabelOf(rowField);
+  }
+
+  /** A row the author hid stays out of a reader's form; while authoring it stays, faded, so it can be brought back. */
+  rowShown(index: number): boolean {
+    const override = this.rowLabel(index)?.override;
+    return !(override && !override.authoring && override.hidden);
+  }
+
+  /** Whether the author has the row hidden right now, so the whole row fades, cells and all. */
+  rowFaded(index: number): boolean {
+    const override = this.rowLabel(index)?.override;
+    return override?.authoring === true && override.hidden;
+  }
+
+  /**
+   * The row's name box: the title lands on the row's override first, so everything reading it
+   * (the box, a reader's title after the mode flips) shows it without a rebuild, and only then
+   * does the form hear of it -- the wrapper's own write-through, on the row's override.
+   */
+  renameRow(override: FormRowOverride, event: Event): void {
+    const value = (event.target as HTMLInputElement).value;
+    override.name = value;
+    override.rename?.(value);
+  }
+
+  /** The row's eye; see renameRow. */
+  toggleRowHidden(override: FormRowOverride): void {
+    override.hidden = !override.hidden;
+    override.setHidden?.(override.hidden);
+  }
+
+  /** The control a reader's row title names: the row's value cell, by the id formly gave it. */
+  valueCellId(rowField: FormlyFieldConfig): string | undefined {
+    return this.getColumnField(rowField, VALUE_COLUMN)?.id;
   }
 
   /**
@@ -254,7 +433,7 @@ export class UiUdfParametersComponent extends FieldArrayType<FormlyFieldConfig> 
    * The parameter rows. Before Formly narrows `model` to this field's own array it still holds
    * the whole operator's properties, so the array is taken from this field's key in that case.
    */
-  private parameterRows(field: FormlyFieldConfig): ReadonlyArray<{ inputType?: string } | undefined> {
+  private parameterRows(field: FormlyFieldConfig): ReadonlyArray<UiUdfParameterRow | undefined> {
     const model: unknown = Array.isArray(field.model)
       ? field.model
       : (field.model as Record<string, unknown> | undefined)?.[String(field.key)];
@@ -297,7 +476,7 @@ export class UiUdfParametersComponent extends FieldArrayType<FormlyFieldConfig> 
    */
   private dropRowsWhoseResourceChanged(
     field: FormlyFieldConfig,
-    rows: ReadonlyArray<{ inputType?: string } | undefined>
+    rows: ReadonlyArray<UiUdfParameterRow | undefined>
   ): void {
     const rowFields = field.fieldGroup ?? [];
     const firstChanged = rowFields.findIndex(

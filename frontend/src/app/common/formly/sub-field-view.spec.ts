@@ -17,7 +17,14 @@
  * under the License.
  */
 import { describe, expect, it } from "vitest";
-import { SUB_FIELD_VIEW_PROP, subFieldLabel, subFieldsInView, subFieldViews } from "./sub-field-view";
+import {
+  ROW_OVERRIDE_READER_PROP,
+  rowOverrideReader,
+  SUB_FIELD_VIEW_PROP,
+  subFieldLabel,
+  subFieldsInView,
+  subFieldViews,
+} from "./sub-field-view";
 
 describe("sub-field view", () => {
   const parts = [
@@ -106,6 +113,18 @@ describe("sub-field view", () => {
       expect(subFieldsInView(whole, parts)).toHaveLength(3);
       expect(subFieldsInView(hidden, parts)).toHaveLength(2);
     });
+  });
+
+  // A section whose widget tells its rows apart asks the host for each row's override through the
+  // reader the host left; the panel leaves none, and nothing that is not a function counts as one.
+  it("hands back the host's per-row reader, and nothing where the host left none", () => {
+    const override = { authoring: true, name: "Genes", hidden: false };
+    const reader = (rowId: string) => ({ ...override, name: rowId === "n_hvg" ? "Genes" : "" });
+    expect(rowOverrideReader({ props: { [ROW_OVERRIDE_READER_PROP]: reader } })).toBe(reader);
+    expect(rowOverrideReader({ props: { [ROW_OVERRIDE_READER_PROP]: reader } })!("n_hvg").name).toBe("Genes");
+    expect(rowOverrideReader({ props: { [ROW_OVERRIDE_READER_PROP]: "not a reader" } })).toBeUndefined();
+    expect(rowOverrideReader({ props: {} })).toBeUndefined();
+    expect(rowOverrideReader({})).toBeUndefined();
   });
 
   it("ignores a published value that is not a map", () => {
