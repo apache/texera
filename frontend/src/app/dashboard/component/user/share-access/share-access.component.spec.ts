@@ -21,8 +21,9 @@ import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { HttpClientTestingModule } from "@angular/common/http/testing";
 import { NoopAnimationsModule } from "@angular/platform-browser/animations";
 import { By } from "@angular/platform-browser";
+import { NgModel } from "@angular/forms";
 import { HttpErrorResponse } from "@angular/common/http";
-import { of, throwError } from "rxjs";
+import { Subject, of, throwError } from "rxjs";
 
 import { NZ_MODAL_DATA, NzModalRef, NzModalService } from "ng-zorro-antd/modal";
 import { NzMessageService } from "ng-zorro-antd/message";
@@ -35,6 +36,7 @@ import { NotificationService } from "../../../../common/service/notification/not
 import { DatasetService } from "../../../service/user/dataset/dataset.service";
 import { WorkflowPersistService } from "src/app/common/service/workflow-persist/workflow-persist.service";
 import { WorkflowActionService } from "src/app/workspace/service/workflow-graph/model/workflow-action.service";
+import { GuiConfigService } from "src/app/common/service/gui-config.service";
 import { Privilege } from "../../../type/share-access.interface";
 import { ResourceRegistryService } from "../../../service/user/resource-registry/resource-registry.service";
 import { ResourceDescriptor } from "../../../type/resource-descriptor";
@@ -47,6 +49,7 @@ interface SetupOptions {
   currentEmail?: string | undefined;
   /** What the registry answers for the kind, in place of the shipped descriptor. */
   descriptor?: ResourceDescriptor;
+  versionPinningEnabled?: boolean;
 }
 
 /**
@@ -71,7 +74,7 @@ describe("ShareAccessComponent", () => {
   let messageSpy: { error: ReturnType<typeof vi.fn> };
   let modalRefSpy: { close: ReturnType<typeof vi.fn> };
   let modalServiceSpy: { create: ReturnType<typeof vi.fn> };
-  let workflowPersistSpy: {
+  let workflowPersistSpy: any /* the publish-status spies vary per test */ & {
     getWorkflowIsPublished: ReturnType<typeof vi.fn>;
     updateWorkflowIsPublished: ReturnType<typeof vi.fn>;
   };
@@ -88,6 +91,8 @@ describe("ShareAccessComponent", () => {
   let capturedModalConfigs: any[];
   /** The NzModalRef stubs handed back by modalService.create, in creation order. */
   let capturedModalRefs: { close: ReturnType<typeof vi.fn> }[];
+  /** Stands in for the editor's autosave landing, which is what the panel has to follow. */
+  let persisted: Subject<any>;
   /**
    * The fixture built by the most recent setupComponent() call, for the template-level tests.
    * Cleared in beforeEach: a test that reads it without having built one then fails on the spot
@@ -96,7 +101,15 @@ describe("ShareAccessComponent", () => {
   let fixture: ComponentFixture<ShareAccessComponent>;
 
   function setupComponent(opts: SetupOptions = {}): ShareAccessComponent {
-    const { type = "workflow", id = 1, inWorkspace = false, currentEmail = "me@example.com" } = opts;
+    const {
+      type = "workflow",
+      id = 1,
+      inWorkspace = false,
+      currentEmail = "me@example.com",
+      // On for the cases that are about the panel; the feature ships behind this flag, and the
+      // case below covers what the dialog looks like while it is off.
+      versionPinningEnabled = true,
+    } = opts;
     userServiceCurrentEmail = currentEmail;
 
     TestBed.configureTestingModule({
@@ -118,6 +131,7 @@ describe("ShareAccessComponent", () => {
         { provide: WorkflowPersistService, useValue: workflowPersistSpy },
         { provide: DatasetService, useValue: datasetServiceSpy },
         { provide: WorkflowActionService, useValue: workflowActionSpy },
+        { provide: GuiConfigService, useValue: { env: { versionPinningEnabled } } },
       ],
     });
     if (opts.descriptor) {
@@ -128,8 +142,38 @@ describe("ShareAccessComponent", () => {
     return fixture.componentInstance;
   }
 
+  /** The switch's `ngModel`; the invite form has one of its own, so the switch is found by its host. */
+  function switchModel(): NgModel {
+    return fixture.debugElement.query(By.css(".publish-seg")).injector.get(NgModel);
+  }
+
+  /** Everything the publish panel renders, for the assertions about what the author actually reads. */
+  function publishLineText(): string {
+    fixture.detectChanges();
+    return (fixture.nativeElement.querySelector(".publish-anchor")?.textContent ?? "").replace(/\s+/g, " ").trim();
+  }
+
+  /**
+   * The two sides of the switch. Which one is highlighted is the control's own business -- it paints
+   * the selection from an animation frame, which this environment never runs -- so these assert the
+   * labels and leave the state itself to `publishState`.
+   */
+  function segments(): string[] {
+    fixture.detectChanges();
+    return Array.from(fixture.nativeElement.querySelectorAll(".ant-segmented-item-label")).map((b: any) =>
+      (b.textContent ?? "").trim()
+    );
+  }
+
+  /** The card under the line, which only a pin holding edits back puts on screen. */
+  function publishNoteText(): string {
+    fixture.detectChanges();
+    return (fixture.nativeElement.querySelector(".publish-card")?.textContent ?? "").replace(/\s+/g, " ").trim();
+  }
+
   beforeEach(() => {
     fixture = undefined as unknown as ComponentFixture<ShareAccessComponent>;
+    persisted = new Subject<any>();
     capturedModalConfigs = [];
     capturedModalRefs = [];
     gmailSpy = { sendEmail: vi.fn() };
@@ -145,19 +189,26 @@ describe("ShareAccessComponent", () => {
     modalServiceSpy = {
       create: vi.fn().mockImplementation((config: any) => {
         capturedModalConfigs.push(config);
-        const ref = { close: vi.fn() };
+        const afterClose = new Subject<void>();
+        const ref = { close: vi.fn(() => afterClose.next()), afterClose: afterClose.asObservable() };
         capturedModalRefs.push(ref);
         return ref;
       }),
     };
     workflowPublished = false;
     datasetPublished = false;
+    const followingStatus = { isPublished: true, isPinned: false, hasUnpublishedChanges: false };
     workflowPersistSpy = {
       getWorkflowIsPublished: vi.fn(() => of(workflowPublished ? "Public" : "Private")),
       updateWorkflowIsPublished: vi.fn((_id: number, next: boolean) => {
         workflowPublished = next;
         return of(null);
       }),
+      getPublishStatus: vi.fn().mockReturnValue(of(followingStatus)),
+      getWorkflowPersistedStream: vi.fn().mockReturnValue(persisted.asObservable()),
+      persistWorkflow: vi.fn().mockReturnValue(of({ wid: 3 })),
+      pinLatestVersion: vi.fn().mockReturnValue(of({ ...followingStatus, isPinned: true })),
+      unpinVersion: vi.fn().mockReturnValue(of(followingStatus)),
     };
     datasetServiceSpy = {
       getDataset: vi.fn(() => of({ dataset: { isPublic: datasetPublished } })),
@@ -899,6 +950,26 @@ describe("ShareAccessComponent", () => {
       expect(capturedModalConfigs[0].nzContent).toContain("lose access to your workflow");
     });
 
+    it("leaves the publish confirmation as it was while pinning is off", () => {
+      // With the flag off there is nothing in the dialog to pin with, so a sentence about pinning
+      // would describe a control that is not there -- and the series promises the dialog is
+      // unchanged until the flag goes on.
+      asOwner();
+      workflowPersistSpy.getWorkflowIsPublished.mockReturnValue(of("Private"));
+      setupComponent({ type: "workflow", versionPinningEnabled: false });
+      accessButton("Public").click();
+      expect(capturedModalConfigs[0].nzContent).toContain("Publishing your workflow");
+      expect(capturedModalConfigs[0].nzContent).not.toContain("pin");
+    });
+
+    it("tells the author the public follows their latest unless they pin, once pinning is on", () => {
+      asOwner();
+      workflowPersistSpy.getWorkflowIsPublished.mockReturnValue(of("Private"));
+      setupComponent({ type: "workflow" });
+      accessButton("Public").click();
+      expect(capturedModalConfigs[0].nzContent).toContain("unless you pin one");
+    });
+
     it("renders one closable tag per queued email and drops only the tag that was closed", () => {
       const c = setupComponent();
       c.emailTags = ["first@example.com", "second@example.com"];
@@ -1108,6 +1179,379 @@ describe("ShareAccessComponent", () => {
 
       expect(workflowPersistSpy.updateWorkflowIsPublished).not.toHaveBeenCalled();
       expect(datasetServiceSpy.updateDatasetPublicity).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("publish state line", () => {
+    // The owner of the workflow, so hasWriteAccess is true.
+    const asOwner = { currentEmail: "owner@example.com" };
+
+    it("does not fetch publish status for an unpublished workflow", () => {
+      workflowPersistSpy.getWorkflowIsPublished.mockReturnValue(of("Private"));
+      const c = setupComponent({ type: "workflow", id: 3, ...asOwner });
+      expect(workflowPersistSpy.getPublishStatus).not.toHaveBeenCalled();
+      expect(c.publishStatus).toBeUndefined();
+    });
+
+    it("reports unpublished changes on a pinned workflow", () => {
+      workflowPersistSpy.getWorkflowIsPublished.mockReturnValue(of("Public"));
+      workflowPersistSpy.getPublishStatus.mockReturnValue(
+        of({ isPublished: true, isPinned: true, hasUnpublishedChanges: true })
+      );
+      const c = setupComponent({ type: "workflow", id: 3, ...asOwner });
+      expect(workflowPersistSpy.getPublishStatus).toHaveBeenCalledWith(3);
+      expect(c.publishStatus?.hasUnpublishedChanges).toBe(true);
+    });
+
+    it("does not fetch publish status for a viewer who cannot publish", () => {
+      workflowPersistSpy.getWorkflowIsPublished.mockReturnValue(of("Public"));
+      accessServiceSpy.getAccessList.mockReturnValue(
+        of([{ email: "reader@example.com", name: "R", privilege: Privilege.READ }])
+      );
+      const c = setupComponent({ type: "workflow", id: 3, currentEmail: "reader@example.com" });
+      expect(workflowPersistSpy.getPublishStatus).not.toHaveBeenCalled();
+      expect(c.publishStatus).toBeUndefined();
+    });
+
+    it("goes back to following when the pin is dropped", () => {
+      // Nothing held back, so no question is asked first.
+      workflowPersistSpy.getWorkflowIsPublished.mockReturnValue(of("Public"));
+      workflowPersistSpy.getPublishStatus.mockReturnValue(
+        of({ isPublished: true, isPinned: true, hasUnpublishedChanges: false })
+      );
+      workflowPersistSpy.unpinVersion.mockReturnValue(
+        of({ isPublished: true, isPinned: false, hasUnpublishedChanges: false })
+      );
+      const c = setupComponent({ type: "workflow", id: 3, ...asOwner });
+
+      c.choosePublicCopy(false);
+
+      expect(workflowPersistSpy.unpinVersion).toHaveBeenCalledWith(3);
+      expect(c.publishStatus?.isPinned).toBe(false);
+      // Nothing is held back once the public follows the latest.
+      expect(c.publishStatus?.hasUnpublishedChanges).toBe(false);
+      expect(c.isPinning).toBe(false);
+    });
+
+    it("says the pinned copy is the current one rather than dating it", () => {
+      // A date here would invite the author to work out whether it is still what they have; saying
+      // so is the answer to the question they would be asking.
+      workflowPersistSpy.getWorkflowIsPublished.mockReturnValue(of("Public"));
+      workflowPersistSpy.getPublishStatus.mockReturnValue(
+        of({
+          isPublished: true,
+          isPinned: true,
+          hasUnpublishedChanges: false,
+          pinnedVersionTime: Date.parse("2026-08-12T23:59:00"),
+        })
+      );
+      setupComponent({ type: "workflow", id: 3, ...asOwner });
+
+      expect(publishLineText()).toContain("your latest save");
+      expect(publishLineText()).not.toContain("08/12/26");
+    });
+
+    it("says the same thing about both states, with only the answer changing", () => {
+      workflowPersistSpy.getWorkflowIsPublished.mockReturnValue(of("Public"));
+      workflowPersistSpy.getPublishStatus.mockReturnValue(
+        of({ isPublished: true, isPinned: false, hasUnpublishedChanges: false })
+      );
+      setupComponent({ type: "workflow", id: 3, ...asOwner });
+
+      expect(publishLineText()).toContain("updated on every save");
+      expect(segments()).toEqual(["Follow latest", "Pinned"]);
+    });
+
+    it("drops the line when the workflow is unpublished", () => {
+      workflowPublished = true;
+      const c = setupComponent({ type: "workflow", id: 3, ...asOwner });
+      expect(c.publishStatus).toBeDefined();
+
+      c.setPublished(false);
+
+      expect(c.isPublic).toBe(false);
+      expect(c.publishStatus).toBeUndefined();
+    });
+
+    it("hides the notice when the status request fails", () => {
+      workflowPersistSpy.getWorkflowIsPublished.mockReturnValue(of("Public"));
+      workflowPersistSpy.getPublishStatus.mockReturnValue(throwError(() => new Error("boom")));
+      const c = setupComponent({ type: "workflow", id: 3, ...asOwner });
+      expect(c.publishStatus).toBeUndefined();
+    });
+
+    it("surfaces a failed pin and stops the spinner", () => {
+      workflowPersistSpy.getWorkflowIsPublished.mockReturnValue(of("Public"));
+      workflowPersistSpy.getPublishStatus.mockReturnValue(
+        of({ isPublished: true, isPinned: true, hasUnpublishedChanges: true })
+      );
+      workflowPersistSpy.pinLatestVersion.mockReturnValue(
+        throwError(() => new HttpErrorResponse({ error: { message: "nope" }, status: 500 }))
+      );
+      const c = setupComponent({ type: "workflow", id: 3, ...asOwner });
+
+      c.choosePublicCopy(true, true);
+
+      expect(notificationSpy.error).toHaveBeenCalledWith("nope");
+      expect(c.isPinning).toBe(false);
+      // The pending state stands, so the author can try again.
+      expect(c.publishStatus?.hasUnpublishedChanges).toBe(true);
+    });
+
+    it("never asks for publish status on a dataset", () => {
+      datasetPublished = true;
+      const c = setupComponent({ type: "dataset", id: 12, ...asOwner });
+      expect(workflowPersistSpy.getPublishStatus).not.toHaveBeenCalled();
+      expect(c.publishStatus).toBeUndefined();
+    });
+
+    it("fetches the status after publishing from private", () => {
+      workflowPublished = false;
+      const c = setupComponent({ type: "workflow", id: 3, ...asOwner });
+      expect(workflowPersistSpy.getPublishStatus).not.toHaveBeenCalled();
+
+      c.setPublished(true);
+
+      expect(workflowPersistSpy.updateWorkflowIsPublished).toHaveBeenCalledWith(3, true);
+      expect(workflowPersistSpy.getPublishStatus).toHaveBeenCalledWith(3);
+      expect(c.publishStatus).toBeDefined();
+    });
+
+    it("offers both choices, with the state itself naming the one in force", () => {
+      workflowPersistSpy.getWorkflowIsPublished.mockReturnValue(of("Public"));
+      workflowPersistSpy.getPublishStatus.mockReturnValue(
+        of({ isPublished: true, isPinned: true, hasUnpublishedChanges: false })
+      );
+      const c = setupComponent({ type: "workflow", id: 3, ...asOwner });
+
+      expect(segments()).toEqual(["Follow latest", "Pinned"]);
+      expect(c.publishState).toBe("pinned");
+    });
+
+    it("does nothing when the side already in force is picked again", () => {
+      // Re-picking "Pinned" would otherwise publish whatever has been edited since -- which is the
+      // card's job, and the card says what it would publish.
+      workflowPersistSpy.getWorkflowIsPublished.mockReturnValue(of("Public"));
+      workflowPersistSpy.getPublishStatus.mockReturnValue(
+        of({ isPublished: true, isPinned: true, hasUnpublishedChanges: true })
+      );
+      const c = setupComponent({ type: "workflow", id: 3, ...asOwner });
+
+      c.choosePublicCopy(true);
+
+      expect(workflowPersistSpy.pinLatestVersion).not.toHaveBeenCalled();
+      expect(c.publishStatus?.hasUnpublishedChanges).toBe(true);
+    });
+
+    it("does nothing when following is picked while already following", () => {
+      workflowPersistSpy.getWorkflowIsPublished.mockReturnValue(of("Public"));
+      workflowPersistSpy.getPublishStatus.mockReturnValue(
+        of({ isPublished: true, isPinned: false, hasUnpublishedChanges: false })
+      );
+      const c = setupComponent({ type: "workflow", id: 3, ...asOwner });
+
+      c.choosePublicCopy(false);
+
+      expect(workflowPersistSpy.unpinVersion).not.toHaveBeenCalled();
+    });
+
+    it("names the pinned version and the way out while it is holding edits back", () => {
+      // The card is the answer to "my edits are not public": which version is out there, what it
+      // costs, and the act that ends it. In every other state there is nothing to decide.
+      workflowPersistSpy.getWorkflowIsPublished.mockReturnValue(of("Public"));
+      workflowPersistSpy.getPublishStatus.mockReturnValue(
+        of({
+          isPublished: true,
+          isPinned: true,
+          hasUnpublishedChanges: true,
+          pinnedVersionTime: Date.parse("2026-08-12T23:59:00"),
+        })
+      );
+      setupComponent({ type: "workflow", id: 3, ...asOwner });
+
+      expect(publishNoteText()).toContain("Pinned to 08/12/26 23:59:00");
+      expect(publishNoteText()).toContain("Your later edits stay private");
+      expect(publishNoteText()).toContain("Update to current");
+    });
+
+    it("points at the version panel once the pinned copy is what the author has", () => {
+      // The recovery path when they do move on, named where they are already looking.
+      workflowPersistSpy.getWorkflowIsPublished.mockReturnValue(of("Public"));
+      workflowPersistSpy.getPublishStatus.mockReturnValue(
+        of({ isPublished: true, isPinned: true, hasUnpublishedChanges: false })
+      );
+      setupComponent({ type: "workflow", id: 3, ...asOwner });
+
+      expect(publishLineText()).toContain("Restore it any time from the version panel");
+    });
+
+    it("shows nothing and asks nothing while the feature is off", () => {
+      // The series ships dark: until the last PR turns the flag on, the dialog is exactly what it
+      // is today, and it does not even ask the server about a state it cannot show.
+      workflowPersistSpy.getWorkflowIsPublished.mockReturnValue(of("Public"));
+      workflowPersistSpy.getPublishStatus.mockReturnValue(
+        of({ isPublished: true, isPinned: true, hasUnpublishedChanges: true })
+      );
+
+      setupComponent({ type: "workflow", id: 3, versionPinningEnabled: false, ...asOwner });
+
+      expect(publishLineText()).toBe("");
+      expect(workflowPersistSpy.getPublishStatus).not.toHaveBeenCalled();
+    });
+
+    it("writes nothing when it opens", () => {
+      // The dialog reports on the saved copy rather than forcing the canvas to become it: the canvas
+      // is empty while a workflow loads, and a save nobody asked for could write that emptiness over
+      // every operator the workflow had.
+      workflowPersistSpy.getWorkflowIsPublished.mockReturnValue(of("Public"));
+      workflowPersistSpy.getPublishStatus.mockReturnValue(
+        of({ isPublished: true, isPinned: true, hasUnpublishedChanges: false })
+      );
+      setupComponent({ type: "workflow", id: 3, inWorkspace: true, ...asOwner });
+
+      expect(workflowPersistSpy.persistWorkflow).not.toHaveBeenCalled();
+    });
+
+    it("re-reads the state when a save lands", () => {
+      // The editor saves on a debounce, so the answer the dialog fetched when it opened describes a
+      // workflow the author may already have moved past. Nothing else tells it -- the canvas changing
+      // is not the save landing, and until the save lands the server still answers with the old copy.
+      workflowPersistSpy.getWorkflowIsPublished.mockReturnValue(of("Public"));
+      workflowPersistSpy.getPublishStatus.mockReturnValue(
+        of({ isPublished: true, isPinned: true, hasUnpublishedChanges: false })
+      );
+      setupComponent({ type: "workflow", id: 3, ...asOwner });
+      expect(publishNoteText()).toBe("");
+
+      workflowPersistSpy.getPublishStatus.mockReturnValue(
+        of({ isPublished: true, isPinned: true, hasUnpublishedChanges: true })
+      );
+      persisted.next({ wid: 3 });
+
+      expect(workflowPersistSpy.getPublishStatus).toHaveBeenCalledTimes(2);
+      expect(publishNoteText()).toContain("Update to current");
+    });
+
+    it("publishes the edits a pin was holding back, from the note", () => {
+      workflowPersistSpy.getWorkflowIsPublished.mockReturnValue(of("Public"));
+      workflowPersistSpy.getPublishStatus.mockReturnValue(
+        of({ isPublished: true, isPinned: true, hasUnpublishedChanges: true })
+      );
+      workflowPersistSpy.pinLatestVersion.mockReturnValue(
+        of({ isPublished: true, isPinned: true, hasUnpublishedChanges: false })
+      );
+      const c = setupComponent({ type: "workflow", id: 3, ...asOwner });
+
+      fixture.nativeElement.querySelector(".publish-card button").click();
+
+      expect(workflowPersistSpy.pinLatestVersion).toHaveBeenCalledWith(3);
+      expect(c.publishStatus?.hasUnpublishedChanges).toBe(false);
+      // Answered, so the question goes away.
+      expect(publishNoteText()).toBe("");
+    });
+
+    it("pins a following workflow when Pinned is clicked", async () => {
+      // The click, not the method: the switch's wiring is what a user actually exercises.
+      workflowPublished = true;
+      const c = setupComponent({ type: "workflow", id: 3, ...asOwner });
+      await Promise.resolve(); // [ngModel] writes the side in force in a microtask; let it land first
+      expect(switchModel().control.value).toBe(0);
+
+      fixture.nativeElement.querySelectorAll("label.ant-segmented-item")[1].click();
+
+      expect(workflowPersistSpy.pinLatestVersion).toHaveBeenCalledWith(3);
+      expect(c.publishState).toBe("pinned");
+    });
+
+    it("puts the switch back when a pin fails", async () => {
+      // nz-segmented moves on the click by itself and [ngModel] only writes back on a change, so
+      // after a failure the side in force has to be written back into the control.
+      workflowPublished = true;
+      workflowPersistSpy.pinLatestVersion.mockReturnValue(
+        throwError(() => new HttpErrorResponse({ error: { message: "nope" }, status: 500 }))
+      );
+      const c = setupComponent({ type: "workflow", id: 3, ...asOwner });
+      await Promise.resolve(); // [ngModel] writes the side in force in a microtask; let it land first
+
+      fixture.nativeElement.querySelectorAll("label.ant-segmented-item")[1].click();
+
+      expect(c.publishState).toBe("follow");
+      expect(switchModel().control.value).toBe(0);
+
+      // The pin may have gone through with only its answer lost: a later read still moves the switch.
+      workflowPersistSpy.getPublishStatus.mockReturnValue(
+        of({ isPublished: true, isPinned: true, hasUnpublishedChanges: false })
+      );
+      persisted.next({ wid: 3 });
+      fixture.detectChanges();
+      await Promise.resolve();
+
+      expect(switchModel().control.value).toBe(1);
+    });
+
+    it("asks before following again while a pin is holding edits back", () => {
+      // Following publishes those edits, which "Update to current" is otherwise the only way to do;
+      // a stray click on the switch must not do it silently.
+      workflowPersistSpy.getWorkflowIsPublished.mockReturnValue(of("Public"));
+      workflowPersistSpy.getPublishStatus.mockReturnValue(
+        of({ isPublished: true, isPinned: true, hasUnpublishedChanges: true })
+      );
+      const c = setupComponent({ type: "workflow", id: 3, ...asOwner });
+
+      c.choosePublicCopy(false);
+      expect(workflowPersistSpy.unpinVersion).not.toHaveBeenCalled();
+      expect(capturedModalConfigs).toHaveLength(1);
+      expect(capturedModalConfigs[0].nzContent).toContain("publishes the edits you have made since you pinned");
+
+      // Declined: nothing changes and the switch is back on Pinned.
+      getFooterButton(capturedModalConfigs[0], "Cancel").onClick();
+      expect(workflowPersistSpy.unpinVersion).not.toHaveBeenCalled();
+      expect(switchModel().control.value).toBe(1);
+
+      // Confirmed: the pin is dropped.
+      c.choosePublicCopy(false);
+      getFooterButton(capturedModalConfigs[1], "Follow latest").onClick();
+      expect(workflowPersistSpy.unpinVersion).toHaveBeenCalledWith(3);
+    });
+
+    it("says nothing about the copies before the status arrives", () => {
+      workflowPersistSpy.getWorkflowIsPublished.mockReturnValue(of("Private"));
+      const c = setupComponent({ type: "workflow", id: 3, ...asOwner });
+      expect(c.publishStatus).toBeUndefined();
+      expect(publishLineText()).toBe("");
+    });
+
+    it("still shows the owner and the collaborators when the publicity read fails", () => {
+      // The three reads are separate, as on main: a failed publicity read hides the publish controls
+      // and says so, and leaves the rest of the dialog -- owner, collaborators, Share -- as it was.
+      accessServiceSpy.getOwner.mockReturnValue(of("owner@example.com"));
+      accessServiceSpy.getAccessList.mockReturnValue(
+        of([{ email: "collab@example.com", name: "C", privilege: Privilege.READ }])
+      );
+      workflowPersistSpy.getWorkflowIsPublished.mockReturnValue(throwError(() => new Error("boom")));
+      const c = setupComponent({ type: "workflow", id: 3, ...asOwner });
+
+      expect(c.owner).toBe("owner@example.com");
+      expect(c.accessList.map(a => a.email)).toEqual(["collab@example.com"]);
+      expect(c.isPublic).toBeNull();
+      expect(c.publishStatus).toBeUndefined();
+      expect(notificationSpy.error).toHaveBeenCalledWith(
+        expect.stringContaining("Could not read whether this workflow is public")
+      );
+    });
+
+    it("re-reads once per save however many times the dialog has refreshed itself", () => {
+      // ngOnInit is re-entered after every access change. Each entry used to add one more
+      // subscription to the save stream, so one save then cost one status read per entry.
+      workflowPersistSpy.getWorkflowIsPublished.mockReturnValue(of("Public"));
+      const c = setupComponent({ type: "workflow", id: 3, ...asOwner });
+      c.ngOnInit();
+      c.ngOnInit();
+      const readsBefore = workflowPersistSpy.getPublishStatus.mock.calls.length;
+
+      persisted.next({ wid: 3 });
+
+      expect(workflowPersistSpy.getPublishStatus.mock.calls.length).toBe(readsBefore + 1);
     });
   });
 });
