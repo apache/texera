@@ -39,6 +39,8 @@ At its core, Texera acts as a bridge between a highly accessible frontend and a 
 2. **Distributed Engine (Backend):** When a workflow is submitted, the Texera engine compiles the graphical representation into an optimized, distributed execution plan. It then spins up computing units to process massive datasets in parallel.
 3. **Storage Integration:** Texera integrates smoothly with modern data lake and storage technologies (like LakeFS and RustFS) to persistently log runs and save datasets securely.
 
+For a diagram of the services and storage systems behind these parts, see [Architecture](/docs/concepts/architecture/).
+
 ---
 
 ## 🧩 Core Concepts
