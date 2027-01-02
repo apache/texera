@@ -54,6 +54,22 @@ receivers:
       http:
         endpoint: 0.0.0.0:4318
 
+  # Scrapes the Texera database so the metrics pipeline carries a Postgres
+  # health signal. On a successful scrape the receiver emits postgresql_*
+  # series; when Postgres is unreachable the scrape yields no samples, which
+  # the TexeraPostgresDown alert detects as absence. Credentials come from the
+  # same .env the postgres service reads (env_file on this compose service).
+  postgresql:
+    endpoint: postgres:5432
+    transport: tcp
+    username: ${env:POSTGRES_USER}
+    password: ${env:POSTGRES_PASSWORD}
+    databases:
+      - texera_db
+    collection_interval: 30s
+    tls:
+      insecure: true
+
 processors:
   # batch is the upstream-recommended first processor. Caps memory
   # per export by batching by either size or timeout, whichever hits
@@ -109,7 +125,7 @@ service:
       processors: [memory_limiter, batch]
       exporters: [otlphttp/loki]
     metrics:
-      receivers: [otlp]
+      receivers: [otlp, postgresql]
       processors: [memory_limiter, batch]
       exporters: [prometheusremotewrite]
     traces:

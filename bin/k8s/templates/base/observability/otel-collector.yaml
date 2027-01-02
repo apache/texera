@@ -36,6 +36,15 @@ under the License.
           image: {{ .Values.observability.collector.image }}
           imagePullPolicy: {{ .Values.texeraImages.pullPolicy }}
           args: ["--config=/etc/otelcol-contrib/config.yaml"]
+          {{- if .Values.observability.metrics.enabled }}
+          env:
+            # Consumed by the postgresql receiver in the collector config.
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Release.Name }}-postgresql
+                  key: postgres-password
+          {{- end }}
           {{- include "texera.observability.containerSecurityContext" true | nindent 10 }}
           ports:
             - name: otlp-grpc
