@@ -26,8 +26,10 @@ import { MonacoBreakpoint } from "monaco-breakpoints";
 import { UdfDebugService } from "../../service/operator-debug/udf-debug.service";
 import { BreakpointConditionInputComponent } from "./breakpoint-condition-input/breakpoint-condition-input.component";
 import { WorkflowStatusService } from "../../service/workflow-status/workflow-status.service";
+import { ExecuteWorkflowService } from "../../service/execute-workflow/execute-workflow.service";
+import { combineLatest } from "rxjs";
 import { distinctUntilChanged, map, startWith } from "rxjs/operators";
-import { OperatorState } from "../../types/execute-workflow.interface";
+import { ExecutionState, OperatorState } from "../../types/execute-workflow.interface";
 import { BreakpointInfo } from "../../types/workflow-common.interface";
 import type { YMapEvent } from "yjs";
 
@@ -37,6 +39,15 @@ type EditorMouseTarget = monaco.editor.IMouseTargetMargin;
 type ModelDecorationOptions = monaco.editor.IModelDecorationOptions;
 type Range = monaco.IRange;
 const MouseTargetType = monaco.editor.MouseTargetType;
+
+// the states of a run whose workers are up to take a breakpoint
+const RUN_STATES_WITH_WORKERS: readonly ExecutionState[] = [
+  ExecutionState.Running,
+  ExecutionState.Pausing,
+  ExecutionState.Paused,
+  ExecutionState.Resuming,
+  ExecutionState.Recovering,
+];
 
 /**
  * This component is the main component for the code debugger.
@@ -61,7 +72,8 @@ export class CodeDebuggerComponent implements AfterViewInit, OnDestroy, SafeStyl
 
   constructor(
     private udfDebugService: UdfDebugService,
-    private workflowStatusService: WorkflowStatusService
+    private workflowStatusService: WorkflowStatusService,
+    private executeWorkflowService: ExecuteWorkflowService
   ) {}
 
   ngAfterViewInit() {
@@ -71,6 +83,7 @@ export class CodeDebuggerComponent implements AfterViewInit, OnDestroy, SafeStyl
 
   ngOnDestroy() {
     this.stopRenderingBreakpoints?.();
+    // the operator's Monaco model outlives this editor, so what this editor drew has to come off now
     this.removeMonacoBreakpointMethods();
   }
 
@@ -224,8 +237,8 @@ export class CodeDebuggerComponent implements AfterViewInit, OnDestroy, SafeStyl
     this.stopRenderingBreakpoints = () => debugState.unobserve(renderBreakpoints);
   }
 
-  // Both do nothing while breakpoints are off (the operator is not running or paused); the
-  // breakpoints are drawn by rerenderExistingBreakpoints once they are turned on.
+  // Both do nothing while breakpoints are off (no run in progress, or the operator neither running nor
+  // paused); the breakpoints are drawn by rerenderExistingBreakpoints once they are turned on.
   private createBreakpointDecoration(lineNum: number) {
     if (!isDefined(this.monacoBreakpoint)) {
       return;
@@ -259,21 +272,28 @@ export class CodeDebuggerComponent implements AfterViewInit, OnDestroy, SafeStyl
   }
 
   private registerStateChangeHandler() {
-    this.workflowStatusService
-      .getStateUpdateStream()
+    // Both streams only carry changes, so an editor opened during or after a run starts from the state now
+    combineLatest([
+      this.workflowStatusService.getStateUpdateStream().pipe(startWith(this.workflowStatusService.getCurrentState())),
+      this.executeWorkflowService.getExecutionStateStream().pipe(
+        map(({ current }) => current.state),
+        startWith(this.executeWorkflowService.getExecutionState().state)
+      ),
+    ])
       .pipe(
-        // The stream only carries changes, so an editor opened during a run starts from the state now
-        startWith(this.workflowStatusService.getCurrentState()),
+        // A killed or failed run sends no final status for its operators, and a run still starting has no
+        // workers yet, so the run's own state decides too
         map(
-          event =>
-            event[this.currentOperatorId] === OperatorState.Running ||
-            event[this.currentOperatorId] === OperatorState.Paused
+          ([operatorStates, executionState]) =>
+            RUN_STATES_WITH_WORKERS.includes(executionState) &&
+            (operatorStates[this.currentOperatorId] === OperatorState.Running ||
+              operatorStates[this.currentOperatorId] === OperatorState.Paused)
         ),
         distinctUntilChanged(),
         untilDestroyed(this)
       )
       .subscribe(enable => {
-        // Only enable the breakpoint methods if the operator is running or paused
+        // Only enable the breakpoint methods while a run is in progress and the operator is running or paused
         if (enable) {
           this.setupMonacoBreakpointMethods(this.monacoEditor);
           this.rerenderExistingBreakpoints();

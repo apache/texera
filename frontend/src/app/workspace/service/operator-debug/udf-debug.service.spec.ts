@@ -23,8 +23,8 @@ import { WorkflowWebsocketService } from "../workflow-websocket/workflow-websock
 import { WorkflowActionService } from "../workflow-graph/model/workflow-action.service";
 import { WorkflowStatusService } from "../workflow-status/workflow-status.service";
 import { ExecuteWorkflowService } from "../execute-workflow/execute-workflow.service";
-import { config as rxjsConfig, Observable, Subject } from "rxjs";
-import { OperatorState } from "../../types/execute-workflow.interface";
+import { config as rxjsConfig, NEVER, Observable, Subject } from "rxjs";
+import { ExecutionState, OperatorState } from "../../types/execute-workflow.interface";
 import { WorkflowGraphReadonly } from "../workflow-graph/model/workflow-graph";
 import { mockPoint, mockPythonUDFPredicate } from "../workflow-graph/model/mock-workflow-data";
 import { OperatorMetadataService } from "../operator-metadata/operator-metadata.service";
@@ -651,7 +651,12 @@ describe("UdfDebugService with workflows built after it", () => {
       getStateUpdateStream: vi.fn(),
       getCurrentState: vi.fn(() => ({})),
     } as unknown as Mocked<WorkflowStatusService>;
-    mockExecuteWorkflowService = { getWorkerIds: vi.fn() } as unknown as Mocked<ExecuteWorkflowService>;
+    // no run has started yet
+    mockExecuteWorkflowService = {
+      getWorkerIds: vi.fn(),
+      getExecutionStateStream: vi.fn(() => NEVER),
+      getExecutionState: vi.fn(() => ({ state: ExecutionState.Uninitialized })),
+    } as unknown as Mocked<ExecuteWorkflowService>;
     stateUpdateStream = new Subject();
     consoleUpdateEventStream = new Subject();
     mockWorkflowStatusService.getStateUpdateStream.mockReturnValue(stateUpdateStream.asObservable());
