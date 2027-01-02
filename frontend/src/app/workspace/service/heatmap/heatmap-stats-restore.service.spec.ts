@@ -98,7 +98,6 @@ describe("HeatmapStatsRestoreService", () => {
 
     TestBed.configureTestingModule({
       providers: [
-        HeatmapStatsRestoreService,
         { provide: WorkflowExecutionsService, useValue: executionsService },
         { provide: WorkflowActionService, useValue: actionService },
         { provide: WorkflowStatusService, useValue: statusService },

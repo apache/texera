@@ -57,7 +57,7 @@ async function setupAdminExecution(
   service: AdminExecutionService;
 }> {
   await TestBed.configureTestingModule({
-    providers: [AdminExecutionService, ...commonTestProviders],
+    providers: [...commonTestProviders],
     imports: [AdminExecutionComponent, HttpClientTestingModule, NzDropDownModule, NzModalModule],
   }).compileComponents();
 

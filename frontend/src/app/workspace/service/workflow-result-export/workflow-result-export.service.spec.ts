@@ -93,7 +93,6 @@ describe("WorkflowResultExportService", () => {
 
     TestBed.configureTestingModule({
       providers: [
-        WorkflowResultExportService,
         { provide: WorkflowActionService, useValue: waSpy },
         { provide: NotificationService, useValue: ntSpy },
         { provide: ExecuteWorkflowService, useValue: ewSpy },

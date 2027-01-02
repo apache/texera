@@ -38,7 +38,7 @@ describe("UserService", () => {
   beforeEach(() => {
     TestBed.configureTestingModule({
       imports: [HttpClientTestingModule],
-      providers: [UserService, { provide: AuthService, useClass: StubAuthService }, ...commonTestProviders],
+      providers: [{ provide: AuthService, useClass: StubAuthService }, ...commonTestProviders],
     });
 
     service = TestBed.inject(UserService);

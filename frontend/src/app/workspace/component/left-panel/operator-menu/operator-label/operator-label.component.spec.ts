@@ -17,8 +17,6 @@
  * under the License.
  */
 
-import { WorkflowUtilService } from "../../../../service/workflow-graph/util/workflow-util.service";
-import { JointUIService } from "../../../../service/joint-ui/joint-ui.service";
 import { DragDropService } from "../../../../service/drag-drop/drag-drop.service";
 import { ComponentFixture, TestBed } from "@angular/core/testing";
 import { OperatorLabelComponent } from "./operator-label.component";
@@ -27,7 +25,6 @@ import { StubOperatorMetadataService } from "../../../../service/operator-metada
 import { mockScanSourceSchema } from "../../../../service/operator-metadata/mock-operator-metadata.data";
 import { By } from "@angular/platform-browser";
 import { WorkflowActionService } from "../../../../service/workflow-graph/model/workflow-action.service";
-import { UndoRedoService } from "../../../../service/undo-redo/undo-redo.service";
 import { commonTestProviders } from "../../../../../common/testing/test-utils";
 import { CdkDrag, CdkDragDrop, CdkDragStart } from "@angular/cdk/drag-drop";
 
@@ -40,11 +37,6 @@ describe("OperatorLabelComponent", () => {
     await TestBed.configureTestingModule({
       imports: [OperatorLabelComponent],
       providers: [
-        DragDropService,
-        JointUIService,
-        WorkflowUtilService,
-        WorkflowActionService,
-        UndoRedoService,
         {
           provide: OperatorMetadataService,
           useClass: StubOperatorMetadataService,

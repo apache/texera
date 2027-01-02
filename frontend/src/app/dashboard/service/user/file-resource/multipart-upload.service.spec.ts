@@ -54,7 +54,7 @@ describe("MultipartUploadService", () => {
   beforeEach(() => {
     TestBed.configureTestingModule({
       imports: [HttpClientTestingModule],
-      providers: [MultipartUploadService, ...commonTestProviders],
+      providers: [...commonTestProviders],
     });
     service = TestBed.inject(MultipartUploadService);
     http = TestBed.inject(HttpTestingController);

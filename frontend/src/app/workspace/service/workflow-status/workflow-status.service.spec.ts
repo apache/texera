@@ -58,7 +58,7 @@ describe("WorkflowStatusService", () => {
       websocketEvent: () => websocketEventSubject.asObservable(),
     };
     TestBed.configureTestingModule({
-      providers: [WorkflowStatusService, { provide: WorkflowWebsocketService, useValue: websocketStub }],
+      providers: [{ provide: WorkflowWebsocketService, useValue: websocketStub }],
     });
     service = TestBed.inject(WorkflowStatusService);
   });

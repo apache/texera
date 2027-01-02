@@ -33,7 +33,6 @@ describe("NotificationService", () => {
 
     TestBed.configureTestingModule({
       providers: [
-        NotificationService,
         { provide: NzMessageService, useValue: message },
         { provide: NzNotificationService, useValue: notification },
       ],

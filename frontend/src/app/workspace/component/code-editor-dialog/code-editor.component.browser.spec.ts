@@ -201,7 +201,6 @@ describe("CodeEditorComponent (browser)", () => {
 
     await TestBed.configureTestingModule({
       providers: [
-        WorkflowActionService,
         { provide: OperatorMetadataService, useClass: AugmentedStubMetadataService },
         {
           provide: AIAssistantService,

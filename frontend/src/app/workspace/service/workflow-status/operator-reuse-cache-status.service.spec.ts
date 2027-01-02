@@ -78,7 +78,6 @@ describe("OperatorCacheStatusService - behavior", () => {
 
     TestBed.configureTestingModule({
       providers: [
-        OperatorReuseCacheStatusService,
         { provide: JointUIService, useValue: mockJointUIService },
         { provide: WorkflowActionService, useValue: mockWorkflowActionService },
       ],

@@ -97,8 +97,6 @@ describe("OperatorResultPreviewComponent", () => {
     await TestBed.configureTestingModule({
       imports: [OperatorResultPreviewComponent, HttpClientTestingModule],
       providers: [
-        WorkflowActionService,
-        ExecuteWorkflowService,
         { provide: OperatorMetadataService, useClass: StubOperatorMetadataService },
         { provide: ComputingUnitStatusService, useClass: MockComputingUnitStatusService },
         ...commonTestProviders,

@@ -57,7 +57,6 @@ describe("TimeTravelComponent", () => {
   beforeEach(async () => {
     await TestBed.configureTestingModule({
       providers: [
-        WorkflowActionService,
         { provide: ComputingUnitStatusService, useClass: MockComputingUnitStatusService },
         ...commonTestProviders,
       ],

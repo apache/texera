@@ -95,7 +95,7 @@ describe("WorkflowWebsocketService", () => {
 
   beforeEach(() => {
     TestBed.configureTestingModule({
-      providers: [WorkflowWebsocketService, ...commonTestProviders],
+      providers: [...commonTestProviders],
     });
     service = TestBed.inject(WorkflowWebsocketService);
   });

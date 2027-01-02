@@ -31,7 +31,6 @@ describe("AiAnalystService", () => {
   beforeEach(() => {
     TestBed.configureTestingModule({
       imports: [HttpClientTestingModule],
-      providers: [AiAnalystService],
     });
     service = TestBed.inject(AiAnalystService);
     httpMock = TestBed.inject(HttpTestingController);

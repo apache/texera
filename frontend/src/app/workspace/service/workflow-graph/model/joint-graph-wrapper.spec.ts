@@ -18,7 +18,6 @@
  */
 
 import { WorkflowActionService } from "./workflow-action.service";
-import { UndoRedoService } from "../../undo-redo/undo-redo.service";
 import { OperatorMetadataService } from "../../operator-metadata/operator-metadata.service";
 import {
   JointUIService,
@@ -41,7 +40,6 @@ import {
 import { Coeditor, Role } from "../../../../common/type/user";
 import * as joint from "jointjs";
 import { StubOperatorMetadataService } from "../../operator-metadata/stub-operator-metadata.service";
-import { WorkflowUtilService } from "../util/workflow-util.service";
 import { map, share, tap } from "rxjs/operators";
 import { commonTestProviders } from "../../../../common/testing/test-utils";
 
@@ -53,10 +51,6 @@ describe("JointGraphWrapperService", () => {
   beforeEach(() => {
     TestBed.configureTestingModule({
       providers: [
-        JointUIService,
-        WorkflowActionService,
-        WorkflowUtilService,
-        UndoRedoService,
         {
           provide: OperatorMetadataService,
           useClass: StubOperatorMetadataService,

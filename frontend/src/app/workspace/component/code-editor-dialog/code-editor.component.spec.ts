@@ -205,7 +205,6 @@ describe("CodeEditorComponent", () => {
     attachToYCodeSpy = vi.fn(() => () => undefined);
     await TestBed.configureTestingModule({
       providers: [
-        WorkflowActionService,
         { provide: OperatorMetadataService, useClass: AugmentedStubMetadataService },
         {
           provide: UiUdfParametersSyncService,

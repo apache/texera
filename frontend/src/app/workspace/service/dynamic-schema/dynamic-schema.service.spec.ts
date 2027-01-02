@@ -19,8 +19,6 @@
 
 import { OperatorSchema } from "../../types/operator-schema.interface";
 import { WorkflowActionService } from "../workflow-graph/model/workflow-action.service";
-import { UndoRedoService } from "../undo-redo/undo-redo.service";
-import { JointUIService } from "../joint-ui/joint-ui.service";
 import { inject, TestBed } from "@angular/core/testing";
 import { marbles } from "rxjs-marbles";
 
@@ -30,7 +28,6 @@ import { StubOperatorMetadataService } from "../operator-metadata/stub-operator-
 import { mockPoint, mockScanPredicate } from "../workflow-graph/model/mock-workflow-data";
 import { OperatorPredicate } from "../../types/workflow-common.interface";
 import { mockScanSourceSchema } from "../operator-metadata/mock-operator-metadata.data";
-import { WorkflowUtilService } from "../workflow-graph/util/workflow-util.service";
 import { commonTestProviders } from "../../../common/testing/test-utils";
 import { CustomJSONSchema7 } from "../../types/custom-json-schema.interface";
 
@@ -42,11 +39,6 @@ describe("DynamicSchemaService", () => {
           provide: OperatorMetadataService,
           useClass: StubOperatorMetadataService,
         },
-        JointUIService,
-        WorkflowActionService,
-        WorkflowUtilService,
-        UndoRedoService,
-        DynamicSchemaService,
         ...commonTestProviders,
       ],
     });

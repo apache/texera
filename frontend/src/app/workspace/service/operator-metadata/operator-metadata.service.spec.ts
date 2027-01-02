@@ -32,7 +32,7 @@ describe("OperatorMetadataService", () => {
   beforeEach(() => {
     TestBed.configureTestingModule({
       imports: [HttpClientTestingModule],
-      providers: [OperatorMetadataService, ...commonTestProviders],
+      providers: [...commonTestProviders],
     });
 
     httpTestingController = TestBed.inject(HttpTestingController);

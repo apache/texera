@@ -118,7 +118,6 @@ describe("AgentService", () => {
     TestBed.configureTestingModule({
       imports: [HttpClientTestingModule],
       providers: [
-        AgentService,
         { provide: NotificationService, useValue: notification },
         { provide: WorkflowPersistService, useValue: workflowPersist },
         {

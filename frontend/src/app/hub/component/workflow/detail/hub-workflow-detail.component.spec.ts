@@ -48,7 +48,6 @@ import {
   workflowEditorTestImports,
   workflowEditorTestProviders,
 } from "../../../../workspace/component/workflow-editor/workflow-editor.test-utils";
-import { PanelService } from "../../../../workspace/service/panel/panel.service";
 
 @Component({ selector: "texera-markdown-description", standalone: true, template: "" })
 class StubMarkdownDescriptionComponent {
@@ -602,7 +601,6 @@ describe("HubWorkflowDetailComponent rendered with its real children", () => {
       ],
       providers: [
         ...workflowEditorTestProviders,
-        PanelService,
         // The real markdown child renders <markdown>, which injects MarkdownService.
         { provide: MarkdownService, useValue: { parse: (v: string) => v } },
         // isHub is false when the wid arrives as modal data and true when it comes from the route,

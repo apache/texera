@@ -26,7 +26,7 @@ describe("FileSaverService", () => {
   let saveAsFn: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
-    TestBed.configureTestingModule({ providers: [FileSaverService] });
+    TestBed.configureTestingModule({});
     service = TestBed.inject(FileSaverService);
     saveAsFn = vi.fn();
     (service as unknown as { saveAsFn: unknown }).saveAsFn = saveAsFn;

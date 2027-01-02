@@ -48,7 +48,6 @@ describe("NotebookMigrationService", () => {
     TestBed.configureTestingModule({
       imports: [HttpClientTestingModule],
       providers: [
-        NotebookMigrationService,
         { provide: NotificationService, useValue: mockNotificationService },
         { provide: GuiConfigService, useValue: mockGuiConfigService },
         // Stub so the real WorkflowUtilService (and its OperatorMetadataService,

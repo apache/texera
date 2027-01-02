@@ -57,7 +57,6 @@ describe("ComputingUnitActionsService", () => {
 
     TestBed.configureTestingModule({
       providers: [
-        ComputingUnitActionsService,
         { provide: NzModalService, useValue: modalService },
         { provide: WorkflowComputingUnitManagingService, useValue: computingUnitService },
         { provide: NotificationService, useValue: notificationService },

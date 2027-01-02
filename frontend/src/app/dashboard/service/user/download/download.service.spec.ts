@@ -57,7 +57,6 @@ describe("DownloadService", () => {
     TestBed.configureTestingModule({
       imports: [HttpClientTestingModule],
       providers: [
-        DownloadService,
         { provide: DatasetService, useValue: datasetSpy },
         { provide: ModelService, useValue: modelSpy },
         { provide: FileSaverService, useValue: fileSaverSpy },

@@ -53,7 +53,6 @@ describe("AppComponent", () => {
       declarations: [AppComponent],
       providers: [
         { provide: GuiConfigService, useValue: config },
-        DeploymentVersionService,
         // NotificationService is a transitive dependency of DeploymentVersionService.
         { provide: NotificationService, useValue: { blank: vi.fn() } },
       ],

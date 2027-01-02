@@ -18,14 +18,12 @@
  */
 
 import { StubOperatorMetadataService } from "../operator-metadata/stub-operator-metadata.service";
-import { JointUIService } from "../joint-ui/joint-ui.service";
 import { OperatorMetadataService } from "../operator-metadata/operator-metadata.service";
 import { WorkflowActionService } from "../workflow-graph/model/workflow-action.service";
 import { mockPoint, mockResultPredicate, mockScanPredicate } from "../workflow-graph/model/mock-workflow-data";
 import { inject, TestBed } from "@angular/core/testing";
 
 import { UndoRedoService } from "./undo-redo.service";
-import { WorkflowUtilService } from "../workflow-graph/util/workflow-util.service";
 import { commonTestProviders } from "../../../common/testing/test-utils";
 import * as Y from "yjs";
 
@@ -35,10 +33,6 @@ describe("UndoRedoService", () => {
   beforeEach(() => {
     TestBed.configureTestingModule({
       providers: [
-        UndoRedoService,
-        WorkflowActionService,
-        WorkflowUtilService,
-        JointUIService,
         {
           provide: OperatorMetadataService,
           useClass: StubOperatorMetadataService,

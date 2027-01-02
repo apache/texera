@@ -134,7 +134,6 @@ describe("WorkflowVersionService", () => {
     TestBed.configureTestingModule({
       imports: [HttpClientTestingModule],
       providers: [
-        WorkflowVersionService,
         { provide: WorkflowActionService, useValue: actionSpy },
         { provide: WorkflowPersistService, useValue: persistSpy },
         { provide: UndoRedoService, useValue: undoRedoSpy },
